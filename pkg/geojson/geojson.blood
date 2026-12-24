@@ -1,0 +1,119 @@
+/// Burns GeoJSON polygons into a grid in one pass over the bytes, without building a tree.
+namespace geojson
+
+@derive(Copy)
+pub struct Grid { west: f64, south: f64, east: f64, north: f64, rows: u64, cols: u64 }
+
+@inline
+fn Grid.lon(g: Grid, c: u64) -> f64 { g.west + (c.to_f64() + 0.5) * (g.east - g.west) / g.cols.to_f64() }
+@inline
+fn Grid.lat(g: Grid, r: u64) -> f64 { g.north - (r.to_f64() + 0.5) * (g.north - g.south) / g.rows.to_f64() }
+
+/// First row whose centre latitude is < y (rows run north to south), clamped to 0..rows.
+fn Grid.row_below(g: Grid, y: f64) -> u64 {
+    let guess = ((g.north - y) / (g.north - g.south) * g.rows.to_f64() - 0.5).floor()
+    let r: u64 = std.num.clamp(guess, 0.0, g.rows.to_f64()).to_u64()
+    while r > 0 && g.lat(r - 1) < y { r -= 1 }
+    while r < g.rows && g.lat(r) >= y { r += 1 }
+    r
+}
+
+/// First column whose centre longitude is > x, clamped to 0..cols.
+fn Grid.col_after(g: Grid, x: f64) -> u64 {
+    let guess = ((x - g.west) / (g.east - g.west) * g.cols.to_f64() - 0.5).floor()
+    let c: u64 = std.num.clamp(guess, 0.0, g.cols.to_f64()).to_u64()
+    while c > 0 && g.lon(c - 1) > x { c -= 1 }
+    while c < g.cols && g.lon(c) <= x { c += 1 }
+    c
+}
+
+/// Toggles the first cell right of the edge on every row centre it crosses; a prefix XOR along the
+/// row then gives even-odd containment. No sorting, no geometry objects.
+@overflow(wrap)
+fn toggle_edge(g: Grid, x0: f64, y0: f64, x1: f64, y1: f64, mut flip: Vec<u8>, mut lo: u64, mut hi: u64) {
+    if y0 == y1 { return }
+    let top = if y0 > y1 { y0 } else { y1 }
+    let bot = if y0 > y1 { y1 } else { y0 }
+    if bot >= g.north || top <= g.south { return }
+    let first = g.row_below(top)
+    let last = g.row_below(bot)
+    for r in first..last {
+        let y = g.lat(r)
+        let c = g.col_after(x0 + (y - y0) * (x1 - x0) / (y1 - y0))
+        if c < g.cols { flip[r * g.cols + c] = flip[r * g.cols + c] ^ 1 }
+    }
+    if last > first {
+        if first < lo { lo = first }
+        if last > hi { hi = last }
+    }
+}
+
+@overflow(wrap)
+fn ring(mut p: std.json.Pull, g: Grid, mut flip: Vec<u8>, mut lo: u64, mut hi: u64) -> u64 fails { std.json.Bad } {
+    p.enter_array()?
+    let n: u64 = 0
+    let px: f64 = 0.0
+    let py: f64 = 0.0
+    while p.next_elem_kind()? is .Some(_) {
+        p.enter_array()?
+        let _ = p.next_elem_kind()?
+        let x = p.read_f64()?
+        let _ = p.next_elem_kind()?
+        let y = p.read_f64()?
+        while p.next_elem_kind()? is .Some(_) { p.skip_value()? }
+        if n > 0 { toggle_edge(g, px, py, x, y, mut flip, mut lo, mut hi) }
+        px = x
+        py = y
+        n += 1
+    }
+    n
+}
+
+@overflow(wrap)
+fn polygon(mut p: std.json.Pull, g: Grid, mut flip: Vec<u8>, mut out: [u8]) -> u64 fails { std.json.Bad } {
+    let lo = g.rows
+    let hi: u64 = 0
+    let n: u64 = 0
+    p.enter_array()?
+    while p.next_elem_kind()? is .Some(_) { n += ring(mut p, g, mut flip, mut lo, mut hi)? }
+    for r in lo..hi {
+        let inside: u8 = 0
+        for at in r * g.cols..(r + 1) * g.cols {
+            inside = inside ^ flip[at]
+            flip[at] = 0
+            out[at] = out[at] | inside
+        }
+    }
+    n
+}
+
+/// Rasterises every (Multi)Polygon of a GeoJSON FeatureCollection into `out` (1 = cell centre
+/// inside) in one pass over the bytes. Returns the vertex count.
+pub fn geojson_mask(src: [u8], g: Grid, mut out: [u8]) -> u64 fails { std.json.Bad } {
+    let flip: Vec<u8> = Vec.filled(g.rows * g.cols, 0u8)
+    let p = std.json.Pull.new(src)
+    let n: u64 = 0
+    p.enter_object()?
+    while p.next_field_key()? is .Some(key) {
+        if !key.eq("features") { p.skip_value()?; continue }
+        p.enter_array()?
+        while p.next_elem_kind()? is .Some(_) {
+            p.enter_object()?
+            while p.next_field_key()? is .Some(fk) {
+                if !fk.eq("geometry") || !(p.peek_kind()? is .Object) { p.skip_value()?; continue }
+                p.enter_object()?
+                let multi = false
+                while p.next_field_key()? is .Some(gk) {
+                    if gk.eq("type") { multi = p.read_str_raw()?.eq("MultiPolygon") }
+                    else if gk.eq("coordinates") {
+                        if multi {
+                            p.enter_array()?
+                            while p.next_elem_kind()? is .Some(_) { n += polygon(mut p, g, mut flip, mut out)? }
+                        } else { n += polygon(mut p, g, mut flip, mut out)? }
+                    } else { p.skip_value()? }
+                }
+            }
+        }
+    }
+    n
+}

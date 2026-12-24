@@ -1,0 +1,168 @@
+/// Kernels over row-major grids: exact Euclidean distance transform, 8-connected labels, box mean.
+/// Results match SciPy's `ndimage`, ties included.
+namespace raster
+
+pub const NONE: u32 = 0xffff_ffff
+
+/// Exact Euclidean distance transform to the nearest zero cell, with metric cell sizes and the
+/// flat index of that cell (scipy.ndimage.distance_transform_edt with sampling + return_indices).
+@overflow(wrap)
+pub fn edt(mask: [u8], rows: u64, cols: u64, sy: f64, sx: f64, mut dist: [f64], mut idx: [u32]) {
+    let n = rows * cols
+    let near: Vec<u32> = Vec.filled(n, NONE)
+    for c in 0..cols { if mask[c] == 0 { near[c] = 0 } }
+    for r in 1..rows {
+        let base = r * cols
+        for c in 0..cols {
+            near[base + c] = if mask[base + c] == 0 { r.to_u32() } else { near[base + c - cols] }
+        }
+    }
+    let r: u64 = rows - 1
+    while r > 0 {
+        r -= 1
+        let base = r * cols
+        for c in 0..cols {
+            let below = near[base + cols + c]
+            let here = near[base + c]
+            if below != NONE && below.to_u64() > r {
+                if here == NONE || below.to_u64() - r < r - here.to_u64() { near[base + c] = below }
+            }
+        }
+    }
+    // Maurer's Voronoi pass, written to break ties exactly like scipy's NI_EuclideanFeatureTransform.
+    let site: Vec<u32> = Vec.filled(cols, 0u32)
+    let f: Vec<f64> = Vec.filled(cols, 0.0f64)
+    for row in 0..rows {
+        let base = row * cols
+        let k: u64 = 0
+        for q in 0..cols {
+            let nr = near[base + q]
+            if nr != NONE {
+                let dy: f64 = (nr.to_f64() - row.to_f64()) * sy
+                let wr: f64 = dy * dy
+                f[q] = wr
+                while k >= 2 {
+                    let top = site[k - 1].to_u64()
+                    let under = site[k - 2].to_u64()
+                    let a: f64 = (top - under).to_f64() * sx
+                    let b: f64 = (q - top).to_f64() * sx
+                    let c: f64 = a + b
+                    if c * f[top] - b * f[under] - a * wr - a * b * c <= 0.0 { break }
+                    k -= 1
+                }
+                site[k] = q.to_u32()
+                k += 1
+            }
+        }
+        if k == 0 {
+            for q in 0..cols { dist[base + q] = std.f64.INFINITY; idx[base + q] = NONE }
+        } else {
+            let j: u64 = 0
+            for q in 0..cols {
+                let qf: f64 = q.to_f64()
+                let c = site[j].to_u64()
+                let dx: f64 = (c.to_f64() - qf) * sx
+                let best: f64 = f[c] + dx * dx
+                while j + 1 < k {
+                    let c2 = site[j + 1].to_u64()
+                    let dx2: f64 = (c2.to_f64() - qf) * sx
+                    let next: f64 = f[c2] + dx2 * dx2
+                    if best <= next { break }
+                    best = next
+                    c = c2
+                    j += 1
+                }
+                dist[base + q] = best.sqrt()
+                idx[base + q] = (near[base + c].to_u64() * cols + c).to_u32()
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+fn find(mut parent: Vec<u32>, x: u32) -> u32 {
+    let r = x
+    while parent[r.to_u64()] != r { r = parent[r.to_u64()] }
+    let y = x
+    while parent[y.to_u64()] != r { let up = parent[y.to_u64()]; parent[y.to_u64()] = r; y = up }
+    r
+}
+
+@overflow(wrap)
+fn join(mut parent: Vec<u32>, a: u32, b: u32) -> u32 {
+    let ra = find(mut parent, a)
+    let rb = find(mut parent, b)
+    if ra < rb { parent[rb.to_u64()] = ra; ra } else { parent[ra.to_u64()] = rb; rb }
+}
+
+/// 8-connected components, numbered 1.. in raster order of first appearance.
+@overflow(wrap)
+pub fn label8(mask: [u8], rows: u64, cols: u64, mut out: [i32]) -> u32 {
+    let parent: Vec<u32> = [0u32]
+    for r in 0..rows {
+        let base = r * cols
+        for c in 0..cols {
+            let at = base + c
+            if mask[at] == 0 { out[at] = 0 } else {
+                let best: u32 = 0
+                if r > 0 {
+                    let up = at - cols
+                    if c > 0 && out[up - 1] > 0 { best = out[up - 1].to_u32() }
+                    if out[up] > 0 { let l = out[up].to_u32(); best = if best == 0 { l } else { join(mut parent, best, l) } }
+                    if c + 1 < cols && out[up + 1] > 0 { let l = out[up + 1].to_u32(); best = if best == 0 { l } else { join(mut parent, best, l) } }
+                }
+                if c > 0 && out[at - 1] > 0 { let l = out[at - 1].to_u32(); best = if best == 0 { l } else { join(mut parent, best, l) } }
+                if best == 0 { best = parent.len().to_u32(); parent.push(best) }
+                out[at] = best.to_i32()
+            }
+        }
+    }
+    let remap: Vec<i32> = Vec.filled(parent.len(), 0i32)
+    let count: i32 = 0
+    for at in 0..rows * cols {
+        if out[at] > 0 {
+            let root = find(mut parent, out[at].to_u32()).to_u64()
+            if remap[root] == 0 { count += 1; remap[root] = count }
+            out[at] = remap[root]
+        }
+    }
+    count.to_u32()
+}
+
+/// scipy uniform_filter (mode="nearest"), one float32 store between axes like scipy does.
+@overflow(wrap)
+fn box_line(line: [f64], n: u64, size: u64, mut out: [f64]) {
+    let sz: f64 = size.to_f64()
+    let acc: f64 = 0.0
+    for i in 0..size { acc += line[i] }
+    acc = acc / sz
+    out[0] = acc
+    for i in 1..n { acc += (line[i + size - 1] - line[i - 1]) / sz; out[i] = acc }
+}
+
+@overflow(wrap)
+pub fn uniform_filter(z: [f64], rows: u64, cols: u64, size_y: u64, size_x: u64, mut out: [f64]) {
+    let big = if rows > cols { rows } else { cols }
+    let pad = big + size_y + size_x
+    let line: Vec<f64> = Vec.filled(pad, 0.0f64)
+    let res: Vec<f64> = Vec.filled(big, 0.0f64)
+    let hy = size_y / 2
+    for c in 0..cols {
+        for i in 0..rows + size_y - 1 {
+            let r = if i < hy { 0 } else if i - hy >= rows { rows - 1 } else { i - hy }
+            line[i] = z[r * cols + c]
+        }
+        box_line(line, rows, size_y, mut res)
+        for r in 0..rows { out[r * cols + c] = res[r].to_f32().to_f64() }
+    }
+    let hx = size_x / 2
+    for r in 0..rows {
+        let base = r * cols
+        for i in 0..cols + size_x - 1 {
+            let c = if i < hx { 0 } else if i - hx >= cols { cols - 1 } else { i - hx }
+            line[i] = out[base + c]
+        }
+        box_line(line, cols, size_x, mut res)
+        for c in 0..cols { out[base + c] = res[c].to_f32().to_f64() }
+    }
+}

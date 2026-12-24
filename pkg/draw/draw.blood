@@ -1,0 +1,157 @@
+/// Integer-pixel polygon and line fill with Pillow's exact rules.
+namespace draw
+
+/// Integer-pixel polygon/line fill with Pillow 13.0.0's exact rules (libImaging/Draw.c), so that a mask
+/// drawn here is the same as one drawn with Pillow.
+@derive(Copy)
+struct Edge { xmin: i32, xmax: i32, ymin: i32, ymax: i32, x0: i32, y0: i32, dx: f32 }
+
+pub struct Canvas { rows: i32, cols: i32 }
+
+@overflow(wrap)
+fn Canvas.hline(g: Canvas, mut out: [u8], a: i32, y: i32, b: i32, ink: u8) {
+    if y < 0 || y >= g.rows || a >= g.cols || b < 0 { return }
+    let x0 = if a < 0 { 0 } else { a }
+    let x1 = if b >= g.cols { g.cols - 1 } else { b }
+    let base = y.to_i64() * g.cols.to_i64()
+    let x = x0
+    while x <= x1 { out[(base + x.to_i64()).to_u64()] = ink; x += 1 }
+}
+
+@overflow(wrap)
+fn Canvas.dot(g: Canvas, mut out: [u8], x: i32, y: i32, ink: u8) {
+    if x >= 0 && x < g.cols && y >= 0 && y < g.rows { out[(y.to_i64() * g.cols.to_i64() + x.to_i64()).to_u64()] = ink }
+}
+
+@overflow(wrap)
+fn Canvas.line(g: Canvas, mut out: [u8], ax: i32, ay: i32, bx: i32, by: i32, ink: u8) {
+    let x = ax
+    let y = ay
+    let dy = by - ay
+    let ys: i32 = if dy < 0 { -1 } else { 1 }
+    if dy == 0 {
+        if bx > ax { g.hline(mut out, ax, ay, bx - 1, ink) } else if ax > bx { g.hline(mut out, bx + 1, ay, ax, ink) }
+        return
+    }
+    if dy < 0 { dy = -dy }
+    let dx = bx - ax
+    let xs: i32 = if dx < 0 { -1 } else { 1 }
+    if dx < 0 { dx = -dx }
+    let steep = dx <= dy
+    let n = if steep { dy } else { dx }
+    let small = 2 * (if steep { dx } else { dy })
+    let e = small - n
+    for _ in 0..n {
+        g.dot(mut out, x, y, ink)
+        if dx != 0 && e >= 0 { if steep { x += xs } else { y += ys }; e -= 2 * n }
+        e += small
+        if steep { y += ys } else { x += xs }
+    }
+}
+
+@inline
+fn half_up(f: f32) -> i32 { if f >= 0.0 { (f + 0.5).floor().to_i32() } else { (-(f.to_f64().abs() + 0.5).floor()).to_i32() } }
+@inline
+fn half_down(f: f32) -> i32 { if f >= 0.0 { (f - 0.5).ceil().to_i32() } else { (-(f.to_f64().abs() - 0.5).ceil()).to_i32() } }
+
+@inline
+fn Edge.at(e: Edge, y: i32) -> f32 { (y - e.y0).to_f32() * e.dx + e.x0.to_f32() }
+
+@overflow(wrap)
+fn edge(x0: i32, y0: i32, x1: i32, y1: i32) -> Edge {
+    Edge {
+        xmin: if x0 <= x1 { x0 } else { x1 }, xmax: if x0 <= x1 { x1 } else { x0 },
+        ymin: if y0 <= y1 { y0 } else { y1 }, ymax: if y0 <= y1 { y1 } else { y0 },
+        x0, y0, dx: if y0 == y1 { 0.0 } else { (x1 - x0).to_f32() / (y1 - y0).to_f32() },
+    }
+}
+
+@overflow(wrap)
+fn Canvas.polygon(g: Canvas, mut out: [u8], xy: [i32], ink: u8, mut all: Vec<Edge>, mut live: Vec<Edge>, mut xx: Vec<f32>) {
+    let count = xy.len() / 2
+    if count == 0 { return }
+    all.clear()
+    live.clear()
+    for i in 0..count - 1 {
+        let x0 = xy[i * 2]
+        let y0 = xy[i * 2 + 1]
+        let x1 = xy[i * 2 + 2]
+        let y1 = xy[i * 2 + 3]
+        if y0 == y1 && i != 0 && y0 == xy[i * 2 - 1] {
+            let last = all.len() - 1
+            if x1 > x0 && x0 > xy[i * 2 - 2] { all[last].xmax = x1; continue }
+            if x1 < x0 && x0 < xy[i * 2 - 2] { all[last].xmin = x1; continue }
+        }
+        all.push(edge(x0, y0, x1, y1))
+    }
+    let z = count - 1
+    if xy[z * 2] != xy[0] || xy[z * 2 + 1] != xy[1] { all.push(edge(xy[z * 2], xy[z * 2 + 1], xy[0], xy[1])) }
+    if all.len() == 0 { return }
+    let ymin = g.rows - 1
+    let ymax: i32 = 0
+    for e in all {
+        if ymin > e.ymin { ymin = e.ymin }
+        if ymax < e.ymax { ymax = e.ymax }
+        if e.ymin == e.ymax { g.hline(mut out, e.xmin, e.ymin, e.xmax, ink) } else { live.push(e) }
+    }
+    if ymin < 0 { ymin = 0 }
+    if ymax > g.rows { ymax = g.rows }
+    let y = ymin
+    while y <= ymax {
+        xx.clear()
+        for i in 0..live.len() {
+            let cur = live[i]
+            if y < cur.ymin || y > cur.ymax { continue }
+            let x = cur.at(y)
+            if y == cur.ymax && y < ymax { xx.push(x); xx.push(x); continue }
+            if (y == cur.ymin || y == cur.ymax) && cur.dx != 0.0 {
+                for k in 0..i {
+                    let o = live[k]
+                    if (y != o.ymin && y != o.ymax) || o.dx == 0.0 { continue }
+                    if x.round() == o.at(y).round() {
+                        let step: i32 = if y == cur.ymax { -1 } else { 1 }
+                        if y + step >= o.ymin && y + step <= o.ymax {
+                            let a = cur.at(y + step)
+                            let b = o.at(y + step)
+                            if x > a + 1.0 && x > b + 1.0 { x = (if a > b { a } else { b }).round() + 1.0 }
+                            else if x < a - 1.0 && x < b - 1.0 { x = (if a < b { a } else { b }).round() - 1.0 }
+                            break
+                        }
+                    }
+                }
+            }
+            xx.push(x)
+        }
+        for i in 1..xx.len() {
+            let v = xx[i]
+            let j = i
+            while j > 0 && xx[j - 1] > v { xx[j] = xx[j - 1]; j -= 1 }
+            xx[j] = v
+        }
+        let i: u64 = 1
+        while i < xx.len() { g.hline(mut out, half_up(xx[i - 1]), y, half_down(xx[i]), ink); i += 2 }
+        y += 1
+    }
+}
+
+/// `ops` is [kind, ink, points] triples (0 polygon ring, 1 polyline, 2 point) over shared `pts`.
+@overflow(wrap)
+pub fn draw(ops: [i32], pts: [i32], rows: u32, cols: u32, mut out: [u8]) {
+    let g = Canvas { rows: rows.to_i32(), cols: cols.to_i32() }
+    let all: Vec<Edge> = []
+    let live: Vec<Edge> = []
+    let xx: Vec<f32> = []
+    let at: u64 = 0
+    for i in 0..ops.len() / 3 {
+        let n = ops[i * 3 + 2].to_u64() * 2
+        let xy = pts[at..at + n]
+        let ink = ops[i * 3 + 1].to_u8()
+        if ops[i * 3] == 0 { g.polygon(mut out, xy, ink, mut all, mut live, mut xx) }
+        else if ops[i * 3] == 1 {
+            let k: u64 = 0
+            while k + 3 < n { g.line(mut out, xy[k], xy[k + 1], xy[k + 2], xy[k + 3], ink); k += 2 }
+            g.dot(mut out, xy[n - 2], xy[n - 1], ink)
+        } else { g.dot(mut out, xy[0], xy[1], ink) }
+        at += n
+    }
+}

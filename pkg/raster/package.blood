@@ -1,0 +1,9 @@
+Package {
+    name: "raster"
+    caps: []
+    test_caps: []
+    batches: [
+        Batch { name: "raster", include: ["pkg/raster/*.blood"], exclude: ["pkg/raster/*_tests.blood"] }
+        Batch { name: "raster_tests", marks: [.Test, .Leaf], include: ["pkg/raster/*_tests.blood"] }
+    ]
+}

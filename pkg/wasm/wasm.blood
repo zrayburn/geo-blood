@@ -1,0 +1,76 @@
+/// WebAssembly exports for all packages. Every export takes pointer/length pairs and returns a code.
+namespace wasm
+
+@export("geo_edt")
+pub fn x_edt(mask: [u8], rows: u32, cols: u32, sy: f64, sx: f64, mut dist: [f64], mut idx: [u32]) -> u32 {
+    let n = rows.to_u64() * cols.to_u64()
+    if n == 0 || mask.len() != n || dist.len() != n || idx.len() != n { return 1 }
+    raster.edt(mask, rows.to_u64(), cols.to_u64(), sy, sx, mut dist, mut idx)
+    0
+}
+
+@export("geo_label8")
+pub fn x_label8(mask: [u8], rows: u32, cols: u32, mut out: [i32]) -> u32 { raster.label8(mask, rows.to_u64(), cols.to_u64(), mut out) }
+
+@export("geo_uniform")
+pub fn x_uniform(z: [f64], rows: u32, cols: u32, size_y: u32, size_x: u32, mut out: [f64]) -> u32 {
+    raster.uniform_filter(z, rows.to_u64(), cols.to_u64(), size_y.to_u64(), size_x.to_u64(), mut out)
+    0
+}
+
+@export("geo_path")
+pub fn x_path(cost: [f64], rows: u32, cols: u32, sy: f64, sx: f64, start: u32, end: u32, mut path: [u32]) -> u32 {
+    costpath.least_cost(cost, rows.to_u64(), cols.to_u64(), sy, sx, start.to_u64(), end.to_u64(), mut path)
+}
+
+@export("geo_tiff_info")
+pub fn x_tiff_info(d: [u8], mut info: [f64]) -> u32 {
+    try {
+        let t = geotiff.Tiff.open(d)?
+        info[0] = t.width.to_f64(); info[1] = t.height.to_f64(); info[2] = t.bits.to_f64()
+        info[3] = t.west; info[4] = t.north; info[5] = t.scale_x; info[6] = t.scale_y
+        0u32
+    } catch { geotiff.BadTiff { code } => code }
+}
+
+@export("geo_tiff_read")
+pub fn x_tiff_read(d: [u8], nodata: f32, mut out: [f32]) -> u32 {
+    try { let t = geotiff.Tiff.open(d)?; t.read(d, nodata, mut out)?; 0u32 } catch { geotiff.BadTiff { code } => code }
+}
+
+@export("geo_geojson_mask")
+pub fn x_geojson_mask(src: [u8], west: f64, south: f64, east: f64, north: f64, rows: u32, cols: u32, mut out: [u8]) -> u32 {
+    let g = geojson.Grid { west, south, east, north, rows: rows.to_u64(), cols: cols.to_u64() }
+    if out.len() != g.rows * g.cols { return raster.NONE }
+    try { geojson.geojson_mask(src, g, mut out)?.to_u32() } catch { std.json.Bad { .. } => raster.NONE }
+}
+
+@export("geo_utm")
+pub fn x_utm(zone: u32, mut xy: [f64]) -> u32 { utm.utm_forward(zone, mut xy); 0 }
+
+@export("geo_draw")
+pub fn x_draw(ops: [i32], pts: [i32], rows: u32, cols: u32, mut out: [u8]) -> u32 { draw.draw(ops, pts, rows, cols, mut out); 0 }
+
+/// Keep-alive anchor: a cdylib only keeps what its root reaches.
+@export("geo_root")
+pub fn root(flag: u32) -> u32 {
+    if flag == 0x424c_4431 {
+        let b: [u8; 1] = [0u8]
+        let d: [f64; 8] = [0.0f64; 8]
+        let u: [u32; 1] = [0u32]
+        let s: [i32; 1] = [0i32]
+        let f: [f32; 1] = [0.0f32]
+        let z: [f64; 1] = [0.0f64]
+        let _ = x_edt(b, 1, 1, 1.0, 1.0, mut z, mut u)
+        let _ = x_label8(b, 1, 1, mut s)
+        let _ = x_uniform(z, 1, 1, 1, 1, mut d)
+        let _ = x_path(z, 1, 1, 1.0, 1.0, 0, 0, mut u)
+        let _ = x_tiff_info(b, mut d)
+        let _ = x_tiff_read(b, 0.0, mut f)
+        let bb: [u8; 1] = [0u8]
+        let _ = x_geojson_mask(b, 0.0, 0.0, 1.0, 1.0, 1, 1, mut bb)
+        let _ = x_utm(15, mut d)
+        let _ = x_draw(s, s, 1, 1, mut bb)
+    }
+    flag
+}

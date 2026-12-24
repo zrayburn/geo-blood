@@ -1,0 +1,9 @@
+Package {
+    name: "draw"
+    caps: []
+    test_caps: []
+    batches: [
+        Batch { name: "draw", include: ["pkg/draw/*.blood"], exclude: ["pkg/draw/*_tests.blood"] }
+        Batch { name: "draw_tests", marks: [.Test, .Leaf], include: ["pkg/draw/*_tests.blood"] }
+    ]
+}

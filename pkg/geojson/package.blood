@@ -1,0 +1,9 @@
+Package {
+    name: "geojson"
+    caps: []
+    test_caps: []
+    batches: [
+        Batch { name: "geojson", include: ["pkg/geojson/*.blood"], exclude: ["pkg/geojson/*_tests.blood"] }
+        Batch { name: "geojson_tests", marks: [.Test, .Leaf], include: ["pkg/geojson/*_tests.blood"] }
+    ]
+}

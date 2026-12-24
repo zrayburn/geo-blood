@@ -1,0 +1,9 @@
+Package {
+    name: "utm"
+    caps: []
+    test_caps: []
+    batches: [
+        Batch { name: "utm", include: ["pkg/utm/*.blood"], exclude: ["pkg/utm/*_tests.blood"] }
+        Batch { name: "utm_tests", marks: [.Test, .Leaf], include: ["pkg/utm/*_tests.blood"] }
+    ]
+}

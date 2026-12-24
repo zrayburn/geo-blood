@@ -1,0 +1,9 @@
+Package {
+    name: "geotiff"
+    caps: []
+    test_caps: []
+    batches: [
+        Batch { name: "geotiff", include: ["pkg/geotiff/*.blood"], exclude: ["pkg/geotiff/*_tests.blood"] }
+        Batch { name: "geotiff_tests", marks: [.Test, .Leaf], include: ["pkg/geotiff/*_tests.blood"] }
+    ]
+}

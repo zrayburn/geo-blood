@@ -1,0 +1,9 @@
+Package {
+    name: "costpath"
+    caps: []
+    test_caps: []
+    batches: [
+        Batch { name: "costpath", include: ["pkg/costpath/*.blood"], exclude: ["pkg/costpath/*_tests.blood"] }
+        Batch { name: "costpath_tests", marks: [.Test, .Leaf], include: ["pkg/costpath/*_tests.blood"] }
+    ]
+}

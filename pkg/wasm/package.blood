@@ -1,0 +1,16 @@
+/// The only package with foreign symbols, so that the libraries can be added without any grants.
+Package {
+    name: "wasm"
+    entry: "wasm.root"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "raster", source: .Path { path: "../raster" } }
+        Dep { name: "costpath", source: .Path { path: "../costpath" } }
+        Dep { name: "geotiff", source: .Path { path: "../geotiff" } }
+        Dep { name: "geojson", source: .Path { path: "../geojson" } }
+        Dep { name: "utm", source: .Path { path: "../utm" } }
+        Dep { name: "draw", source: .Path { path: "../draw" } }
+    ]
+    ffi: Ffi { symbols: ["geo_*"] }
+}

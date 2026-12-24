@@ -1,0 +1,125 @@
+/// Reads classic (not Big) TIFF from bytes: uncompressed, single band, tiled or stripped, with GeoTIFF placement.
+namespace geotiff
+
+/// Minimal uncompressed, tiled/stripped, single-band GeoTIFF reader for the four services the
+/// engine talks to. Anything else is refused with an error code instead of guessed at.
+@derive(Copy)
+pub struct Tiff {
+    big: bool
+    width: u64 = 0
+    height: u64 = 0
+    bits: u64 = 0
+    format: u64 = 1
+    compression: u64 = 1
+    tile_w: u64 = 0
+    tile_h: u64 = 0
+    offsets_at: u64 = 0
+    offsets_n: u64 = 0
+    offsets_type: u64 = 4
+    west: f64 = 0.0
+    north: f64 = 0.0
+    scale_x: f64 = 0.0
+    scale_y: f64 = 0.0
+}
+
+struct BadTiff { code: u32 }
+
+@inline @overflow(wrap)
+fn u16_at(d: [u8], at: u64, big: bool) -> u64 {
+    let a = d[at].to_u64()
+    let b = d[at + 1].to_u64()
+    if big { a << 8 | b } else { b << 8 | a }
+}
+
+@inline @overflow(wrap)
+fn u32_at(d: [u8], at: u64, big: bool) -> u64 {
+    if big { u16_at(d, at, true) << 16 | u16_at(d, at + 2, true) } else { u16_at(d, at + 2, false) << 16 | u16_at(d, at, false) }
+}
+
+@overflow(wrap)
+fn f64_at(d: [u8], at: u64, big: bool) -> f64 {
+    let a = u32_at(d, at, big)
+    let b = u32_at(d, at + 4, big)
+    std.f64.from_bits(if big { a << 32 | b } else { b << 32 | a })
+}
+
+@overflow(wrap)
+pub fn Tiff.open(d: [u8]) -> Tiff fails { BadTiff } {
+    if d.len() < 8 { fail BadTiff { code: 1 } }
+    let big = d[0] == 'M' && d[1] == 'M'
+    if !big && !(d[0] == 'I' && d[1] == 'I') { fail BadTiff { code: 1 } }
+    if u16_at(d, 2, big) != 42 { fail BadTiff { code: 2 } }
+    let t = Tiff { big }
+    let ifd = u32_at(d, 4, big)
+    if ifd + 2 > d.len() { fail BadTiff { code: 3 } }
+    let entries = u16_at(d, ifd, big)
+    if ifd + 2 + entries * 12 > d.len() { fail BadTiff { code: 3 } }
+    for i in 0..entries {
+        let e = ifd + 2 + i * 12
+        let tag = u16_at(d, e, big)
+        let kind = u16_at(d, e + 2, big)
+        let count = u32_at(d, e + 4, big)
+        let short = if kind == 3 { u16_at(d, e + 8, big) } else { u32_at(d, e + 8, big) }
+        let long = u32_at(d, e + 8, big)
+        if tag == 256 { t.width = short }
+        if tag == 257 { t.height = short }
+        if tag == 258 { t.bits = short }
+        if tag == 259 { t.compression = short }
+        if tag == 322 { t.tile_w = short }
+        if tag == 323 || tag == 278 { t.tile_h = short }
+        if tag == 339 { t.format = short }
+        if tag == 324 || tag == 273 {
+            t.offsets_n = count
+            t.offsets_type = kind
+            t.offsets_at = if count * (if kind == 3 { 2 } else { 4 }) <= 4 { e + 8 } else { long }
+        }
+        if (tag == 33550 && count >= 2) || (tag == 33922 && count >= 6) {
+            if long + count * 8 > d.len() { fail BadTiff { code: 4 } }
+            if tag == 33550 { t.scale_x = f64_at(d, long, big); t.scale_y = f64_at(d, long + 8, big) }
+            if tag == 33922 { t.west = f64_at(d, long + 24, big); t.north = f64_at(d, long + 32, big) }
+        }
+    }
+    if t.tile_w == 0 { t.tile_w = t.width }
+    if t.compression != 1 { fail BadTiff { code: 5 } }
+    if t.bits != 8 && t.bits != 16 && t.bits != 32 { fail BadTiff { code: 6 } }
+    if t.width == 0 || t.height == 0 || t.width > 8192 || t.height > 8192 || t.tile_h == 0 { fail BadTiff { code: 7 } }
+    t
+}
+
+/// Decodes into row-major f32 (u8 palette indices, u16/i16 codes and f32 elevations all fit exactly).
+/// A sparse tile (offset 0) is the format's "all NoData" and is filled with `nodata`.
+@overflow(wrap)
+pub fn Tiff.read(t: Tiff, d: [u8], nodata: f32, mut out: [f32]) fails { BadTiff } {
+    if out.len() != t.width * t.height { fail BadTiff { code: 8 } }
+    let across = (t.width + t.tile_w - 1) / t.tile_w
+    let down = (t.height + t.tile_h - 1) / t.tile_h
+    if t.offsets_n < across * down { fail BadTiff { code: 9 } }
+    let bpp = t.bits / 8
+    for ty in 0..down {
+        for tx in 0..across {
+            let i = ty * across + tx
+            let off = if t.offsets_type == 3 { u16_at(d, t.offsets_at + i * 2, t.big) } else { u32_at(d, t.offsets_at + i * 4, t.big) }
+            let x0 = tx * t.tile_w
+            let w = if x0 + t.tile_w > t.width { t.width - x0 } else { t.tile_w }
+            for y in 0..t.tile_h {
+                let row = ty * t.tile_h + y
+                if row >= t.height { break }
+                let o = row * t.width + x0
+                let at = off + y * t.tile_w * bpp
+                if off == 0 {
+                    for x in 0..w { out[o + x] = nodata }
+                } else {
+                    if at + w * bpp > d.len() { fail BadTiff { code: 10 } }
+                    if bpp == 1 { for x in 0..w { out[o + x] = d[at + x].to_f32() } }
+                    if bpp == 2 {
+                        for x in 0..w {
+                            let v = u16_at(d, at + x * 2, t.big)
+                            out[o + x] = if t.format == 2 && v >= 32768 { v.to_f32() - 65536.0 } else { v.to_f32() }
+                        }
+                    }
+                    if bpp == 4 { for x in 0..w { out[o + x] = std.f32.from_bits(u32_at(d, at + x * 4, t.big).to_u32()) } }
+                }
+            }
+        }
+    }
+}
