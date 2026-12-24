@@ -567,3 +567,65 @@ test "Lines.nearest clamps projections inside huge overflow segments" {
     assert out[0] == ax
     assert (out[1] - py).abs() <= 1.0e293
 }
+
+test "Lines.nearest and nearest_line handle reversed and tilted long segments" {
+    let reversed: Vec<f64> = [
+        1.0e10, 0.0, 0.0, 0.0,
+        1.0e-7, 1.0e-8, 1.0e-7, 1.0,
+    ]
+    let starts: Vec<u64> = [0u64, 2]
+    let index = vector.Lines.build(reversed, starts)?
+    let out: Vec<f64> = Vec.filled(2, 0.0f64)
+    let hit = index.nearest(1.0e-7, 1.0e-9)
+    let want = vector.nearest_line(1.0e-7, 1.0e-9, reversed, starts, mut out)?
+    assert want.1 == 0 && hit.line == 0
+    assert (hit.distance - 1.0e-9).abs() <= 1.0e-20
+    assert (want.0 - 1.0e-9).abs() <= 1.0e-20
+    assert (hit.x - 1.0e-7).abs() <= 1.0e-18 && hit.y.abs() <= 1.0e-18
+    let extreme: Vec<f64> = [-1.0e308, 0.0, 0.0, 0.0]
+    let one: Vec<u64> = [0u64]
+    let extreme_index = vector.Lines.build(extreme, one)?
+    let eh = extreme_index.nearest(-1.0e200, 1.0)
+    assert eh.line == 0
+    assert (eh.distance - 1.0).abs() <= 1.0e-12
+    assert (eh.x + 1.0e200).abs() <= 1.0e190 && eh.y.abs() <= 1.0e190
+    let tilted: Vec<f64> = [
+        1.0e10, 1.0e10, 0.0, 0.0,
+        1.0, 1.0 + 8.0e-7, 2.0, 1.0 + 8.0e-7,
+    ]
+    let tilted_index = vector.Lines.build(tilted, starts)?
+    let th1 = tilted_index.nearest(1.0, 1.0 + 9.0e-7)
+    let want_t1 = vector.nearest_line(1.0, 1.0 + 9.0e-7, tilted, starts, mut out)?
+    assert want_t1.1 == 1 && th1.line == 1
+    assert (th1.distance - 1.0e-7).abs() <= 1.0e-15
+    let line0: Vec<f64> = [1.0e10, 1.0e10, 0.0, 0.0]
+    let line0_index = vector.Lines.build(line0, one)?
+    let t2 = line0_index.nearest(1.0, 1.0 + 9.0e-7)
+    assert (t2.distance - 9.0e-7 / std.f64.sqrt(2.0)).abs() <= 1.0e-15
+    let t3 = line0_index.nearest(1.0, 1.0 + 1.0e-6)
+    assert (t3.distance - 1.0e-6 / std.f64.sqrt(2.0)).abs() <= 1.0e-15
+}
+
+test "Lines.nearest and nearest_line keep tiny cross products" {
+    let tiny: Vec<f64> = [
+        0.0, 0.0, 1.0, 1.0e-200,
+        1.0e-200, 0.0, 2.0, 0.0,
+    ]
+    let starts: Vec<u64> = [0u64, 2]
+    let index = vector.Lines.build(tiny, starts)?
+    let out: Vec<f64> = Vec.filled(2, 0.0f64)
+    let hit = index.nearest(1.0e-200, 0.0)
+    let want = vector.nearest_line(1.0e-200, 0.0, tiny, starts, mut out)?
+    assert want.1 == 1 && hit.line == 1
+    assert hit.distance == 0.0 && want.0 == 0.0
+    let eps: f64 = std.f64.MIN_POSITIVE
+    let sub: Vec<f64> = [
+        2.0 * eps, 3.0 * eps, 2.0 * eps, 4.0 * eps,
+        0.0, 0.0, 4.0 * eps, 0.0,
+    ]
+    let sub_index = vector.Lines.build(sub, starts)?
+    let sh = sub_index.nearest(2.0 * eps, 2.0 * eps)
+    let sw = vector.nearest_line(2.0 * eps, 2.0 * eps, sub, starts, mut out)?
+    assert sw.1 == 0 && sh.line == 0
+    assert sh.distance == eps && sw.0 == eps
+}

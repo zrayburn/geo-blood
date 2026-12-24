@@ -148,7 +148,6 @@ priv fn seg_project(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64) -> (f6
     if num <= 0.0 { return (ax, ay) }
     let t = mul_pow2(num / len2, r.2 - de)
     if t <= 0.0 { return (ax, ay) }
-    if t >= 1.0 { return (bx, by) }
     let dx0 = bx - ax
     let dy0 = by - ay
     let finite = dx0.is_finite() && dy0.is_finite()
@@ -198,6 +197,35 @@ priv fn sq_cross(cross: f64, extra_exp: i64, len2: f64) -> (f64, i64) {
     (c * c / len2, ec + extra_exp)
 }
 
+/// Interior squared distance anchored at `(ex, ey)`, using the unscaled cross product only
+/// when the offset's scale exponent is non-negative and the unscaled products stay finite.
+@inline
+priv fn interior_sq(
+    px: f64,
+    py: f64,
+    ex: f64,
+    ey: f64,
+    ux: f64,
+    uy: f64,
+    exp: i64,
+    len2: f64,
+    rx: f64,
+    ry: f64,
+) -> (f64, i64) {
+    if exp < 0 {
+        return sq_cross(rx * uy - ry * ux, exp, len2)
+    }
+    let dx = px - ex
+    let dy = py - ey
+    let t1 = dx * uy
+    let t2 = dy * ux
+    if dx.is_finite() && dy.is_finite() && t1.is_finite() && t2.is_finite() {
+        let cross = t1 - t2
+        if cross.is_finite() { return sq_cross(cross, 0, len2) }
+    }
+    sq_cross(rx * uy - ry * ux, exp, len2)
+}
+
 /// Squared distance from `(px, py)` to segment a-b as `(scaled_square, exponent)`.
 @inline
 priv fn seg_sq(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64) -> (f64, i64) {
@@ -211,16 +239,13 @@ priv fn seg_sq(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64) -> (f64, i6
     let num = r.0 * ux + r.1 * uy
     if num <= 0.0 { return sq_scaled(px, py, ax, ay) }
     let t = mul_pow2(num / len2, r.2 - de)
-    if t >= 1.0 { return sq_scaled(px, py, bx, by) }
-    let dx = px - ax
-    let dy = py - ay
-    let t1 = dx * uy
-    let t2 = dy * ux
-    if dx.is_finite() && dy.is_finite() && t1.is_finite() && t2.is_finite() {
-        let cross = t1 - t2
-        if cross.is_finite() { return sq_cross(cross, 0, len2) }
+    if t <= 0.5 {
+        return interior_sq(px, py, ax, ay, ux, uy, r.2, len2, r.0, r.1)
     }
-    sq_cross(r.0 * uy - r.1 * ux, r.2, len2)
+    let rb = scaled_delta(bx, by, px, py)
+    let num_b = -(rb.0 * ux + rb.1 * uy)
+    if num_b <= 0.0 { return (rb.0 * rb.0 + rb.1 * rb.1, rb.2) }
+    interior_sq(px, py, bx, by, ux, uy, rb.2, len2, rb.0, rb.1)
 }
 
 /// Distance from (px, py) to segment a-b, with t clamped to the segment.
