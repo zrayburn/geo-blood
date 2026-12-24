@@ -23,6 +23,25 @@ pub fn x_path(cost: [f64], rows: u32, cols: u32, sy: f64, sx: f64, start: u32, e
     costpath.least_cost(cost, rows.to_u64(), cols.to_u64(), sy, sx, start.to_u64(), end.to_u64(), mut path)
 }
 
+fn tiff_code(e: geotiff.BadTiff) -> u32 {
+    match e {
+        geotiff.BadTiff.TooShort => 1,
+        geotiff.BadTiff.NotTiff => 1,
+        geotiff.BadTiff.BadMagic => 2,
+        geotiff.BadTiff.BadIfd => 3,
+        geotiff.BadTiff.BadTagData => 4,
+        geotiff.BadTiff.UnsupportedCompression => 5,
+        geotiff.BadTiff.UnsupportedBits => 6,
+        geotiff.BadTiff.BadGeometry => 7,
+        geotiff.BadTiff.OutputSize => 8,
+        geotiff.BadTiff.MissingOffsets => 9,
+        geotiff.BadTiff.BadTile => 10,
+        geotiff.BadTiff.BadOffsetTable => 11,
+        geotiff.BadTiff.MissingByteCounts => 12,
+        geotiff.BadTiff.BadByteCountTable => 13,
+    }
+}
+
 @export("geo_tiff_info")
 pub fn x_tiff_info(d: [u8], mut info: [f64]) -> u32 {
     try {
@@ -30,12 +49,12 @@ pub fn x_tiff_info(d: [u8], mut info: [f64]) -> u32 {
         info[0] = t.width.to_f64(); info[1] = t.height.to_f64(); info[2] = t.bits.to_f64()
         info[3] = t.west; info[4] = t.north; info[5] = t.scale_x; info[6] = t.scale_y
         0u32
-    } catch { geotiff.BadTiff { code } => code }
+    } catch { e => tiff_code(e) }
 }
 
 @export("geo_tiff_read")
 pub fn x_tiff_read(d: [u8], nodata: f32, mut out: [f32]) -> u32 {
-    try { let t = geotiff.Tiff.open(d)?; t.read(d, nodata, mut out)?; 0u32 } catch { geotiff.BadTiff { code } => code }
+    try { let t = geotiff.Tiff.open(d)?; t.read(d, nodata, mut out)?; 0u32 } catch { e => tiff_code(e) }
 }
 
 @export("geo_geojson_mask")
