@@ -55,7 +55,86 @@ fn tiff_code(e: geotiff.BadTiff) -> u32 {
         geotiff.BadTiff.BadOffsetTable => 11,
         geotiff.BadTiff.MissingByteCounts => 12,
         geotiff.BadTiff.BadByteCountTable => 13,
+        geotiff.BadTiff.BadWindow => 14,
+        geotiff.BadTiff.BadTileBytes => 15,
     }
+}
+
+/// Opens a TIFF from a prefix. Returns 0 and fills info with width, height, bits, west, north,
+/// scale_x, scale_y when ready; returns 16 and sets info[0] to the bytes needed when more input is
+/// required; otherwise a BadTiff code. Returns 17 if info has fewer than 7 entries.
+@export("geo_tiff_open_prefix")
+pub fn x_tiff_open_prefix(d: [u8], mut info: [f64]) -> u32 {
+    if info.len() < 7 { return 17 }
+    try {
+        match geotiff.Tiff.open_prefix(d)? {
+            .Ready(t) => {
+                info[0] = t.width.to_f64(); info[1] = t.height.to_f64(); info[2] = t.bits.to_f64()
+                info[3] = t.west; info[4] = t.north; info[5] = t.scale_x; info[6] = t.scale_y
+                0u32
+            }
+            .NeedMore { bytes } => {
+                info[0] = bytes.to_f64()
+                16u32
+            }
+        }
+    } catch { e => tiff_code(e) }
+}
+
+/// Lists the tiles or strips for a window into out: out[0] is the count, followed by 5 values per
+/// tile (tx, ty, offset, length, sparse 0/1). Returns 0 on success, 17 if out is too small (out[0]
+/// still receives the count when out has at least one entry), or a BadTiff code.
+@export("geo_tiff_tiles")
+pub fn x_tiff_tiles(d: [u8], row: u32, col: u32, rows: u32, cols: u32, mut out: [f64]) -> u32 {
+    if out.len() < 1 { return 17 }
+    try {
+        let t = geotiff.Tiff.open(d)?
+        let tiles = t.window_tiles(d, row.to_u64(), col.to_u64(), rows.to_u64(), cols.to_u64())?
+        out[0] = tiles.len().to_f64()
+        if out.len() < 1 + tiles.len() * 5 { return 17 }
+        let j: u64 = 1
+        for tile in tiles {
+            out[j] = tile.tx.to_f64()
+            out[j + 1] = tile.ty.to_f64()
+            out[j + 2] = tile.offset.to_f64()
+            out[j + 3] = tile.length.to_f64()
+            out[j + 4] = if tile.sparse { 1.0 } else { 0.0 }
+            j += 5
+        }
+        0u32
+    } catch { e => tiff_code(e) }
+}
+
+/// Decodes one fetched tile or strip (bytes must be its listed length, empty when sparse) into a
+/// window buffer. Returns 0 on success or a BadTiff code.
+@export("geo_tiff_decode_tile")
+pub fn x_tiff_decode_tile(
+    d: [u8],
+    tx: u32,
+    ty: u32,
+    offset: u32,
+    length: u32,
+    sparse: u32,
+    bytes: [u8],
+    row: u32,
+    col: u32,
+    rows: u32,
+    cols: u32,
+    nodata: f32,
+    mut out: [f32],
+) -> u32 {
+    try {
+        let t = geotiff.Tiff.open(d)?
+        let tile = geotiff.Tile {
+            tx: tx.to_u64(),
+            ty: ty.to_u64(),
+            offset: offset.to_u64(),
+            length: length.to_u64(),
+            sparse: sparse != 0,
+        }
+        t.decode_tile(tile, bytes, row.to_u64(), col.to_u64(), rows.to_u64(), cols.to_u64(), nodata, mut out)?
+        0u32
+    } catch { e => tiff_code(e) }
 }
 
 @export("geo_tiff_info")
@@ -119,6 +198,9 @@ pub fn root(flag: u32) -> u32 {
         let _ = x_path(z, 1, 1, 1.0, 1.0, 0, 0, mut u)
         let _ = x_tiff_info(b, mut d)
         let _ = x_tiff_read(b, 0.0, mut f)
+        let _ = x_tiff_open_prefix(b, mut d)
+        let _ = x_tiff_tiles(b, 0, 0, 1, 1, mut d)
+        let _ = x_tiff_decode_tile(b, 0, 0, 0, 0, 0, b, 0, 0, 1, 1, 0.0, mut f)
         let bb: [u8; 1] = [0u8]
         let _ = x_geojson_mask(b, 0.0, 0.0, 1.0, 1.0, 1, 1, mut bb)
         let _ = x_utm(15, 0, mut d)
