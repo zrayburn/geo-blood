@@ -1,10 +1,91 @@
 namespace skeleton.tests
 
-test "empty grid is a no-op" {
+test "1 by 1 grid keeps set and unset cells" {
+    let one: Vec<u8> = [1u8]
+    let out: Vec<u8> = [0u8]
+    skeleton.skeletonize(one, 1, 1, mut out)?
+    assert out == one
+    let zero: Vec<u8> = [0u8]
+    skeleton.skeletonize(zero, 1, 1, mut out)?
+    assert out == zero
+}
+
+test "empty grid with empty buffers succeeds" {
     let mask: Vec<u8> = []
     let out: Vec<u8> = []
     skeleton.skeletonize(mask, 0, 4, mut out)?
+    skeleton.skeletonize(mask, 4, 0, mut out)?
     assert out.len() == 0
+}
+
+test "empty grid rejects a non-empty mask" {
+    let mask: Vec<u8> = [1u8]
+    let out: Vec<u8> = []
+    let caught = false
+    try {
+        skeleton.skeletonize(mask, 0, 4, mut out)?
+    } catch {
+        skeleton.BadGrid.MaskSize { rows, cols, got } => {
+            assert rows == 0 && cols == 4 && got == 1
+            caught = true
+        }
+        skeleton.BadGrid.OutSize { .. } => { assert false }
+    }
+    assert caught
+    let caught_cols = false
+    try {
+        skeleton.skeletonize(mask, 4, 0, mut out)?
+    } catch {
+        skeleton.BadGrid.MaskSize { rows, cols, got } => {
+            assert rows == 4 && cols == 0 && got == 1
+            caught_cols = true
+        }
+        skeleton.BadGrid.OutSize { .. } => { assert false }
+    }
+    assert caught_cols
+}
+
+test "empty grid rejects a non-empty out" {
+    let mask: Vec<u8> = []
+    let out: Vec<u8> = [0u8]
+    let caught = false
+    try {
+        skeleton.skeletonize(mask, 0, 4, mut out)?
+    } catch {
+        skeleton.BadGrid.OutSize { rows, cols, got } => {
+            assert rows == 0 && cols == 4 && got == 1
+            caught = true
+        }
+        skeleton.BadGrid.MaskSize { .. } => { assert false }
+    }
+    assert caught
+    let caught_cols = false
+    try {
+        skeleton.skeletonize(mask, 4, 0, mut out)?
+    } catch {
+        skeleton.BadGrid.OutSize { rows, cols, got } => {
+            assert rows == 4 && cols == 0 && got == 1
+            caught_cols = true
+        }
+        skeleton.BadGrid.MaskSize { .. } => { assert false }
+    }
+    assert caught_cols
+}
+
+test "dimensions whose product overflows u64 are a typed error" {
+    let mask: Vec<u8> = [1u8, 0, 1, 0]
+    let out: Vec<u8> = Vec.filled(4, 0u8)
+    let caught = false
+    try {
+        skeleton.skeletonize(mask, 0xffff_ffff_ffff_ffff, 0xffff_ffff_ffff_ffff, mut out)?
+    } catch {
+        skeleton.BadGrid.MaskSize { rows, cols, got } => {
+            assert rows == 0xffff_ffff_ffff_ffff && cols == 0xffff_ffff_ffff_ffff && got == 4
+            caught = true
+        }
+        skeleton.BadGrid.OutSize { .. } => { assert false }
+    }
+    assert caught
 }
 
 test "mismatched mask length is a typed error" {
