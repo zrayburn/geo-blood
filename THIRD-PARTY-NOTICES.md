@@ -9,8 +9,11 @@ from the installed package in the oracle environment (`oracle/requirements.txt`)
 
 - **Package:** `pkg/skeleton` (`skeleton.blood`)
 - **Derived from:** `skimage/morphology/_skeletonize_various_cy.pyx`
-  (`_fast_skeletonize`): the 256-entry Zhang-Suen neighbour-code lookup table and
-  the padded two-pass thinning loop, Copyright (c) 2009-2022 the scikit-image team.
+  (`_fast_skeletonize`, `_skeletonize_loop`): the 256-entry Zhang-Suen
+  neighbour-code lookup table and the padded two-pass thinning loop,
+  Copyright (c) 2009-2022 the scikit-image team; Copyright (c) 2003-2009
+  Massachusetts Institute of Technology, 2009-2011 Broad Institute, 2003 Lee
+  Kamentsky.
 - **Licence:** BSD-3-Clause (full
   `scikit_image-0.26.0.dist-info/LICENSE.txt` below).
 
@@ -173,8 +176,9 @@ SOFTWARE.
 
 - **Package:** `pkg/draw` (`draw.blood`)
 - **Derived from:** `src/libImaging/Draw.c`: edge scanline polygon fill, line and
-  point primitives, clipping and rounding rules, Copyright (c) 1996-2006 Fredrik
-  Lundh and 1997-2006 Secret Labs AB.
+  point primitives, clipping and rounding rules, Copyright (c) 1997-2011 Secret
+  Labs AB, 1995-2011 Fredrik Lundh and contributors, 2010 Jeffrey 'Alex' Clark
+  and contributors.
 - **Licence:** MIT-CMU (Pillow project licence section of
   `pillow-13.0.0.dist-info/licenses/LICENSE` below; the installed file also lists
   bundled components not used here).
@@ -218,10 +222,11 @@ PERFORMANCE OF THIS SOFTWARE.
 - **Derived from:**
   - `scipy/ndimage/src/ni_filters.c` (`NI_MinOrMaxFilter1D`, MINLIST/MAXLIST): the
     1-D sliding minimum/maximum pass in `morphology.line_minmax`, including its
-    pair queue and NaN comparison order, Copyright (c) 2003-2005 Peter J. Verveer.
+    pair queue and NaN comparison order, Copyright (c) 2001-2002 Enthought, Inc.
+    2003, SciPy Developers and 2003-2005 Peter J. Verveer.
   - `scipy/ndimage/src/ni_morphology.c` (`_VoronoiFT`): the 2-D Maurer Voronoi
-    insertion and tie-breaking pass in `raster.edt`, Copyright (c) 2003-2005
-    Peter J. Verveer.
+    insertion and tie-breaking pass in `raster.edt`, Copyright (c) 2001-2002
+    Enthought, Inc. 2003, SciPy Developers and 2003-2005 Peter J. Verveer.
 - **Licence:** BSD-3-Clause (SciPy project licence section of
   `scipy-1.17.1.dist-info/LICENSE.txt` below; the installed file also lists bundled
   binary components not used here).

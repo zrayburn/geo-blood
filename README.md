@@ -5,14 +5,14 @@ masks, UTM and vector geometry. Pure Blood, no capabilities, no C. They also bui
 
 **Early.** Blood is pre-alpha, and the interfaces here will change before 1.0. The compiler is pinned to 0.0.21.
 
-**Known problems.** All packages reject malformed input with typed errors instead of trapping: `raster` fails with
-`raster.BadShape` (and accepts empty grids except an empty percentile sample), `costpath` with `costpath.Error`,
-`geotiff` with `geotiff.BadTiff`, `geojson` with `geojson.Error` (plus `std.json.Bad` for malformed JSON), `utm`
-with `utm.BadUtm`, `draw` with `draw.Error`, `morphology` with `morphology.BadInput`, `skeleton` with
-`skeleton.BadGrid`, and `vector` with `vector.BadInput`; `wasm` exports translate failures to error codes.
-Documented exceptional inputs (such as NaN coordinates in `utm`, `raster` and `morphology`, or `edt` with non-finite
-cell sizes) follow each kernel's doc comment. Interfaces will still change before `v0.1.0`; see the
-[issues](https://github.com/zrayburn/geo-blood/issues).
+**Known problems.** Interfaces will still change before `v0.1.0`; see the
+[issues](https://github.com/zrayburn/geo-blood/issues). Malformed input no longer traps: every package rejects it
+with typed errors: `raster` fails with `raster.BadShape` (and accepts empty grids except an empty percentile sample),
+`costpath` with `costpath.Error`, `geotiff` with `geotiff.BadTiff`, `geojson` with `geojson.Error` (plus
+`std.json.Bad` for malformed JSON), `utm` with `utm.BadUtm`, `draw` with `draw.Error`, `morphology` with
+`morphology.BadInput`, `skeleton` with `skeleton.BadGrid`, and `vector` with `vector.BadInput`; `wasm` exports
+translate failures to error codes. Documented exceptional inputs (such as NaN coordinates in `utm`, `raster` and
+`morphology`, or `edt` with non-finite cell sizes) follow each kernel's doc comment.
 
 | Package | What it does | Checked against |
 | --- | --- | --- |
