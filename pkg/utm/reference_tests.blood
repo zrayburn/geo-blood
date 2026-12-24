@@ -29,6 +29,20 @@ test "utm_inverse south matches PROJ in zone 15" {
     for i in 0..want.len() { assert (xy[i] - want[i]).abs() <= 1e-9 }
 }
 
+test "utm_inverse matches PROJ at 84 N, 89.99999 N and the north pole" {
+    let xy: Vec<f64> = [499999.9999999998f64, 9328093.83056051, 500000.0, 9997963.826527977, 500000.0, 9997964.943020998]
+    let want: Vec<f64> = [-93.0f64, 83.99999999999999, -92.99999999999999, 89.99998999999998, -92.99999999999999, 90.0]
+    utm.utm_inverse(15, false, mut xy)?
+    for i in 0..want.len() { assert (xy[i] - want[i]).abs() <= 1e-9 }
+}
+
+test "utm_inverse south matches PROJ at 84 S, 89.99999 S and the south pole" {
+    let xy: Vec<f64> = [499999.9999999998f64, 671906.1694394909, 500000.0, 2036.1734720226377, 500000.0, 2035.056979002431]
+    let want: Vec<f64> = [-93.0f64, -83.99999999999999, -92.99999999999999, -89.99998999999998, -92.99999999999999, -90.0]
+    utm.utm_inverse(15, true, mut xy)?
+    for i in 0..want.len() { assert (xy[i] - want[i]).abs() <= 1e-9 }
+}
+
 test "utm_forward matches PROJ in zone 1 across the antimeridian" {
     let xy: Vec<f64> = [-179.9f64, 10.0, 179.9, 10.0, -179.5, -20.0, 179.5, -20.0]
     let want: Vec<f64> = [182044.57230579748f64, 1106810.6571218483, 160097.00613705744, 1107010.3951772412, 238422.91192486262, -2213433.9916660814, 133705.99130594463, -2215311.1043607593]

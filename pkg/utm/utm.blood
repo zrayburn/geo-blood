@@ -13,9 +13,12 @@ pub enum BadUtm {
 /// WGS84 -> UTM (Krueger series, n^6), in place on `[lon, lat, lon, lat, ..]`.
 /// Longitude and latitude are degrees; easting and northing are metres. `south = true`
 /// adds the southern hemisphere's 10,000,000 m false northing; it is chosen by the caller,
-/// never inferred from the coordinate. Fails with `.Zone` unless `zone` is `1..=60` and
-/// with `.OddLength` unless `xy` has an even length. An empty list is a no-op and NaN
-/// coordinates propagate. Matches PROJ 9.5.1 (pyproj 3.7.2) to within 1e-6 m.
+/// never inferred from the coordinate. UTM is defined for latitudes -80 <= lat <= 84;
+/// outside that band this function does not clamp or fail, it evaluates the same series
+/// (at lat = +/-90 it yields the pole northing), so those results are extrapolated. Fails
+/// with `.Zone` unless `zone` is `1..=60` and with `.OddLength` unless `xy` has an even
+/// length. An empty list is a no-op and NaN coordinates propagate. Within the UTM band it
+/// matches PROJ 9.5.1 (pyproj 3.7.2) to within 1e-6 m.
 pub fn utm_forward(zone: u32, south: bool, mut xy: [f64]) fails { BadUtm } {
     if zone < 1 || zone > 60 { fail BadUtm.Zone { zone } }
     if xy.len() % 2 != 0 { fail BadUtm.OddLength { len: xy.len() } }
@@ -62,10 +65,13 @@ pub fn utm_forward(zone: u32, south: bool, mut xy: [f64]) fails { BadUtm } {
 /// UTM -> WGS84 (Krueger inverse series, n^6), in place on `[easting, northing, ..]`.
 /// Easting and northing are metres; longitudes and latitudes written back are degrees in
 /// `[-180, 180]`. `south = true` expects the southern hemisphere's 10,000,000 m false
-/// northing; it is chosen by the caller, never inferred from the coordinate. Fails with
-/// `.Zone` unless `zone` is `1..=60` and with `.OddLength` unless `xy` has an even length.
-/// An empty list is a no-op and NaN coordinates propagate. Matches PROJ 9.5.1 (pyproj
-/// 3.7.2) to within 1e-9 degrees.
+/// northing; it is chosen by the caller, never inferred from the coordinate. UTM is
+/// defined for latitudes -80 <= lat <= 84; outside that band this function does not clamp
+/// or fail: it evaluates the inverse series for any easting and northing, including the
+/// poles (latitude +/-90). Fails with `.Zone` unless `zone` is `1..=60` and with
+/// `.OddLength` unless `xy` has an even length. An empty list is a no-op and NaN
+/// coordinates propagate. Within the UTM band it matches PROJ 9.5.1 (pyproj 3.7.2) to
+/// within 1e-9 degrees, and the same accuracy holds at and near the poles.
 pub fn utm_inverse(zone: u32, south: bool, mut xy: [f64]) fails { BadUtm } {
     if zone < 1 || zone > 60 { fail BadUtm.Zone { zone } }
     if xy.len() % 2 != 0 { fail BadUtm.OddLength { len: xy.len() } }
@@ -102,13 +108,20 @@ pub fn utm_inverse(zone: u32, south: bool, mut xy: [f64]) fails { BadUtm } {
             eta2 -= be[j] * (k * xi).cos() * (k * eta).sinh()
         }
         let lam = eta2.sinh().atan2(xi2.cos())
-        let psi = atanh(xi2.sin() / eta2.cosh())
-        let phi = psi.tanh().asin()
-        for _ in 0..8 {
-            let s = phi.sin()
-            let err = atanh(s) - e * atanh(e * s) - psi
-            let d = (1.0 - e2) / (phi.cos() * (1.0 - e2 * s * s))
-            phi -= err / d
+        let sin_xi = xi2.sin()
+        let den = (xi2.cos() * xi2.cos() + eta2.sinh() * eta2.sinh()).sqrt()
+        let t = sin_xi / den
+        let psi = asinh(t)
+        let phi = if t.is_infinite() {
+            if t > 0.0 { std.f64.HALF_PI } else { -std.f64.HALF_PI }
+        } else { psi.sinh().atan() }
+        if !t.is_infinite() {
+            for _ in 0..8 {
+                let s = phi.sin()
+                let err = isometric(phi, e) - psi
+                let d = (1.0 - e2) / (phi.cos() * (1.0 - e2 * s * s))
+                phi -= err / d
+            }
         }
         let lon = (lon0 + lam) * 180.0 / std.f64.PI
         xy[i] = if lon > 180.0 { lon - 360.0 } else if lon < -180.0 { lon + 360.0 } else { lon }
@@ -139,3 +152,16 @@ pub fn zone_for(lon: f64, lat: f64) -> u32 {
 }
 
 fn atanh(x: f64) -> f64 { 0.5 * ((1.0 + x) / (1.0 - x)).ln() }
+
+fn asinh(x: f64) -> f64 {
+    let ax = x.abs()
+    let y = (ax + (ax * ax + 1.0).sqrt()).ln()
+    if x < 0.0 { -y } else { y }
+}
+
+fn isometric(phi: f64, e: f64) -> f64 {
+    let a = phi.abs()
+    let s = a.sin()
+    let v = std.f64.log1p(s) - a.cos().ln() - e * atanh(e * s)
+    if phi < 0.0 { -v } else { v }
+}

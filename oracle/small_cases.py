@@ -127,6 +127,24 @@ case("utm", "utm_inverse south matches PROJ in zone 15", [
     "utm.utm_inverse(15, true, mut xy)?",
     *close("xy", "want", "1e-9")])
 
+ll_pole_n = [(-93.0, 84.0), (-93.0, 89.99999), (-93.0, 90.0)]
+en_pole_n = pyproj.Transformer.from_crs(4326, 32615, always_xy=True).transform(*zip(*ll_pole_n))
+inv_pole_n = pyproj.Transformer.from_crs(32615, 4326, always_xy=True).transform(*en_pole_n)
+case("utm", "utm_inverse matches PROJ at 84 N, 89.99999 N and the north pole", [
+    f"let xy: Vec<f64> = {lit(np.stack(en_pole_n, 1), 'f64')}",
+    f"let want: Vec<f64> = {lit(np.stack(inv_pole_n, 1), 'f64')}",
+    "utm.utm_inverse(15, false, mut xy)?",
+    *close("xy", "want", "1e-9")])
+
+ll_pole_s = [(-93.0, -84.0), (-93.0, -89.99999), (-93.0, -90.0)]
+en_pole_s = pyproj.Transformer.from_crs(4326, 32715, always_xy=True).transform(*zip(*ll_pole_s))
+inv_pole_s = pyproj.Transformer.from_crs(32715, 4326, always_xy=True).transform(*en_pole_s)
+case("utm", "utm_inverse south matches PROJ at 84 S, 89.99999 S and the south pole", [
+    f"let xy: Vec<f64> = {lit(np.stack(en_pole_s, 1), 'f64')}",
+    f"let want: Vec<f64> = {lit(np.stack(inv_pole_s, 1), 'f64')}",
+    "utm.utm_inverse(15, true, mut xy)?",
+    *close("xy", "want", "1e-9")])
+
 ll_1 = [(-179.9, 10.0), (179.9, 10.0), (-179.5, -20.0), (179.5, -20.0)]
 en_1 = pyproj.Transformer.from_crs(4326, 32601, always_xy=True).transform(*zip(*ll_1))
 case("utm", "utm_forward matches PROJ in zone 1 across the antimeridian", [
