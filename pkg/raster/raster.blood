@@ -15,8 +15,14 @@ pub enum BadShape {
     Length { buffer: str, got: u64, want: u64 },
     /// `uniform_filter` was given a zero `size_y` or `size_x`.
     FilterSizeZero,
-    /// `uniform_filter` window size exceeds `u32.MAX`.
+    /// A filter window size (or Gaussian radius) exceeds `u32.MAX`.
     FilterTooLarge,
+    /// `gaussian_filter` was given a negative or non-finite sigma; `axis` is `"sigma_y"` or `"sigma_x"`.
+    SigmaInvalid { axis: str, sigma: f64 },
+    /// `percentile` or `percentiles` was given a `q` outside `0..=100` or a non-finite `q`.
+    PercentileInvalid { q: f64 },
+    /// `percentile`, or `percentiles` with at least one `q`, was given no values to summarize.
+    EmptyValues,
 }
 
 /// `rows * cols`, refusing overflow and grids larger than a `u32` index can represent.
@@ -232,5 +238,237 @@ pub fn uniform_filter(z: [f64], rows: u64, cols: u64, size_y: u64, size_x: u64, 
         }
         box_line(line, cols, size_x, mut res)
         for c in 0..cols { out[base + c] = res[c].to_f32().to_f64() }
+    }
+}
+
+/// SciPy's default Gaussian kernel radius `int(4.0 * sigma + 0.5)`, refusing a width past `u32.MAX`.
+@overflow(wrap)
+fn gaussian_radius(sigma: f64) -> u64 fails { BadShape } {
+    let radius = (4.0 * sigma + 0.5).floor().to_u64()
+    if radius > (std.u32.MAX_U64 - 1) / 2 { fail BadShape.FilterTooLarge }
+    radius
+}
+
+@overflow(wrap)
+fn gaussian_weights(sigma: f64) -> Vec<f64> fails { BadShape } {
+    let radius = gaussian_radius(sigma)?
+    let width = 2 * radius + 1
+    let w: Vec<f64> = Vec.with_capacity(width)
+    let sigma2 = sigma * sigma
+    let total: f64 = 0.0
+    for i in 0..width {
+        let x = i.to_f64() - radius.to_f64()
+        let v = std.f64.exp((-0.5 / sigma2) * (x * x))
+        w.push(v)
+        total += v
+    }
+    for i in 0..width { w[i] = w[i] / total }
+    w
+}
+
+@overflow(wrap)
+fn blur_rows(z: [f64], rows: u64, cols: u64, weights: [f64], mut out: [f64]) {
+    let width = weights.len()
+    let rad = ((width - 1) / 2).to_i64()
+    let limit = rows.to_i64()
+    for i in 0..rows {
+        let base = i * cols
+        let center = i.to_i64()
+        for c in 0..cols {
+            let acc: f64 = 0.0
+            for j in 0..width {
+                let pos = center + j.to_i64() - rad
+                let r = if pos < 0 { 0u64 } else if pos >= limit { rows - 1 } else { pos.to_u64() }
+                acc += weights[j] * z[r * cols + c]
+            }
+            out[base + c] = acc
+        }
+    }
+}
+
+@overflow(wrap)
+fn blur_cols(z: [f64], rows: u64, cols: u64, weights: [f64], mut out: [f64]) {
+    let width = weights.len()
+    let rad = ((width - 1) / 2).to_i64()
+    let limit = cols.to_i64()
+    for r in 0..rows {
+        let base = r * cols
+        for c in 0..cols {
+            let center = c.to_i64()
+            let acc: f64 = 0.0
+            for j in 0..width {
+                let pos = center + j.to_i64() - rad
+                let cc = if pos < 0 { 0u64 } else if pos >= limit { cols - 1 } else { pos.to_u64() }
+                acc += weights[j] * z[base + cc]
+            }
+            out[base + c] = acc
+        }
+    }
+}
+
+/// Separable 2D Gaussian blur matching SciPy `ndimage.gaussian_filter(..., mode="nearest")` with its
+/// default `truncate=4.0` kernel radius `int(4 * sigma + 0.5)`.
+///
+/// `z` and `out` are row-major, north row first, and hold values in any unit; `out` is fully
+/// overwritten and has the same unit. `sigma_y` and `sigma_x` are standard deviations in cells
+/// along rows and columns; a sigma at or below `1e-15` skips that pass (SciPy's threshold), so
+/// `(0.0, 0.0)` copies `z` to `out`. Negative, NaN or infinite sigmas fail with
+/// `BadShape.SigmaInvalid`; a kernel wider than `u32.MAX` fails with `BadShape.FilterTooLarge`.
+/// A grid with `rows == 0` or `cols == 0` and matching empty buffers returns at once; wrong buffer
+/// lengths fail with `BadShape.Length`. NaN in `z` makes every output whose kernel window reaches
+/// it NaN.
+///
+/// Recorded reference cases match SciPy 1.17.1 to within `1e-9` absolute for `f64` inputs.
+@overflow(wrap)
+pub fn gaussian_filter(z: [f64], rows: u64, cols: u64, sigma_y: f64, sigma_x: f64, mut out: [f64]) fails { BadShape } {
+    let n = shape(rows, cols)?
+    if !sigma_y.is_finite() || sigma_y < 0.0 { fail BadShape.SigmaInvalid { axis: "sigma_y", sigma: sigma_y } }
+    if !sigma_x.is_finite() || sigma_x < 0.0 { fail BadShape.SigmaInvalid { axis: "sigma_x", sigma: sigma_x } }
+    let do_y = sigma_y > 1.0e-15
+    let do_x = sigma_x > 1.0e-15
+    if do_y { let _ = gaussian_radius(sigma_y)? }
+    if do_x { let _ = gaussian_radius(sigma_x)? }
+    if z.len() != n { fail BadShape.Length { buffer: "z", got: z.len(), want: n } }
+    if out.len() != n { fail BadShape.Length { buffer: "out", got: out.len(), want: n } }
+    if n == 0 { return }
+    if !do_y && !do_x {
+        for i in 0..n { out[i] = z[i] }
+        return
+    }
+    if do_y && do_x {
+        let wy = gaussian_weights(sigma_y)?
+        let wx = gaussian_weights(sigma_x)?
+        let tmp: Vec<f64> = Vec.filled(n, 0.0f64)
+        blur_rows(z, rows, cols, wy, mut tmp)
+        blur_cols(tmp.view_of(), rows, cols, wx, mut out)
+    } else if do_y {
+        let wy = gaussian_weights(sigma_y)?
+        blur_rows(z, rows, cols, wy, mut out)
+    } else {
+        let wx = gaussian_weights(sigma_x)?
+        blur_cols(z, rows, cols, wx, mut out)
+    }
+}
+
+/// Bilinear interpolation at a fractional row and column position, matching SciPy
+/// `ndimage.map_coordinates(..., order=1)` with its default `mode="constant", cval=0.0`.
+///
+/// `z` is row-major, north row first, in any unit; `row` and `col` are zero-based fractional
+/// coordinates in cells (`(0, 0)` is the north-west cell centre). The result is in `z`'s unit.
+/// A position outside `[0, rows - 1]` by `[0, cols - 1]`, a NaN or an infinite coordinate, or any
+/// position on an empty grid returns `0.0`, like SciPy's `cval`. NaN or infinite cell values
+/// propagate through the four weighted corners exactly as SciPy's `0 * NaN` sums do.
+/// `BadShape.Length` is returned when `z.len()` is not `rows * cols` (buffer `"z"`); shapes whose
+/// `rows * cols` overflows or exceeds `u32.MAX` are refused.
+///
+/// Recorded reference cases match SciPy 1.17.1 to within `1e-9` absolute for `f64` grids.
+@overflow(wrap)
+pub fn bilinear(z: [f64], rows: u64, cols: u64, row: f64, col: f64) -> f64 fails { BadShape } {
+    let n = shape(rows, cols)?
+    if z.len() != n { fail BadShape.Length { buffer: "z", got: z.len(), want: n } }
+    if n == 0 { return 0.0 }
+    let max_r = (rows - 1).to_f64()
+    let max_c = (cols - 1).to_f64()
+    if !(row >= 0.0 && row <= max_r && col >= 0.0 && col <= max_c) { return 0.0 }
+    let r0 = row.floor().to_u64()
+    let c0 = col.floor().to_u64()
+    let fr = row - r0.to_f64()
+    let fc = col - c0.to_f64()
+    let r1 = r0 + 1
+    let c1 = c0 + 1
+    let v00 = z[r0 * cols + c0]
+    let v01 = if c1 < cols { z[r0 * cols + c1] } else { 0.0 }
+    let v10 = if r1 < rows { z[r1 * cols + c0] } else { 0.0 }
+    let v11 = if r1 < rows && c1 < cols { z[r1 * cols + c1] } else { 0.0 }
+    let top = (1.0 - fc) * v00 + fc * v01
+    let bot = (1.0 - fc) * v10 + fc * v11
+    (1.0 - fr) * top + fr * bot
+}
+
+fn has_nan(values: [f64]) -> bool {
+    for v in values {
+        if v.is_nan() { return true }
+    }
+    false
+}
+
+@overflow(wrap)
+fn sorted_copy(values: [f64]) -> Vec<f64> {
+    let sorted: Vec<f64> = Vec.with_capacity(values.len())
+    for v in values { sorted.push(v) }
+    sorted.sort()
+    sorted
+}
+
+/// NumPy's linear-quantile lerp: `a + (b - a) * t` below `0.5`, `b - (b - a) * (1 - t)` at or
+/// above it, including its IEEE behaviour for infinities and zero weights.
+fn lerp(a: f64, b: f64, t: f64) -> f64 {
+    let diff = b - a
+    if t >= 0.5 { b - diff * (1.0 - t) } else { a + diff * t }
+}
+
+@overflow(wrap)
+fn quantile_sorted(sorted: [f64], n: u64, q: f64) -> f64 {
+    let idx = (n - 1).to_f64() * (q / 100.0)
+    let above = idx >= (n - 1).to_f64()
+    let prev_floor = idx.floor().to_i64()
+    let prev: i64 = if above { -1 } else if idx < 0.0 { 0 } else { prev_floor }
+    let next: i64 = if above { -1 } else if idx < 0.0 { 0 } else { prev_floor + 1 }
+    let gamma = idx - prev.to_f64()
+    let a = if prev < 0 { sorted[n - 1] } else { sorted[prev.to_u64()] }
+    let b = if next < 0 { sorted[n - 1] } else { sorted[next.to_u64()] }
+    lerp(a, b, gamma)
+}
+
+/// The `q`-th percentile of `values` with linear interpolation, matching
+/// `numpy.percentile(values, q)` (`method="linear"`).
+///
+/// `q` is a percentage from `0` to `100` inclusive; `values` is one flat sample in any unit, and
+/// the result is in that unit. The virtual index is `(n - 1) * q / 100` and the two neighbouring
+/// sorted values are interpolated with NumPy's linear `lerp`. Any NaN in `values` returns NaN for
+/// every `q`, like `numpy.percentile` (not `nanpercentile`); infinities follow the same IEEE
+/// interpolation. A `q` outside `0..=100` or non-finite fails with `BadShape.PercentileInvalid`;
+/// empty `values` fails with `BadShape.EmptyValues`.
+///
+/// Recorded reference cases match NumPy 2.4.6 to within `1e-12` absolute.
+pub fn percentile(values: [f64], q: f64) -> f64 fails { BadShape } {
+    if !(q >= 0.0 && q <= 100.0) { fail BadShape.PercentileInvalid { q: q } }
+    if values.len() == 0 { fail BadShape.EmptyValues }
+    if has_nan(values) { return std.f64.NAN }
+    let sorted = sorted_copy(values)
+    quantile_sorted(sorted, values.len(), q)
+}
+
+/// Percentiles at each percentage in `qs`, with linear interpolation, matching
+/// `numpy.percentile(values, qs)` (`method="linear"`).
+///
+/// `qs` holds percentages from `0` to `100` inclusive and `out` must have exactly `qs.len()`
+/// entries (otherwise `BadShape.Length` names `"out"`); `out` is fully overwritten with values in
+/// `values`' unit and `values` is not modified. An empty `qs` with empty `out` writes nothing and
+/// returns, even for empty `values`. Otherwise empty `values` fails with `BadShape.EmptyValues`,
+/// and invalid `q` fails with `BadShape.PercentileInvalid` after validating every `q` before any
+/// write. Any NaN in `values` writes NaN to every entry, like `numpy.percentile` (not
+/// `nanpercentile`).
+///
+/// Recorded reference cases match NumPy 2.4.6 to within `1e-12` absolute.
+@overflow(wrap)
+pub fn percentiles(values: [f64], qs: [f64], mut out: [f64]) fails { BadShape } {
+    if out.len() != qs.len() { fail BadShape.Length { buffer: "out", got: out.len(), want: qs.len() } }
+    for i in 0..qs.len() {
+        let q = qs[i]
+        if !(q >= 0.0 && q <= 100.0) { fail BadShape.PercentileInvalid { q: q } }
+    }
+    if qs.len() == 0 { return }
+    if values.len() == 0 { fail BadShape.EmptyValues }
+    if has_nan(values) {
+        for elem in mut out { elem = std.f64.NAN }
+        return
+    }
+    let sorted = sorted_copy(values)
+    let n = values.len()
+    let i: u64 = 0
+    for elem in mut out {
+        elem = quantile_sorted(sorted, n, qs[i])
+        i += 1
     }
 }

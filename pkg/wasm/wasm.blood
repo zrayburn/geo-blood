@@ -7,14 +7,14 @@ pub fn x_edt(mask: [u8], rows: u32, cols: u32, sy: f64, sx: f64, mut dist: [f64]
         raster.edt(mask, rows.to_u64(), cols.to_u64(), sy, sx, mut dist, mut idx)?
         0u32
     } catch {
-        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge => 1u32
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => 1u32
     }
 }
 
 @export("geo_label8")
 pub fn x_label8(mask: [u8], rows: u32, cols: u32, mut out: [i32]) -> u32 {
     try { raster.label8(mask, rows.to_u64(), cols.to_u64(), mut out)? } catch {
-        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge => raster.NONE
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => raster.NONE
     }
 }
 
@@ -24,7 +24,38 @@ pub fn x_uniform(z: [f64], rows: u32, cols: u32, size_y: u32, size_x: u32, mut o
         raster.uniform_filter(z, rows.to_u64(), cols.to_u64(), size_y.to_u64(), size_x.to_u64(), mut out)?
         0u32
     } catch {
-        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge => 1u32
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => 1u32
+    }
+}
+
+@export("geo_gaussian")
+pub fn x_gaussian(z: [f64], rows: u32, cols: u32, sigma_y: f64, sigma_x: f64, mut out: [f64]) -> u32 {
+    try {
+        raster.gaussian_filter(z, rows.to_u64(), cols.to_u64(), sigma_y, sigma_x, mut out)?
+        0u32
+    } catch {
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => 1u32
+    }
+}
+
+@export("geo_bilinear")
+pub fn x_bilinear(z: [f64], rows: u32, cols: u32, row: f64, col: f64, mut out: [f64]) -> u32 {
+    if out.len() != 1 { return 1u32 }
+    try {
+        out[0] = raster.bilinear(z, rows.to_u64(), cols.to_u64(), row, col)?
+        0u32
+    } catch {
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => 1u32
+    }
+}
+
+@export("geo_percentiles")
+pub fn x_percentiles(values: [f64], qs: [f64], mut out: [f64]) -> u32 {
+    try {
+        raster.percentiles(values, qs, mut out)?
+        0u32
+    } catch {
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => 1u32
     }
 }
 
@@ -195,6 +226,9 @@ pub fn root(flag: u32) -> u32 {
         let _ = x_edt(b, 1, 1, 1.0, 1.0, mut z, mut u)
         let _ = x_label8(b, 1, 1, mut s)
         let _ = x_uniform(z, 1, 1, 1, 1, mut o)
+        let _ = x_gaussian(z, 1, 1, 1.0, 1.0, mut o)
+        let _ = x_bilinear(z, 1, 1, 0.0, 0.0, mut o)
+        let _ = x_percentiles(z, z, mut o)
         let _ = x_path(z, 1, 1, 1.0, 1.0, 0, 0, mut u)
         let _ = x_tiff_info(b, mut d)
         let _ = x_tiff_read(b, 0.0, mut f)
