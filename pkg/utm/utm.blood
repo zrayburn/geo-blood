@@ -10,6 +10,50 @@ pub enum BadUtm {
     OddLength { len: u64 }
 }
 
+/// Sum `coeffs[j] * sin(2*(j+1)*(xi + i*eta))`, returning its real and imaginary
+/// parts, from the double-angle values of `2*xi` and `2*eta` with a complex Clenshaw
+/// recurrence in `cos(2*(xi + i*eta))`.
+@inline
+fn series(coeffs: [f64; 6], sin_2xi: f64, cos_2xi: f64, sinh_2eta: f64, cosh_2eta: f64) -> (f64, f64) {
+    let sin_r = sin_2xi * cosh_2eta
+    let sin_i = cos_2xi * sinh_2eta
+    let cos_r = cos_2xi * cosh_2eta
+    let cos_i = -sin_2xi * sinh_2eta
+    let two_cos_r = 2.0 * cos_r
+    let two_cos_i = 2.0 * cos_i
+    let prev_r = 0.0
+    let prev_i = 0.0
+    let cur_r = coeffs[5]
+    let cur_i = 0.0
+    let j: u64 = 5
+    while j > 0 {
+        j -= 1
+        let next_r = coeffs[j] + two_cos_r * cur_r - two_cos_i * cur_i - prev_r
+        let next_i = two_cos_r * cur_i + two_cos_i * cur_r - prev_i
+        prev_r = cur_r
+        prev_i = cur_i
+        cur_r = next_r
+        cur_i = next_i
+    }
+    (sin_r * cur_r - sin_i * cur_i, sin_r * cur_i + sin_i * cur_r)
+}
+
+/// `(sinh x, cosh x)` from one exponential, using `expm1` near zero so the
+/// hyperbolic sine keeps its relative accuracy without cancellation.
+@inline
+fn sinh_cosh(x: f64) -> (f64, f64) {
+    let ax = x.abs()
+    if ax < 0.5 {
+        let t = ax.expm1()
+        let sh = 0.5 * t * (t + 2.0) / (t + 1.0)
+        (std.f64.copysign(sh, x), 1.0 + t * t / (2.0 * (t + 1.0)))
+    } else {
+        let e = x.exp()
+        let inv = 1.0 / e
+        (std.f64.copysign(0.5 * (e - inv), x), 0.5 * (e + inv))
+    }
+}
+
 /// WGS84 -> UTM (Krueger series, n^6), in place on `[lon, lat, lon, lat, ..]`.
 /// Longitude and latitude are degrees; easting and northing are metres. `south = true`
 /// adds the southern hemisphere's 10,000,000 m false northing; it is chosen by the caller,
@@ -47,17 +91,30 @@ pub fn utm_forward(zone: u32, south: bool, mut xy: [f64]) fails { BadUtm } {
         let s = phi.sin()
         let es = e * s
         let t = (atanh(s) - e * atanh(es)).sinh()
-        let xi = t.atan2(lam.cos())
-        let eta = atanh(lam.sin() / (1.0 + t * t).sqrt())
-        let x = eta
-        let y = xi
-        for j in 0..6 {
-            let k: f64 = 2.0 * (j.to_f64() + 1.0)
-            x += al[j] * (k * xi).cos() * (k * eta).sinh()
-            y += al[j] * (k * xi).sin() * (k * eta).cosh()
+        let (sin_lam, cos_lam) = std.f64.sin_cos(lam)
+        let xi = t.atan2(cos_lam)
+        let q = sin_lam / (1.0 + t * t).sqrt()
+        let eta = atanh(q)
+        // tan(xi) = t / cos(lam) and tanh(eta) = q, so double-angle identities
+        // supply the series' base angles without further trigonometric calls.
+        let (sin_2xi, cos_2xi): (f64, f64) = if t.is_infinite() {
+            (0.0, -1.0)
+        } else if t == 0.0 && cos_lam == 0.0 {
+            (0.0, 1.0)
+        } else {
+            let r2 = t * t + cos_lam * cos_lam
+            (2.0 * t * cos_lam / r2, (cos_lam * cos_lam - t * t) / r2)
         }
-        xy[i] = 500000.0 + 0.9996 * a * x
-        xy[i + 1] = 0.9996 * a * y + if south { 10000000.0 } else { 0.0 }
+        let (sinh_2eta, cosh_2eta) = if q.abs() < 1.0 {
+            let q2 = q * q
+            let den = 1.0 - q2
+            (2.0 * q / den, (1.0 + q2) / den)
+        } else {
+            sinh_cosh(2.0 * eta)
+        }
+        let (sum_y, sum_x) = series(al, sin_2xi, cos_2xi, sinh_2eta, cosh_2eta)
+        xy[i] = 500000.0 + 0.9996 * a * (eta + sum_x)
+        xy[i + 1] = 0.9996 * a * (xi + sum_y) + if south { 10000000.0 } else { 0.0 }
         i += 2
     }
 }
@@ -103,26 +160,28 @@ pub fn utm_inverse(zone: u32, south: bool, mut xy: [f64]) fails { BadUtm } {
         let y = (xy[i + 1] - if south { 10000000.0 } else { 0.0 }) / (0.9996 * a)
         let xi = y
         let eta = x
-        let xi2 = xi
-        let eta2 = eta
-        for j in 0..6 {
-            let k: f64 = 2.0 * (j.to_f64() + 1.0)
-            xi2 -= be[j] * (k * xi).sin() * (k * eta).cosh()
-            eta2 -= be[j] * (k * xi).cos() * (k * eta).sinh()
-        }
-        let lam = eta2.sinh().atan2(xi2.cos())
-        let sin_xi = xi2.sin()
-        let den = (xi2.cos() * xi2.cos() + eta2.sinh() * eta2.sinh()).sqrt()
+        let (sin_2xi, cos_2xi) = std.f64.sin_cos(2.0 * xi)
+        let (sinh_2eta, cosh_2eta) = sinh_cosh(2.0 * eta)
+        let (sum_y, sum_x) = series(be, sin_2xi, cos_2xi, sinh_2eta, cosh_2eta)
+        let xi2 = xi - sum_y
+        let eta2 = eta - sum_x
+        let sinh_eta = sinh_cosh(eta2).0
+        let (sin_xi, cos_xi) = std.f64.sin_cos(xi2)
+        let lam = sinh_eta.atan2(cos_xi)
+        let den = (cos_xi * cos_xi + sinh_eta * sinh_eta).sqrt()
         let t = sin_xi / den
         let psi = asinh(t)
         let phi = if t.is_infinite() {
             if t > 0.0 { std.f64.HALF_PI } else { -std.f64.HALF_PI }
-        } else { psi.sinh().atan() }
+        } else { t.atan() }
         if !t.is_infinite() {
-            for _ in 0..8 {
-                let s = phi.sin()
-                let err = isometric(phi, e) - psi
-                let d = (1.0 - e2) / (phi.cos() * (1.0 - e2 * s * s))
+            // Quadratic convergence: three iterations clear the 1e-9 degree
+            // tolerance across the series range; extra ones only repeat last bits.
+            for _ in 0..3 {
+                let (sin_phi, cos_phi) = std.f64.sin_cos(phi)
+                let s = sin_phi.abs()
+                let err = isometric(phi, sin_phi, cos_phi, e) - psi
+                let d = (1.0 - e2) / (cos_phi * (1.0 - e2 * s * s))
                 phi -= err / d
             }
         }
@@ -173,9 +232,9 @@ fn asinh(x: f64) -> f64 {
     if x < 0.0 { -y } else { y }
 }
 
-fn isometric(phi: f64, e: f64) -> f64 {
-    let a = phi.abs()
-    let s = a.sin()
-    let v = std.f64.log1p(s) - a.cos().ln() - e * atanh(e * s)
+@inline
+fn isometric(phi: f64, sin_phi: f64, cos_phi: f64, e: f64) -> f64 {
+    let s = sin_phi.abs()
+    let v = std.f64.log1p(s) - cos_phi.ln() - e * atanh(e * s)
     if phi < 0.0 { -v } else { v }
 }
