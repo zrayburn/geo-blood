@@ -20,7 +20,7 @@ pub enum BadTiff {
     UnsupportedBits,
     /// Width, height or tile height is zero or out of range.
     BadGeometry,
-    /// Output slice length is not width * height.
+    /// Output slice length is not width * height (or rows * columns for a window).
     OutputSize,
     /// Tile or strip offset tag is absent or has too few entries.
     MissingOffsets,
@@ -32,6 +32,10 @@ pub enum BadTiff {
     BadByteCountTable,
     /// Tile or strip offset and byte count disagree or point outside the file.
     BadTile,
+    /// Window has zero rows or columns, starts outside the image, or extends past it.
+    BadWindow,
+    /// Fetched tile or strip bytes are not the length listed for the tile.
+    BadTileBytes,
 }
 
 /// Minimal uncompressed, tiled/stripped, single-band GeoTIFF reader for the four services the
@@ -56,6 +60,43 @@ pub struct Tiff {
     north: f64 = 0.0
     scale_x: f64 = 0.0
     scale_y: f64 = 0.0
+}
+
+/// Result of opening a TIFF from a prefix of its bytes.
+@derive(Copy)
+pub enum OpenResult {
+    /// The prefix contains the header, directory, tag data and tile tables.
+    Ready(Tiff),
+    /// The prefix ends early; supply at least `bytes` bytes from the start of the file.
+    NeedMore { bytes: u64 },
+}
+
+/// One tile or strip touched by a window, with its byte range in the file.
+@derive(Copy, Eq)
+pub struct Tile {
+    /// Zero-based tile column (always 0 for strips).
+    pub tx: u64
+    /// Zero-based tile row (strip index for stripped files).
+    pub ty: u64
+    /// Byte offset in the file; 0 when sparse.
+    pub offset: u64
+    /// Byte length in the file; 0 when sparse.
+    pub length: u64
+    /// True when offset and length are both zero: there are no bytes to fetch and the cells are
+    /// NoData.
+    pub sparse: bool
+}
+
+@derive(Copy)
+priv enum Scan {
+    Ready(Tiff)
+    More { bytes: u64, why: BadTiff }
+}
+
+@derive(Copy)
+priv enum Lookup {
+    Found { at: u64, n: u64, ty: u64 }
+    More { bytes: u64, why: BadTiff }
 }
 
 /// Whether `n` bytes starting at `at` fit in a buffer of `len` bytes; never computes `at + n`.
@@ -85,7 +126,7 @@ fn mul(a: u64, b: u64, bad: BadTiff) -> u64 fails { BadTiff } {
 fn u16_at(d: [u8], at: u64, big: bool, bad: BadTiff) -> u64 fails { BadTiff } {
     if !fits(d.len(), at, 2) { fail bad }
     let a = d[at].to_u64()
-    let b = d[at + 1].to_u64()
+    let b = d[add(at, 1, bad)?].to_u64()
     if big { a << 8 | b } else { b << 8 | a }
 }
 
@@ -93,49 +134,58 @@ fn u16_at(d: [u8], at: u64, big: bool, bad: BadTiff) -> u64 fails { BadTiff } {
 fn u32_at(d: [u8], at: u64, big: bool, bad: BadTiff) -> u64 fails { BadTiff } {
     if !fits(d.len(), at, 4) { fail bad }
     let a = u16_at(d, at, big, bad)?
-    let b = u16_at(d, at + 2, big, bad)?
+    let b = u16_at(d, add(at, 2, bad)?, big, bad)?
     if big { a << 16 | b } else { b << 16 | a }
 }
 
 fn f64_at(d: [u8], at: u64, big: bool, bad: BadTiff) -> f64 fails { BadTiff } {
     if !fits(d.len(), at, 8) { fail bad }
     let a = u32_at(d, at, big, bad)?
-    let b = u32_at(d, at + 4, big, bad)?
+    let b = u32_at(d, add(at, 4, bad)?, big, bad)?
     std.f64.from_bits(if big { a << 32 | b } else { b << 32 | a })
 }
 
-/// Locates an offset or byte-count table and checks that its whole element array fits the file.
+/// Locates an offset or byte-count table, or reports how many bytes are needed to reach its end.
 @inline
-fn table_at(d: [u8], e: u64, kind: u64, count: u64, long: u64, bad: BadTiff) -> (u64, u64, u64) fails { BadTiff } {
+fn table_scan(d: [u8], e: u64, kind: u64, count: u64, long: u64, bad: BadTiff) -> Lookup fails { BadTiff } {
     let elem = if kind == 3 { 2u64 } else if kind == 4 { 4u64 } else { fail bad }
     let bytes = mul(count, elem, bad)?
-    if bytes <= 4 { (add(e, 8, bad)?, count, kind) } else {
-        if long > d.len() || bytes > d.len() - long { fail bad }
-        (long, count, kind)
-    }
+    if bytes <= 4 { return .Found { at: add(e, 8, bad)?, n: count, ty: kind } }
+    let end = add(long, bytes, bad)?
+    if end > d.len() { return .More { bytes: end, why: bad } }
+    .Found { at: long, n: count, ty: kind }
 }
 
-/// Parses the TIFF header, first IFD and the GeoTIFF placement tags. Rejects malformed offsets,
-/// counts and multiplying them with a named `BadTiff` case instead of trapping.
-pub fn Tiff.open(d: [u8]) -> Tiff fails { BadTiff } {
-    if d.len() < 8 { fail .TooShort }
+/// Scans the header, first IFD, GeoTIFF placement tags and tile tables, reporting either the
+/// parsed `Tiff` or the furthest byte needed to finish the scan.
+priv fn scan(d: [u8]) -> Scan fails { BadTiff } {
+    if d.len() < 8 { return .More { bytes: 8, why: .TooShort } }
     let big = d[0] == 'M' && d[1] == 'M'
     if !big && !(d[0] == 'I' && d[1] == 'I') { fail .NotTiff }
     if u16_at(d, 2, big, .BadMagic)? != 42 { fail .BadMagic }
     let t = Tiff { big }
     let ifd = u32_at(d, 4, big, .BadIfd)?
-    if !fits(d.len(), ifd, 2) { fail .BadIfd }
+    if !fits(d.len(), ifd, 2) {
+        let need = add(ifd, 2, .BadIfd)?
+        return .More { bytes: need, why: .BadIfd }
+    }
     let entries = u16_at(d, ifd, big, .BadIfd)?
     let ifd_end = add(ifd, 2, .BadIfd)?
     let table_bytes = mul(entries, 12, .BadIfd)?
-    if table_bytes > d.len() - ifd_end { fail .BadIfd }
+    let table_end = add(ifd_end, table_bytes, .BadIfd)?
+    if table_end > d.len() {
+        return .More { bytes: table_end, why: .BadIfd }
+    }
+    let need: u64 = 0
+    let first_bad: BadTiff = .TooShort
     for i in 0..entries {
         let e = add(ifd_end, mul(i, 12, .BadIfd)?, .BadIfd)?
         let tag = u16_at(d, e, big, .BadIfd)?
-        let kind = u16_at(d, e + 2, big, .BadIfd)?
-        let count = u32_at(d, e + 4, big, .BadIfd)?
-        let short = if kind == 3 { u16_at(d, e + 8, big, .BadIfd)? } else { u32_at(d, e + 8, big, .BadIfd)? }
-        let long = u32_at(d, e + 8, big, .BadIfd)?
+        let kind = u16_at(d, add(e, 2, .BadIfd)?, big, .BadIfd)?
+        let count = u32_at(d, add(e, 4, .BadIfd)?, big, .BadIfd)?
+        let value_at = add(e, 8, .BadIfd)?
+        let short = if kind == 3 { u16_at(d, value_at, big, .BadIfd)? } else { u32_at(d, value_at, big, .BadIfd)? }
+        let long = u32_at(d, value_at, big, .BadIfd)?
         if tag == 256 { t.width = short }
         if tag == 257 { t.height = short }
         if tag == 258 { t.bits = short }
@@ -144,104 +194,275 @@ pub fn Tiff.open(d: [u8]) -> Tiff fails { BadTiff } {
         if tag == 323 || tag == 278 { t.tile_h = short }
         if tag == 339 { t.format = short }
         if tag == 324 || tag == 273 {
-            let (at, n, ty) = table_at(d, e, kind, count, long, .BadOffsetTable)?
-            t.offsets_n = n
-            t.offsets_type = ty
-            t.offsets_at = at
+            match table_scan(d, e, kind, count, long, .BadOffsetTable)? {
+                .Found { at, n, ty } => {
+                    t.offsets_n = n
+                    t.offsets_type = ty
+                    t.offsets_at = at
+                }
+                .More { bytes, why } => {
+                    if need == 0 { first_bad = why }
+                    if bytes > need { need = bytes }
+                }
+            }
         }
         if tag == 325 || tag == 279 {
-            let (at, n, ty) = table_at(d, e, kind, count, long, .BadByteCountTable)?
-            t.counts_n = n
-            t.counts_type = ty
-            t.counts_at = at
+            match table_scan(d, e, kind, count, long, .BadByteCountTable)? {
+                .Found { at, n, ty } => {
+                    t.counts_n = n
+                    t.counts_type = ty
+                    t.counts_at = at
+                }
+                .More { bytes, why } => {
+                    if need == 0 { first_bad = why }
+                    if bytes > need { need = bytes }
+                }
+            }
         }
         if (tag == 33550 && count >= 2) || (tag == 33922 && count >= 6) {
             let bytes = mul(count, 8, .BadTagData)?
-            if long > d.len() || bytes > d.len() - long { fail .BadTagData }
-            if tag == 33550 {
-                t.scale_x = f64_at(d, long, big, .BadTagData)?
-                t.scale_y = f64_at(d, add(long, 8, .BadTagData)?, big, .BadTagData)?
-            }
-            if tag == 33922 {
-                t.west = f64_at(d, add(long, 24, .BadTagData)?, big, .BadTagData)?
-                t.north = f64_at(d, add(long, 32, .BadTagData)?, big, .BadTagData)?
+            let end = add(long, bytes, .BadTagData)?
+            if end > d.len() {
+                if need == 0 { first_bad = .BadTagData }
+                if end > need { need = end }
+            } else {
+                if tag == 33550 {
+                    t.scale_x = f64_at(d, long, big, .BadTagData)?
+                    t.scale_y = f64_at(d, add(long, 8, .BadTagData)?, big, .BadTagData)?
+                }
+                if tag == 33922 {
+                    t.west = f64_at(d, add(long, 24, .BadTagData)?, big, .BadTagData)?
+                    t.north = f64_at(d, add(long, 32, .BadTagData)?, big, .BadTagData)?
+                }
             }
         }
     }
+    if need != 0 { return .More { bytes: need, why: first_bad } }
     if t.tile_w == 0 { t.tile_w = t.width }
     if t.compression != 1 { fail .UnsupportedCompression }
     if t.bits != 8 && t.bits != 16 && t.bits != 32 { fail .UnsupportedBits }
-    if t.width == 0 || t.height == 0 || t.width > 8192 || t.height > 8192 || t.tile_h == 0 { fail .BadGeometry }
-    t
+    if t.width == 0 || t.height == 0 || t.tile_w == 0 || t.tile_h == 0 { fail .BadGeometry }
+    .Ready(t)
 }
 
-/// Decodes into row-major f32 (u8 palette indices, u16/i16 codes and f32 elevations all fit exactly).
-/// A sparse tile or strip (offset 0 and byte count 0) is the format's "all NoData" and is filled
-/// with `nodata`; any other offset/count mismatch or out-of-file segment fails with `BadTiff`.
-pub fn Tiff.read(t: Tiff, d: [u8], nodata: f32, mut out: [f32]) fails { BadTiff } {
-    if t.width == 0 || t.height == 0 || t.width > 8192 || t.height > 8192 || t.tile_w == 0 || t.tile_h == 0 {
-        fail .BadGeometry
+/// Opens a TIFF from only a prefix of its bytes. Returns `.Ready(t)` once the header, directory,
+/// tag data and tile tables are all present, or `.NeedMore { bytes }` when more bytes from the
+/// start of the file are needed. Malformed input fails with `BadTiff` instead.
+pub fn Tiff.open_prefix(d: [u8]) -> OpenResult fails { BadTiff } {
+    match scan(d)? {
+        .Ready(t) => .Ready(t),
+        .More { bytes, .. } => .NeedMore { bytes },
     }
-    if out.len() != mul(t.width, t.height, .BadGeometry)? { fail .OutputSize }
+}
+
+/// Parses the TIFF header, first IFD and the GeoTIFF placement tags. Rejects malformed offsets,
+/// counts and multiplying them with a named `BadTiff` case instead of trapping.
+pub fn Tiff.open(d: [u8]) -> Tiff fails { BadTiff } {
+    match scan(d)? {
+        .Ready(t) => t,
+        .More { why, .. } => fail why,
+    }
+}
+
+@inline
+priv fn check_geometry(t: Tiff) fails { BadTiff } {
+    if t.compression != 1 { fail .UnsupportedCompression }
+    if t.bits != 8 && t.bits != 16 && t.bits != 32 { fail .UnsupportedBits }
+    if t.width == 0 || t.height == 0 || t.tile_w == 0 || t.tile_h == 0 { fail .BadGeometry }
+}
+
+@inline
+priv fn check_window(t: Tiff, row: u64, col: u64, rows: u64, cols: u64) fails { BadTiff } {
+    if rows == 0 || cols == 0 { fail .BadWindow }
+    if row >= t.height || col >= t.width { fail .BadWindow }
+    if rows > t.height - row || cols > t.width - col { fail .BadWindow }
+}
+
+/// Tile grid dimensions: across, down, and total tile count.
+priv fn grid(t: Tiff) -> (u64, u64, u64) fails { BadTiff } {
     let across = (add(t.width, t.tile_w, .BadGeometry)? - 1) / t.tile_w
     let down = (add(t.height, t.tile_h, .BadGeometry)? - 1) / t.tile_h
     let tiles = mul(across, down, .BadGeometry)?
-    if tiles > t.offsets_n { fail .MissingOffsets }
-    if tiles > t.counts_n { fail .MissingByteCounts }
+    (across, down, tiles)
+}
+
+/// Checks that both offset and byte-count tables fit in `d`.
+priv fn check_tables(t: Tiff, d: [u8]) fails { BadTiff } {
     let es = if t.offsets_type == 3 { 2u64 } else if t.offsets_type == 4 { 4u64 } else { fail .BadOffsetTable }
     let offset_bytes = mul(t.offsets_n, es, .BadOffsetTable)?
     if t.offsets_at > d.len() || offset_bytes > d.len() - t.offsets_at { fail .BadOffsetTable }
     let cs = if t.counts_type == 3 { 2u64 } else if t.counts_type == 4 { 4u64 } else { fail .BadByteCountTable }
     let count_bytes = mul(t.counts_n, cs, .BadByteCountTable)?
     if t.counts_at > d.len() || count_bytes > d.len() - t.counts_at { fail .BadByteCountTable }
+}
+
+/// Reads tile `i`'s byte offset and byte count from the validated tables.
+priv fn entry_at(t: Tiff, d: [u8], i: u64) -> (u64, u64) fails { BadTiff } {
+    let off = if t.offsets_type == 3 {
+        u16_at(d, add(t.offsets_at, mul(i, 2, .BadOffsetTable)?, .BadOffsetTable)?, t.big, .BadOffsetTable)?
+    } else {
+        u32_at(d, add(t.offsets_at, mul(i, 4, .BadOffsetTable)?, .BadOffsetTable)?, t.big, .BadOffsetTable)?
+    }
+    let bytes = if t.counts_type == 3 {
+        u16_at(d, add(t.counts_at, mul(i, 2, .BadByteCountTable)?, .BadByteCountTable)?, t.big, .BadByteCountTable)?
+    } else {
+        u32_at(d, add(t.counts_at, mul(i, 4, .BadByteCountTable)?, .BadByteCountTable)?, t.big, .BadByteCountTable)?
+    }
+    (off, bytes)
+}
+
+/// Lists the tiles or strips touched by a window (first row, first column, rows, columns) in
+/// row-major tile order. `d` must contain the header and tile tables used to open `t` (a prefix
+/// from `open_prefix` is enough). Each entry carries its byte offset and length in the file;
+/// sparse tiles have offset 0, length 0 and `sparse` true, so there is nothing to fetch. Fails
+/// with `BadWindow` for an empty or out-of-image window and with `BadTiff` for malformed tables.
+pub fn Tiff.window_tiles(t: Tiff, d: [u8], row: u64, col: u64, rows: u64, cols: u64) -> Vec<Tile> fails { BadTiff } {
+    check_geometry(t)?
+    check_window(t, row, col, rows, cols)?
+    let (across, down, tiles) = grid(t)?
+    if tiles > t.offsets_n { fail .MissingOffsets }
+    if tiles > t.counts_n { fail .MissingByteCounts }
+    check_tables(t, d)?
+    let col_end = add(col, cols, .BadWindow)?
+    let row_end = add(row, rows, .BadWindow)?
+    let tx0 = col / t.tile_w
+    let tx1 = (col_end - 1) / t.tile_w
+    let ty0 = row / t.tile_h
+    let ty1 = (row_end - 1) / t.tile_h
+    if tx1 >= across || ty1 >= down { fail .BadWindow }
+    let out: Vec<Tile> = []
+    for ty in ty0..=ty1 {
+        for tx in tx0..=tx1 {
+            let i = add(mul(ty, across, .BadTile)?, tx, .BadTile)?
+            let (off, bytes) = entry_at(t, d, i)?
+            if (off == 0) != (bytes == 0) { fail .BadTile }
+            let _ = add(off, bytes, .BadTile)?
+            let sparse = off == 0
+            out.push(Tile { tx, ty, offset: off, length: bytes, sparse })
+        }
+    }
+    out
+}
+
+/// Decodes one tile or strip into a window's row-major f32 buffer (north row first; u8 palette
+/// indices, u16/i16 codes and f32 elevations all fit exactly), writing only cells that fall
+/// inside the window. `data` must be exactly the tile's listed length (empty for a sparse tile);
+/// sparse cells are filled with `nodata`. Tiles may be decoded in any order. Fails with
+/// `BadWindow`, `OutputSize`, `BadTileBytes` or `BadTile` for bad input.
+pub fn Tiff.decode_tile(
+    t: Tiff,
+    tile: Tile,
+    data: [u8],
+    row: u64,
+    col: u64,
+    rows: u64,
+    cols: u64,
+    nodata: f32,
+    mut out: [f32],
+) fails { BadTiff } {
+    check_geometry(t)?
+    check_window(t, row, col, rows, cols)?
+    let expected = mul(rows, cols, .BadGeometry)?
+    if out.len() != expected { fail .OutputSize }
+    let (across, down, _) = grid(t)?
+    if tile.tx >= across || tile.ty >= down { fail .BadTile }
+    if tile.sparse {
+        if tile.offset != 0 || tile.length != 0 { fail .BadTile }
+    } else {
+        if tile.offset == 0 || tile.length == 0 { fail .BadTile }
+    }
+    if data.len() != tile.length { fail .BadTileBytes }
+    decode_tile_body(t, tile, data, row, col, rows, cols, nodata, mut out)?
+}
+
+/// Shared tile/strip decoder for both `read` and `decode_tile`. `data` already matches the tile's
+/// listed length; validates tile geometry and row coverage before writing the window intersection.
+priv fn decode_tile_body(
+    t: Tiff,
+    tile: Tile,
+    data: [u8],
+    row: u64,
+    col: u64,
+    rows: u64,
+    cols: u64,
+    nodata: f32,
+    mut out: [f32],
+) fails { BadTiff } {
     let bpp = t.bits / 8
+    let x0 = mul(tile.tx, t.tile_w, .BadTile)?
+    let y0 = mul(tile.ty, t.tile_h, .BadTile)?
+    if x0 >= t.width || y0 >= t.height { fail .BadTile }
+    let w = if t.tile_w > t.width - x0 { t.width - x0 } else { t.tile_w }
+    let h = if t.tile_h > t.height - y0 { t.height - y0 } else { t.tile_h }
     let stride = mul(t.tile_w, bpp, .BadTile)?
+    let row_bytes = mul(w, bpp, .BadTile)?
+    if !tile.sparse {
+        let end = data.len()
+        for y in 0..h {
+            let at = mul(y, stride, .BadTile)?
+            if at > end || row_bytes > end - at { fail .BadTile }
+        }
+    }
+    let row_end = add(row, rows, .BadTile)?
+    let col_end = add(col, cols, .BadTile)?
+    let tile_x_end = add(x0, w, .BadTile)?
+    let tile_y_end = add(y0, h, .BadTile)?
+    let r0 = if row > y0 { row } else { y0 }
+    let r1 = if row_end < tile_y_end { row_end } else { tile_y_end }
+    let c0 = if col > x0 { col } else { x0 }
+    let c1 = if col_end < tile_x_end { col_end } else { tile_x_end }
+    if r0 >= r1 || c0 >= c1 { return }
+    if tile.sparse {
+        for y in r0..r1 {
+            let dst_row = mul(y - row, cols, .BadTile)?
+            for x in c0..c1 {
+                let dst = add(dst_row, x - col, .BadTile)?
+                out[dst] = nodata
+            }
+        }
+    } else {
+        for y in r0..r1 {
+            let src_row = mul(y - y0, stride, .BadTile)?
+            let dst_row = mul(y - row, cols, .BadTile)?
+            for x in c0..c1 {
+                let src = add(src_row, mul(x - x0, bpp, .BadTile)?, .BadTile)?
+                let dst = add(dst_row, x - col, .BadTile)?
+                if bpp == 1 {
+                    out[dst] = data[src].to_f32()
+                } else if bpp == 2 {
+                    let v = u16_at(data, src, t.big, .BadTile)?
+                    out[dst] = if t.format == 2 && v >= 32768 { v.to_f32() - 65536.0 } else { v.to_f32() }
+                } else {
+                    out[dst] = std.f32.from_bits(u32_at(data, src, t.big, .BadTile)?.to_u32())
+                }
+            }
+        }
+    }
+}
+
+/// Decodes into row-major f32 (u8 palette indices, u16/i16 codes and f32 elevations all fit exactly).
+/// A sparse tile or strip (offset 0 and byte count 0) is the format's "all NoData" and is filled
+/// with `nodata`; any other offset/count mismatch or out-of-file segment fails with `BadTiff`.
+pub fn Tiff.read(t: Tiff, d: [u8], nodata: f32, mut out: [f32]) fails { BadTiff } {
+    check_geometry(t)?
+    if out.len() != mul(t.width, t.height, .BadGeometry)? { fail .OutputSize }
+    let (across, down, tiles) = grid(t)?
+    if tiles > t.offsets_n { fail .MissingOffsets }
+    if tiles > t.counts_n { fail .MissingByteCounts }
+    check_tables(t, d)?
     for ty in 0..down {
-        let base_row = mul(ty, t.tile_h, .BadTile)?
         for tx in 0..across {
             let i = add(mul(ty, across, .BadTile)?, tx, .BadTile)?
-            let off = if t.offsets_type == 3 {
-                u16_at(d, add(t.offsets_at, mul(i, 2, .BadOffsetTable)?, .BadOffsetTable)?, t.big, .BadOffsetTable)?
-            } else {
-                u32_at(d, add(t.offsets_at, mul(i, 4, .BadOffsetTable)?, .BadOffsetTable)?, t.big, .BadOffsetTable)?
-            }
-            let bytes = if t.counts_type == 3 {
-                u16_at(d, add(t.counts_at, mul(i, 2, .BadByteCountTable)?, .BadByteCountTable)?, t.big, .BadByteCountTable)?
-            } else {
-                u32_at(d, add(t.counts_at, mul(i, 4, .BadByteCountTable)?, .BadByteCountTable)?, t.big, .BadByteCountTable)?
-            }
-            let x0 = mul(tx, t.tile_w, .BadTile)?
-            if x0 >= t.width { fail .BadTile }
-            let xmax = add(x0, t.tile_w, .BadTile)?
-            let w = if xmax > t.width { t.width - x0 } else { t.tile_w }
-            if off == 0 || bytes == 0 {
-                if off != 0 || bytes != 0 { fail .BadTile }
-                for y in 0..t.tile_h {
-                    let row = add(base_row, y, .BadTile)?
-                    if row >= t.height { break }
-                    let o = add(mul(row, t.width, .BadTile)?, x0, .BadTile)?
-                    for x in 0..w { out[o + x] = nodata }
-                }
+            let (off, bytes) = entry_at(t, d, i)?
+            if (off == 0) != (bytes == 0) { fail .BadTile }
+            let sparse = off == 0
+            let tile = Tile { tx, ty, offset: off, length: bytes, sparse }
+            if sparse {
+                decode_tile_body(t, tile, [], 0, 0, t.height, t.width, nodata, mut out)?
             } else {
                 if off > d.len() || bytes > d.len() - off { fail .BadTile }
                 let end = add(off, bytes, .BadTile)?
-                let row_bytes = mul(w, bpp, .BadTile)?
-                for y in 0..t.tile_h {
-                    let row = add(base_row, y, .BadTile)?
-                    if row >= t.height { break }
-                    let o = add(mul(row, t.width, .BadTile)?, x0, .BadTile)?
-                    let at = add(off, mul(y, stride, .BadTile)?, .BadTile)?
-                    if at < off || at > end { fail .BadTile }
-                    if row_bytes > end - at { fail .BadTile }
-                    if bpp == 1 { for x in 0..w { out[o + x] = d[at + x].to_f32() } }
-                    if bpp == 2 {
-                        for x in 0..w {
-                            let v = u16_at(d, at + x * 2, t.big, .BadTile)?
-                            out[o + x] = if t.format == 2 && v >= 32768 { v.to_f32() - 65536.0 } else { v.to_f32() }
-                        }
-                    }
-                    if bpp == 4 { for x in 0..w { out[o + x] = std.f32.from_bits(u32_at(d, at + x * 4, t.big, .BadTile)?.to_u32()) } }
-                }
+                decode_tile_body(t, tile, d[off..end], 0, 0, t.height, t.width, nodata, mut out)?
             }
         }
     }
