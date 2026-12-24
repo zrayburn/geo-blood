@@ -5,13 +5,14 @@ masks and UTM. Pure Blood, no capabilities, no C. They also build to one WebAsse
 
 **Early.** Blood is pre-alpha, and the interfaces here will change before 1.0. The compiler is pinned to 0.0.21.
 
-**Known problems.** Raster kernels now reject bad shapes with `raster.BadShape` and accept empty grids, but
-other packages still have unhandled bad input: malformed TIFFs and out-of-range indices can trap. Fixing that
-comes before `v0.1.0`; see the [issues](https://github.com/zrayburn/geo-blood/issues).
+**Known problems.** Raster kernels reject bad shapes, buffer lengths and scalar parameters with `raster.BadShape`,
+and accept empty grids (except an empty percentile sample); other packages still have unhandled bad input: malformed
+TIFFs and out-of-range indices can trap. Fixing that comes before `v0.1.0`; see the
+[issues](https://github.com/zrayburn/geo-blood/issues).
 
 | Package | What it does | Checked against |
 | --- | --- | --- |
-| `raster` | Exact Euclidean distance transform with nearest-cell indices, 8-connected labels, box mean | SciPy 1.17.1 |
+| `raster` | Exact Euclidean distance transform with nearest-cell indices, 8-connected labels, box mean, Gaussian blur, bilinear sampling, percentiles | SciPy 1.17.1, NumPy 2.4.6 |
 | `costpath` | Least-cost path over a cost grid with metric cell sizes | scikit-image 0.26.0 `MCP_Geometric` |
 | `geotiff` | Reads uncompressed single-band classic TIFF, tiled or stripped, with sparse tiles as NoData | tifffile 2026.3.3 |
 | `geojson` | Burns (Multi)Polygons into a grid in one pass, without building a tree | hand-worked case |
@@ -35,10 +36,18 @@ let nearest: Vec<u32> = Vec.filled(6, 0u32)
 raster.edt(mask, 2, 3, 30.0, 20.0, mut dist, mut nearest)?
 ```
 
-`edt`, `label8` and `uniform_filter` fail with `raster.BadShape` when a buffer's length is not `rows * cols`,
-`rows * cols` overflows or exceeds `u32.MAX`, or (for `uniform_filter`) a window size is 0 or exceeds
-`u32.MAX`; empty grids with empty buffers return at once. With no zero cell, `edt` writes `+inf` distances and
-`raster.NONE` indices where SciPy 1.17.1 returns distances to an implicit cell at row -1, column 0.
+`edt`, `label8`, `uniform_filter`, `gaussian_filter` and `bilinear` fail with `raster.BadShape` when a buffer's
+length is not `rows * cols`, `rows * cols` overflows or exceeds `u32.MAX`, or a required size is out of range;
+empty grids with empty buffers return at once. With no zero cell, `edt` writes `+inf` distances and `raster.NONE`
+indices where SciPy 1.17.1 returns distances to an implicit cell at row -1, column 0.
+
+`gaussian_filter` matches `scipy.ndimage.gaussian_filter(..., mode="nearest")` at its default `truncate=4.0`,
+`bilinear` matches `scipy.ndimage.map_coordinates(..., order=1)` at its default constant mode (`cval=0.0`), and
+`percentile`/`percentiles` match `numpy.percentile(..., method="linear")`. Recorded cases match within `1e-9`
+absolute for Gaussian blur and bilinear sampling, and `1e-12` absolute for percentiles. A sigma at or below
+`1e-15` skips its axis; negative or non-finite sigmas, a percentile `q` outside `0..=100`, and an empty percentile
+sample fail with `raster.BadShape`. Any NaN in percentile input returns NaN like `numpy.percentile` (not
+`nanpercentile`), and bilinear returns `0.0` outside the grid or for non-finite coordinates like SciPy's `cval`.
 
 Reading a window of a large GeoTIFF without loading the whole file: the caller fetches the header
 prefix, then only the byte ranges of the tiles the window touches.
