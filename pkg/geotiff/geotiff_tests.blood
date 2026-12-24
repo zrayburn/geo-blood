@@ -363,6 +363,74 @@ priv fn make_tiff(
     v
 }
 
+/// Builds a 2x2 8-bit one-strip TIFF with selectable placement tags, counts and values.
+priv fn placement_tiff(
+    big: bool,
+    has_scale: bool,
+    scale_count: u32,
+    scale: [f64; 3],
+    has_tie: bool,
+    tie_count: u32,
+    tie: [f64; 6],
+    has_matrix: bool,
+    matrix_count: u32,
+    matrix: [f64; 16],
+) -> Vec<u8> {
+    let width: u32 = 2
+    let height: u32 = 2
+    let entries: u32 = 9
+    if has_scale { entries += 1 }
+    if has_tie { entries += 1 }
+    if has_matrix { entries += 1 }
+    let ifd_end: u32 = 14 + entries * 12
+    let cursor: u32 = ifd_end
+    let scale_at = cursor
+    if has_scale { cursor += scale_count * 8 }
+    let tie_at = cursor
+    if has_tie { cursor += tie_count * 8 }
+    let matrix_at = cursor
+    if has_matrix { cursor += matrix_count * 8 }
+    let pixel_at = cursor
+    let v: Vec<u8> = []
+    if big {
+        v.push(77u8)
+        v.push(77u8)
+    } else {
+        v.push(73u8)
+        v.push(73u8)
+    }
+    put16e(mut v, 42, big)
+    put32e(mut v, 8, big)
+    put16e(mut v, entries, big)
+    put_entry(mut v, 256, 4, 1, width, big)
+    put_entry(mut v, 257, 4, 1, height, big)
+    put_entry(mut v, 258, 3, 1, 8, big)
+    put_entry(mut v, 259, 3, 1, 1, big)
+    put_entry(mut v, 273, 4, 1, pixel_at, big)
+    put_entry(mut v, 277, 3, 1, 1, big)
+    put_entry(mut v, 278, 4, 1, height, big)
+    put_entry(mut v, 279, 4, 1, width * height, big)
+    put_entry(mut v, 339, 3, 1, 1, big)
+    if has_scale { put_entry(mut v, 33550, 12, scale_count, scale_at, big) }
+    if has_tie { put_entry(mut v, 33922, 12, tie_count, tie_at, big) }
+    if has_matrix { put_entry(mut v, 34264, 12, matrix_count, matrix_at, big) }
+    put32e(mut v, 0, big)
+    if has_scale {
+        for i in 0..scale_count { put_f64e(mut v, scale[i], big) }
+    }
+    if has_tie {
+        for i in 0..tie_count { put_f64e(mut v, tie[i], big) }
+    }
+    if has_matrix {
+        for i in 0..matrix_count { put_f64e(mut v, matrix[i], big) }
+    }
+    v.push(10u8)
+    v.push(20u8)
+    v.push(30u8)
+    v.push(40u8)
+    v
+}
+
 /// Decodes a window from its listed tiles in reverse order and compares every cell with `full`.
 priv fn check_window(
     file: [u8],
@@ -706,4 +774,250 @@ test "images wider and taller than 8192 cells are accepted" {
 test "malformed synthetic files never trap in the window path" {
     let file = make_tiff(9, 7, 4, 4, true, false, 8, 1, 0, true)
     check_byte_flips(file)
+}
+
+test "ModelTransformation north-up placement reads in both byte orders" {
+    let scale: [f64; 3] = [0.0f64, 0.0, 0.0]
+    let tie: [f64; 6] = [0.0f64, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let matrix: [f64; 16] = [
+        30.0f64, 0.0, 0.0, -91.5,
+        0.0, -20.0, 0.0, 32.5,
+        0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ]
+    for k in 0..2 {
+        let big = k == 1
+        let file = placement_tiff(big, false, 0, scale, false, 0, tie, true, 16, matrix)
+        let t = geotiff.Tiff.open(file)?
+        assert t.position == geotiff.Position.NorthUp
+        assert (t.west + 91.5).abs() <= 1e-12
+        assert (t.north - 32.5).abs() <= 1e-12
+        assert (t.scale_x - 30.0).abs() <= 1e-12
+        assert (t.scale_y - 20.0).abs() <= 1e-12
+        let out: Vec<f32> = Vec.filled(4, 0.0f32)
+        t.read(file, 0.0, mut out)?
+        assert out == [10.0f32, 20.0, 30.0, 40.0]
+        check_truncations(file)
+        check_byte_flips(file)
+    }
+}
+
+test "a tiepoint away from pixel 0,0 shifts the origin in both byte orders" {
+    let scale: [f64; 3] = [30.0f64, 20.0, 0.0]
+    let tie: [f64; 6] = [2.0f64, 3.0, 0.0, -91.5, 32.5, 0.0]
+    let matrix: [f64; 16] = [0.0f64; 16]
+    for k in 0..2 {
+        let big = k == 1
+        let file = placement_tiff(big, true, 3, scale, true, 6, tie, false, 0, matrix)
+        let t = geotiff.Tiff.open(file)?
+        assert t.position == geotiff.Position.NorthUp
+        assert (t.west + 151.5).abs() <= 1e-12
+        assert (t.north - 92.5).abs() <= 1e-12
+        assert (t.scale_x - 30.0).abs() <= 1e-12
+        assert (t.scale_y - 20.0).abs() <= 1e-12
+        check_truncations(file)
+    }
+}
+
+test "missing placement is distinct from a real placement at 0,0 in both byte orders" {
+    let zero_scale: [f64; 3] = [0.0f64, 0.0, 0.0]
+    let zero_tie: [f64; 6] = [0.0f64; 6]
+    let scale: [f64; 3] = [30.0f64, 20.0, 0.0]
+    let tie: [f64; 6] = [0.0f64, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let matrix: [f64; 16] = [
+        30.0f64, 0.0, 0.0, 0.0,
+        0.0, -20.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ]
+    for k in 0..2 {
+        let big = k == 1
+        let missing = placement_tiff(big, false, 0, zero_scale, false, 0, zero_tie, false, 0, matrix)
+        let tm = geotiff.Tiff.open(missing)?
+        assert tm.position == geotiff.Position.Missing
+        assert tm.west == 0.0 && tm.north == 0.0 && tm.scale_x == 0.0 && tm.scale_y == 0.0
+        let out: Vec<f32> = Vec.filled(4, 0.0f32)
+        tm.read(missing, 0.0, mut out)?
+        assert out == [10.0f32, 20.0, 30.0, 40.0]
+        let at_zero = placement_tiff(big, true, 3, scale, true, 6, tie, false, 0, matrix)
+        let tz = geotiff.Tiff.open(at_zero)?
+        assert tz.position == geotiff.Position.NorthUp
+        assert tz.west == 0.0 && tz.north == 0.0 && tz.scale_x == 30.0 && tz.scale_y == 20.0
+        let from_matrix = placement_tiff(big, false, 0, zero_scale, false, 0, zero_tie, true, 16, matrix)
+        let tmf = geotiff.Tiff.open(from_matrix)?
+        assert tmf.position == geotiff.Position.NorthUp
+        assert tmf.west == 0.0 && tmf.north == 0.0 && tmf.scale_x == 30.0 && tmf.scale_y == 20.0
+    }
+}
+
+test "ModelTransformation wins over PixelScale and Tiepoint in both byte orders" {
+    let scale: [f64; 3] = [30.0f64, 20.0, 0.0]
+    let tie: [f64; 6] = [0.0f64, 0.0, 0.0, -91.5, 32.5, 0.0]
+    let matrix: [f64; 16] = [
+        10.0f64, 0.0, 0.0, -100.0,
+        0.0, -10.0, 0.0, 40.0,
+        0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ]
+    let rotated: [f64; 16] = [
+        0.0f64, 10.0, 0.0, -100.0,
+        10.0, 0.0, 0.0, 40.0,
+        0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ]
+    for k in 0..2 {
+        let big = k == 1
+        let file = placement_tiff(big, true, 3, scale, true, 6, tie, true, 16, matrix)
+        let t = geotiff.Tiff.open(file)?
+        assert t.position == geotiff.Position.NorthUp
+        assert t.west == -100.0 && t.north == 40.0 && t.scale_x == 10.0 && t.scale_y == 10.0
+        let rot = placement_tiff(big, true, 3, scale, true, 6, tie, true, 16, rotated)
+        let tr = geotiff.Tiff.open(rot)?
+        assert tr.position == geotiff.Position.NotNorthUp
+        assert tr.west == 0.0 && tr.north == 0.0 && tr.scale_x == 0.0 && tr.scale_y == 0.0
+    }
+}
+
+test "rotated, sheared, reflected and non-finite matrices are NotNorthUp" {
+    let zero_scale: [f64; 3] = [0.0f64, 0.0, 0.0]
+    let zero_tie: [f64; 6] = [0.0f64; 6]
+    let rotated: [f64; 16] = [
+        0.0f64, 30.0, 0.0, -91.5,
+        20.0, 0.0, 0.0, 32.5,
+        0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ]
+    let sheared: [f64; 16] = [
+        30.0f64, 1e-11, 0.0, -91.5,
+        0.0, -20.0, 0.0, 32.5,
+        0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ]
+    let south_up: [f64; 16] = [
+        30.0f64, 0.0, 0.0, -91.5,
+        0.0, 20.0, 0.0, 32.5,
+        0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ]
+    let nearly_north: [f64; 16] = [
+        30.0f64, 5e-13, 0.0, -91.5,
+        -5e-13, -20.0, 0.0, 32.5,
+        0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ]
+    let nan_matrix: [f64; 16] = [
+        std.f64.NAN, 0.0, 0.0, -91.5,
+        0.0, -20.0, 0.0, 32.5,
+        0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ]
+    let inf_matrix: [f64; 16] = [
+        30.0f64, 0.0, 0.0, -91.5,
+        0.0, -20.0, 0.0, 32.5,
+        0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, std.f64.INFINITY,
+    ]
+    for k in 0..2 {
+        let big = k == 1
+        let cases: [[f64; 16]; 4] = [rotated, sheared, south_up, nan_matrix]
+        for m in cases {
+            let file = placement_tiff(big, false, 0, zero_scale, false, 0, zero_tie, true, 16, m)
+            let t = geotiff.Tiff.open(file)?
+            assert t.position == geotiff.Position.NotNorthUp
+            let out: Vec<f32> = Vec.filled(4, 0.0f32)
+            t.read(file, 0.0, mut out)?
+            assert out == [10.0f32, 20.0, 30.0, 40.0]
+        }
+        let inf_file = placement_tiff(big, false, 0, zero_scale, false, 0, zero_tie, true, 16, inf_matrix)
+        let ti = geotiff.Tiff.open(inf_file)?
+        assert ti.position == geotiff.Position.NotNorthUp
+        let near_file = placement_tiff(big, false, 0, zero_scale, false, 0, zero_tie, true, 16, nearly_north)
+        let tn = geotiff.Tiff.open(near_file)?
+        assert tn.position == geotiff.Position.NorthUp
+        assert (tn.west + 91.5).abs() <= 1e-12
+        assert (tn.scale_y - 20.0).abs() <= 1e-12
+    }
+}
+
+test "non-finite scale or tiepoint and too-short tags never trap" {
+    let matrix: [f64; 16] = [
+        30.0f64, 0.0, 0.0, -91.5,
+        0.0, -20.0, 0.0, 32.5,
+        0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ]
+    let nan_scale: [f64; 3] = [std.f64.NAN, 20.0, 0.0]
+    let inf_scale: [f64; 3] = [30.0f64, std.f64.INFINITY, 0.0]
+    let good_scale: [f64; 3] = [30.0f64, 20.0, 0.0]
+    let good_tie: [f64; 6] = [0.0f64, 0.0, 0.0, -91.5, 32.5, 0.0]
+    let nan_tie: [f64; 6] = [0.0f64, 0.0, 0.0, std.f64.NAN, 32.5, 0.0]
+    let col_nan_tie: [f64; 6] = [std.f64.NAN, 0.0, 0.0, -91.5, 32.5, 0.0]
+    for k in 0..2 {
+        let big = k == 1
+        let bad_scales: [[f64; 3]; 2] = [nan_scale, inf_scale]
+        for sc in bad_scales {
+            let file = placement_tiff(big, true, 3, sc, true, 6, good_tie, false, 0, matrix)
+            let t = geotiff.Tiff.open(file)?
+            assert t.position == geotiff.Position.Missing
+        }
+        let bad_ties: [[f64; 6]; 2] = [nan_tie, col_nan_tie]
+        for ti in bad_ties {
+            let file = placement_tiff(big, true, 3, good_scale, true, 6, ti, false, 0, matrix)
+            let t = geotiff.Tiff.open(file)?
+            assert t.position == geotiff.Position.Missing
+        }
+        let short_all = placement_tiff(big, true, 1, good_scale, true, 5, good_tie, true, 15, matrix)
+        let ts = geotiff.Tiff.open(short_all)?
+        assert ts.position == geotiff.Position.Missing
+        let fallback = placement_tiff(big, true, 3, good_scale, true, 6, good_tie, true, 15, matrix)
+        let tf = geotiff.Tiff.open(fallback)?
+        assert tf.position == geotiff.Position.NorthUp
+        assert (tf.west + 91.5).abs() <= 1e-12
+    }
+}
+
+test "open_prefix asks for bytes through the ModelTransformation matrix in both byte orders" {
+    let zero_scale: [f64; 3] = [0.0f64, 0.0, 0.0]
+    let zero_tie: [f64; 6] = [0.0f64; 6]
+    let matrix: [f64; 16] = [
+        30.0f64, 0.0, 0.0, -91.5,
+        0.0, -20.0, 0.0, 32.5,
+        0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ]
+    for k in 0..2 {
+        let big = k == 1
+        let file = placement_tiff(big, false, 0, zero_scale, false, 0, zero_tie, true, 16, matrix)
+        let matrix_end = file.len() - 4
+        assert matrix_end > 8
+        assert prefix_need(file[0..matrix_end - 1]) == matrix_end
+        assert prefix_need(file[0..matrix_end - 16]) == matrix_end
+        let ready = file[0..matrix_end]
+        match try { geotiff.Tiff.open_prefix(ready)? } {
+            .Ok(.Ready(t)) => {
+                assert t.width == 2 && t.height == 2
+                assert t.position == geotiff.Position.NorthUp
+                assert (t.west + 91.5).abs() <= 1e-12
+                assert (t.north - 32.5).abs() <= 1e-12
+            }
+            .Ok(.NeedMore { .. }) => assert false,
+            .Err(_) => assert false,
+        }
+        let ready_at: u64 = 0
+        for n in 0..=file.len() {
+            match try { geotiff.Tiff.open_prefix(file[0..n])? } {
+                .Ok(.NeedMore { bytes }) => {
+                    assert ready_at == 0
+                    assert bytes > n
+                    assert bytes <= file.len()
+                }
+                .Ok(.Ready(t)) => {
+                    if ready_at == 0 { ready_at = n }
+                    assert t.position == geotiff.Position.NorthUp
+                }
+                .Err(_) => assert false,
+            }
+        }
+        assert ready_at == matrix_end
+    }
 }
