@@ -255,6 +255,23 @@ test "grid bounds must be finite and increasing" {
     }
 }
 
+test "zero-column grids skip edge work but still parse and count" {
+    let src = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[0,0],[1,0],[1,1],[0,1],[0,0]]]}}]}"#
+    let g = geojson.Grid { west: 0.0, south: 0.0, east: 1.0, north: 1.0, rows: 1_000_000_000, cols: 0 }
+    let out: Vec<u8> = []
+    assert geojson.geojson_mask(src, g, mut out)? == 5
+
+    let short = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[0,0],[1,0]]]}}]}"#
+    let bad = try {
+        let _ = geojson.geojson_mask(short, g, mut out)?
+        false
+    } catch {
+        geojson.Error.ShortRing { points } => points == 2,
+        geojson.Error.BadGrid | geojson.Error.GridOverflow | geojson.Error.OutputSize { .. } | geojson.Error.NotFeatureCollection | std.json.Bad { .. } => false,
+    }
+    assert bad
+}
+
 test "malformed JSON still fails std.json.Bad" {
     let g = geojson.Grid { west: 0.0, south: 0.0, east: 4.0, north: 4.0, rows: 2, cols: 2 }
     let out: Vec<u8> = Vec.filled(4, 0u8)

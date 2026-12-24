@@ -50,6 +50,7 @@ fn Grid.col_after(g: Grid, x: f64) -> u64 {
 
 /// Marks the cell whose centre is exactly (x, y) as lying on a ring boundary.
 fn mark_point(g: Grid, x: f64, y: f64, mut flip: Vec<u8>, mut lo: u64, mut hi: u64) {
+    if g.rows == 0 || g.cols == 0 { return }
     if !(x >= g.west && x <= g.east && y >= g.south && y <= g.north) { return }
     let rb = g.row_below(y)
     if rb == 0 { return }
@@ -67,6 +68,7 @@ fn mark_point(g: Grid, x: f64, y: f64, mut flip: Vec<u8>, mut lo: u64, mut hi: u
 
 /// Marks every cell whose centre lies on the horizontal edge from x0 to x1 at y.
 fn mark_horizontal(g: Grid, x0: f64, x1: f64, y: f64, mut flip: Vec<u8>, mut lo: u64, mut hi: u64) {
+    if g.rows == 0 || g.cols == 0 { return }
     if !(y >= g.south && y <= g.north) { return }
     let rb = g.row_below(y)
     if rb == 0 { return }
@@ -160,6 +162,7 @@ fn edge_side(ax: f64, ay: f64, bx: f64, by: f64, px: f64, py: f64) -> i32 {
 /// No sorting, no geometry objects.
 @overflow(wrap)
 fn toggle_edge(g: Grid, x0: f64, y0: f64, x1: f64, y1: f64, mut flip: Vec<u8>, mut lo: u64, mut hi: u64) {
+    if g.rows == 0 || g.cols == 0 { return }
     if y0 == y1 {
         mark_horizontal(g, x0, x1, y0, mut flip, mut lo, mut hi)
         return
