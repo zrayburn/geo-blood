@@ -175,6 +175,66 @@ case("utm", "utm_inverse matches PROJ in zone 60 across the antimeridian", [
     "utm.utm_inverse(60, false, mut xy)?",
     *close("xy", "want", "1e-9")])
 
+ll_seam_1n = [(-180.0, 0.0), (180.0, 0.0)]
+en_seam_1n = pyproj.Transformer.from_crs(4326, 32601, always_xy=True).transform(*zip(*ll_seam_1n))
+case("utm", "utm_forward matches PROJ at +/-180 in zone 1 north", [
+    f"let xy: Vec<f64> = {lit(ll_seam_1n, 'f64')}",
+    f"let want: Vec<f64> = {lit(np.stack(en_seam_1n, 1), 'f64')}",
+    "utm.utm_forward(1, false, mut xy)?",
+    *close("xy", "want", "1e-6")])
+
+inv_seam_1n = pyproj.Transformer.from_crs(32601, 4326, always_xy=True).transform(*en_seam_1n)
+case("utm", "utm_inverse matches PROJ at +/-180 in zone 1 north", [
+    f"let xy: Vec<f64> = {lit(np.stack(en_seam_1n, 1), 'f64')}",
+    f"let want: Vec<f64> = {lit(np.stack(inv_seam_1n, 1), 'f64')}",
+    "utm.utm_inverse(1, false, mut xy)?",
+    *close("xy", "want", "1e-9")])
+
+ll_seam_60n = [(-180.0, 0.0), (180.0, 0.0)]
+en_seam_60n = pyproj.Transformer.from_crs(4326, 32660, always_xy=True).transform(*zip(*ll_seam_60n))
+case("utm", "utm_forward matches PROJ at +/-180 in zone 60 north", [
+    f"let xy: Vec<f64> = {lit(ll_seam_60n, 'f64')}",
+    f"let want: Vec<f64> = {lit(np.stack(en_seam_60n, 1), 'f64')}",
+    "utm.utm_forward(60, false, mut xy)?",
+    *close("xy", "want", "1e-6")])
+
+inv_seam_60n = pyproj.Transformer.from_crs(32660, 4326, always_xy=True).transform(*en_seam_60n)
+case("utm", "utm_inverse matches PROJ at +/-180 in zone 60 north", [
+    f"let xy: Vec<f64> = {lit(np.stack(en_seam_60n, 1), 'f64')}",
+    f"let want: Vec<f64> = {lit(np.stack(inv_seam_60n, 1), 'f64')}",
+    "utm.utm_inverse(60, false, mut xy)?",
+    *close("xy", "want", "1e-9")])
+
+ll_seam_1s = [(-180.0, -10.0), (180.0, -10.0)]
+en_seam_1s = pyproj.Transformer.from_crs(4326, 32701, always_xy=True).transform(*zip(*ll_seam_1s))
+case("utm", "utm_forward south matches PROJ at +/-180 in zone 1", [
+    f"let xy: Vec<f64> = {lit(ll_seam_1s, 'f64')}",
+    f"let want: Vec<f64> = {lit(np.stack(en_seam_1s, 1), 'f64')}",
+    "utm.utm_forward(1, true, mut xy)?",
+    *close("xy", "want", "1e-6")])
+
+inv_seam_1s = pyproj.Transformer.from_crs(32701, 4326, always_xy=True).transform(*en_seam_1s)
+case("utm", "utm_inverse south matches PROJ at +/-180 in zone 1", [
+    f"let xy: Vec<f64> = {lit(np.stack(en_seam_1s, 1), 'f64')}",
+    f"let want: Vec<f64> = {lit(np.stack(inv_seam_1s, 1), 'f64')}",
+    "utm.utm_inverse(1, true, mut xy)?",
+    *close("xy", "want", "1e-9")])
+
+ll_seam_60s = [(-180.0, -10.0), (180.0, -10.0)]
+en_seam_60s = pyproj.Transformer.from_crs(4326, 32760, always_xy=True).transform(*zip(*ll_seam_60s))
+case("utm", "utm_forward south matches PROJ at +/-180 in zone 60", [
+    f"let xy: Vec<f64> = {lit(ll_seam_60s, 'f64')}",
+    f"let want: Vec<f64> = {lit(np.stack(en_seam_60s, 1), 'f64')}",
+    "utm.utm_forward(60, true, mut xy)?",
+    *close("xy", "want", "1e-6")])
+
+inv_seam_60s = pyproj.Transformer.from_crs(32760, 4326, always_xy=True).transform(*en_seam_60s)
+case("utm", "utm_inverse south matches PROJ at +/-180 in zone 60", [
+    f"let xy: Vec<f64> = {lit(np.stack(en_seam_60s, 1), 'f64')}",
+    f"let want: Vec<f64> = {lit(np.stack(inv_seam_60s, 1), 'f64')}",
+    "utm.utm_inverse(60, true, mut xy)?",
+    *close("xy", "want", "1e-9")])
+
 ll_33n = [(10.0, 78.0), (15.0, 78.0), (20.0, 78.0)]
 en_33n = pyproj.Transformer.from_crs(4326, 32633, always_xy=True).transform(*zip(*ll_33n))
 case("utm", "utm_forward matches PROJ in zone 33 near 78 N", [
@@ -205,6 +265,8 @@ case("utm", "utm_inverse south matches PROJ in zone 33 near 75 S", [
     "utm.utm_inverse(33, true, mut xy)?",
     *close("xy", "want", "1e-9")])
 
+# PROJ has no exception-aware UTM zone lookup, so zone_for boundary and Norway/Svalbard
+# cases are hand-worked in pkg/utm/utm_tests.blood rather than recorded here.
 for title, dtype, extra in (("float32 strips", np.float32, {}), ("uint16 tiles", np.uint16, {"tile": (16, 16)})):
     a = np.round(rng.random((5, 6)) * 900).astype(dtype)
     f = io.BytesIO()

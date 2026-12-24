@@ -15,7 +15,7 @@ and out-of-range indices trap, and `raster.edt` never returns for an empty grid.
 | `costpath` | Least-cost path over a cost grid with metric cell sizes | scikit-image 0.26.0 `MCP_Geometric` |
 | `geotiff` | Reads uncompressed single-band classic TIFF, tiled or stripped, with sparse tiles as NoData | tifffile 2026.3.3 |
 | `geojson` | Burns (Multi)Polygons into a grid in one pass, without building a tree | hand-worked case |
-| `utm` | WGS84 longitude/latitude to and from UTM metres, plus zone lookup | PROJ through pyproj 3.7.2 |
+| `utm` | WGS84 longitude/latitude to and from UTM metres, plus zone lookup | PROJ through pyproj 3.7.2; zone lookup hand-worked |
 | `draw` | Integer-pixel polygon and line fill with Pillow's exact rules | Pillow 13.0.0 |
 | `wasm` | WebAssembly exports for all of the above | |
 

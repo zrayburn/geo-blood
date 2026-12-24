@@ -64,14 +64,17 @@ pub fn utm_forward(zone: u32, south: bool, mut xy: [f64]) fails { BadUtm } {
 
 /// UTM -> WGS84 (Krueger inverse series, n^6), in place on `[easting, northing, ..]`.
 /// Easting and northing are metres; longitudes and latitudes written back are degrees in
-/// `[-180, 180]`. `south = true` expects the southern hemisphere's 10,000,000 m false
+/// `[-180, 180]`, with values within 1e-9 degrees of either antimeridian endpoint snapped
+/// to +/-180. `south = true` expects the southern hemisphere's 10,000,000 m false
 /// northing; it is chosen by the caller, never inferred from the coordinate. UTM is
 /// defined for latitudes -80 <= lat <= 84; outside that band this function does not clamp
 /// or fail: it evaluates the inverse series for any easting and northing, including the
 /// poles (latitude +/-90). Fails with `.Zone` unless `zone` is `1..=60` and with
 /// `.OddLength` unless `xy` has an even length. An empty list is a no-op and NaN
 /// coordinates propagate. Within the UTM band it matches PROJ 9.5.1 (pyproj 3.7.2) to
-/// within 1e-9 degrees, and the same accuracy holds at and near the poles.
+/// within 1e-9 degrees. Latitude keeps that accuracy through +/-89.99999 and at the poles
+/// (+/-90), while longitude becomes ill-conditioned approaching the poles (about 1e-8
+/// degrees at 89.99999999) and is not meaningful at the poles themselves.
 pub fn utm_inverse(zone: u32, south: bool, mut xy: [f64]) fails { BadUtm } {
     if zone < 1 || zone > 60 { fail BadUtm.Zone { zone } }
     if xy.len() % 2 != 0 { fail BadUtm.OddLength { len: xy.len() } }
@@ -124,7 +127,17 @@ pub fn utm_inverse(zone: u32, south: bool, mut xy: [f64]) fails { BadUtm } {
             }
         }
         let lon = (lon0 + lam) * 180.0 / std.f64.PI
-        xy[i] = if lon > 180.0 { lon - 360.0 } else if lon < -180.0 { lon + 360.0 } else { lon }
+        xy[i] = if lon >= 180.0 - 1e-9 && lon <= 180.0 + 1e-9 {
+            180.0
+        } else if lon <= -180.0 + 1e-9 && lon >= -180.0 - 1e-9 {
+            -180.0
+        } else if lon > 180.0 {
+            lon - 360.0
+        } else if lon < -180.0 {
+            lon + 360.0
+        } else {
+            lon
+        }
         xy[i + 1] = phi * 180.0 / std.f64.PI
         i += 2
     }
@@ -134,7 +147,8 @@ pub fn utm_inverse(zone: u32, south: bool, mut xy: [f64]) fails { BadUtm } {
 /// with the Norway (zone 32 for 3 <= lon < 12 and 56 <= lat < 64) and Svalbard (72 <= lat
 /// < 84: zone 31 for 0 <= lon < 9, 33 for 9 <= lon < 21, 35 for 21 <= lon < 33, 37 for
 /// 33 <= lon < 42) exceptions. Longitudes outside [-180, 180] clamp to zones 1 and 60;
-/// latitude NaN gets the ordinary grid, longitude NaN gives zone 1.
+/// latitude NaN gets the ordinary grid, longitude NaN gives zone 1. PROJ has no
+/// exception-aware zone lookup, so the boundary cases are hand-worked in the tests.
 pub fn zone_for(lon: f64, lat: f64) -> u32 {
     if lon.is_nan() { return 1 }
     let raw = ((lon + 180.0) / 6.0).floor()
