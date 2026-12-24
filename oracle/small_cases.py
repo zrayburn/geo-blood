@@ -99,12 +99,174 @@ case("draw", "polygon, hole and line match Pillow", [
 
 ll = [(-91.13, 32.41), (-93.0, 31.0), (-89.95, 35.5), (-92.2, -12.75)]
 en = pyproj.Transformer.from_crs(4326, 32615, always_xy=True).transform(*zip(*ll))
-case("utm", "utm_forward matches PROJ in zone 15", [
+case("utm", "utm_forward matches PROJ in zone 15 north", [
     f"let xy: Vec<f64> = {lit(ll, 'f64')}",
     f"let want: Vec<f64> = {lit(np.stack(en, 1), 'f64')}",
-    "utm.utm_forward(15, mut xy)",
+    "utm.utm_forward(15, false, mut xy)?",
     *close("xy", "want", "1e-6")])
 
+ll_s = [(-92.2, -12.75), (-89.95, -35.5), (-91.13, -60.0), (-93.0, -80.0)]
+en_s = pyproj.Transformer.from_crs(4326, 32715, always_xy=True).transform(*zip(*ll_s))
+case("utm", "utm_forward south matches PROJ in zone 15", [
+    f"let xy: Vec<f64> = {lit(ll_s, 'f64')}",
+    f"let want: Vec<f64> = {lit(np.stack(en_s, 1), 'f64')}",
+    "utm.utm_forward(15, true, mut xy)?",
+    *close("xy", "want", "1e-6")])
+
+inv_ll = pyproj.Transformer.from_crs(32615, 4326, always_xy=True).transform(*en)
+case("utm", "utm_inverse matches PROJ in zone 15 north", [
+    f"let xy: Vec<f64> = {lit(np.stack(en, 1), 'f64')}",
+    f"let want: Vec<f64> = {lit(np.stack(inv_ll, 1), 'f64')}",
+    "utm.utm_inverse(15, false, mut xy)?",
+    *close("xy", "want", "1e-9")])
+
+inv_ll_s = pyproj.Transformer.from_crs(32715, 4326, always_xy=True).transform(*en_s)
+case("utm", "utm_inverse south matches PROJ in zone 15", [
+    f"let xy: Vec<f64> = {lit(np.stack(en_s, 1), 'f64')}",
+    f"let want: Vec<f64> = {lit(np.stack(inv_ll_s, 1), 'f64')}",
+    "utm.utm_inverse(15, true, mut xy)?",
+    *close("xy", "want", "1e-9")])
+
+ll_pole_n = [(-93.0, 84.0), (-93.0, 89.99999), (-93.0, 90.0)]
+en_pole_n = pyproj.Transformer.from_crs(4326, 32615, always_xy=True).transform(*zip(*ll_pole_n))
+inv_pole_n = pyproj.Transformer.from_crs(32615, 4326, always_xy=True).transform(*en_pole_n)
+case("utm", "utm_inverse matches PROJ at 84 N, 89.99999 N and the north pole", [
+    f"let xy: Vec<f64> = {lit(np.stack(en_pole_n, 1), 'f64')}",
+    f"let want: Vec<f64> = {lit(np.stack(inv_pole_n, 1), 'f64')}",
+    "utm.utm_inverse(15, false, mut xy)?",
+    *close("xy", "want", "1e-9")])
+
+ll_pole_s = [(-93.0, -84.0), (-93.0, -89.99999), (-93.0, -90.0)]
+en_pole_s = pyproj.Transformer.from_crs(4326, 32715, always_xy=True).transform(*zip(*ll_pole_s))
+inv_pole_s = pyproj.Transformer.from_crs(32715, 4326, always_xy=True).transform(*en_pole_s)
+case("utm", "utm_inverse south matches PROJ at 84 S, 89.99999 S and the south pole", [
+    f"let xy: Vec<f64> = {lit(np.stack(en_pole_s, 1), 'f64')}",
+    f"let want: Vec<f64> = {lit(np.stack(inv_pole_s, 1), 'f64')}",
+    "utm.utm_inverse(15, true, mut xy)?",
+    *close("xy", "want", "1e-9")])
+
+ll_1 = [(-179.9, 10.0), (179.9, 10.0), (-179.5, -20.0), (179.5, -20.0)]
+en_1 = pyproj.Transformer.from_crs(4326, 32601, always_xy=True).transform(*zip(*ll_1))
+case("utm", "utm_forward matches PROJ in zone 1 across the antimeridian", [
+    f"let xy: Vec<f64> = {lit(ll_1, 'f64')}",
+    f"let want: Vec<f64> = {lit(np.stack(en_1, 1), 'f64')}",
+    "utm.utm_forward(1, false, mut xy)?",
+    *close("xy", "want", "1e-6")])
+
+inv_ll_1 = pyproj.Transformer.from_crs(32601, 4326, always_xy=True).transform(*en_1)
+case("utm", "utm_inverse matches PROJ in zone 1 across the antimeridian", [
+    f"let xy: Vec<f64> = {lit(np.stack(en_1, 1), 'f64')}",
+    f"let want: Vec<f64> = {lit(np.stack(inv_ll_1, 1), 'f64')}",
+    "utm.utm_inverse(1, false, mut xy)?",
+    *close("xy", "want", "1e-9")])
+
+ll_60 = [(179.9, 10.0), (-179.9, 10.0), (179.5, -20.0), (-179.5, -20.0)]
+en_60 = pyproj.Transformer.from_crs(4326, 32660, always_xy=True).transform(*zip(*ll_60))
+case("utm", "utm_forward matches PROJ in zone 60 across the antimeridian", [
+    f"let xy: Vec<f64> = {lit(ll_60, 'f64')}",
+    f"let want: Vec<f64> = {lit(np.stack(en_60, 1), 'f64')}",
+    "utm.utm_forward(60, false, mut xy)?",
+    *close("xy", "want", "1e-6")])
+
+inv_ll_60 = pyproj.Transformer.from_crs(32660, 4326, always_xy=True).transform(*en_60)
+case("utm", "utm_inverse matches PROJ in zone 60 across the antimeridian", [
+    f"let xy: Vec<f64> = {lit(np.stack(en_60, 1), 'f64')}",
+    f"let want: Vec<f64> = {lit(np.stack(inv_ll_60, 1), 'f64')}",
+    "utm.utm_inverse(60, false, mut xy)?",
+    *close("xy", "want", "1e-9")])
+
+ll_seam_1n = [(-180.0, 0.0), (180.0, 0.0)]
+en_seam_1n = pyproj.Transformer.from_crs(4326, 32601, always_xy=True).transform(*zip(*ll_seam_1n))
+case("utm", "utm_forward matches PROJ at +/-180 in zone 1 north", [
+    f"let xy: Vec<f64> = {lit(ll_seam_1n, 'f64')}",
+    f"let want: Vec<f64> = {lit(np.stack(en_seam_1n, 1), 'f64')}",
+    "utm.utm_forward(1, false, mut xy)?",
+    *close("xy", "want", "1e-6")])
+
+inv_seam_1n = pyproj.Transformer.from_crs(32601, 4326, always_xy=True).transform(*en_seam_1n)
+case("utm", "utm_inverse matches PROJ at +/-180 in zone 1 north", [
+    f"let xy: Vec<f64> = {lit(np.stack(en_seam_1n, 1), 'f64')}",
+    f"let want: Vec<f64> = {lit(np.stack(inv_seam_1n, 1), 'f64')}",
+    "utm.utm_inverse(1, false, mut xy)?",
+    *close("xy", "want", "1e-9")])
+
+ll_seam_60n = [(-180.0, 0.0), (180.0, 0.0)]
+en_seam_60n = pyproj.Transformer.from_crs(4326, 32660, always_xy=True).transform(*zip(*ll_seam_60n))
+case("utm", "utm_forward matches PROJ at +/-180 in zone 60 north", [
+    f"let xy: Vec<f64> = {lit(ll_seam_60n, 'f64')}",
+    f"let want: Vec<f64> = {lit(np.stack(en_seam_60n, 1), 'f64')}",
+    "utm.utm_forward(60, false, mut xy)?",
+    *close("xy", "want", "1e-6")])
+
+inv_seam_60n = pyproj.Transformer.from_crs(32660, 4326, always_xy=True).transform(*en_seam_60n)
+case("utm", "utm_inverse matches PROJ at +/-180 in zone 60 north", [
+    f"let xy: Vec<f64> = {lit(np.stack(en_seam_60n, 1), 'f64')}",
+    f"let want: Vec<f64> = {lit(np.stack(inv_seam_60n, 1), 'f64')}",
+    "utm.utm_inverse(60, false, mut xy)?",
+    *close("xy", "want", "1e-9")])
+
+ll_seam_1s = [(-180.0, -10.0), (180.0, -10.0)]
+en_seam_1s = pyproj.Transformer.from_crs(4326, 32701, always_xy=True).transform(*zip(*ll_seam_1s))
+case("utm", "utm_forward south matches PROJ at +/-180 in zone 1", [
+    f"let xy: Vec<f64> = {lit(ll_seam_1s, 'f64')}",
+    f"let want: Vec<f64> = {lit(np.stack(en_seam_1s, 1), 'f64')}",
+    "utm.utm_forward(1, true, mut xy)?",
+    *close("xy", "want", "1e-6")])
+
+inv_seam_1s = pyproj.Transformer.from_crs(32701, 4326, always_xy=True).transform(*en_seam_1s)
+case("utm", "utm_inverse south matches PROJ at +/-180 in zone 1", [
+    f"let xy: Vec<f64> = {lit(np.stack(en_seam_1s, 1), 'f64')}",
+    f"let want: Vec<f64> = {lit(np.stack(inv_seam_1s, 1), 'f64')}",
+    "utm.utm_inverse(1, true, mut xy)?",
+    *close("xy", "want", "1e-9")])
+
+ll_seam_60s = [(-180.0, -10.0), (180.0, -10.0)]
+en_seam_60s = pyproj.Transformer.from_crs(4326, 32760, always_xy=True).transform(*zip(*ll_seam_60s))
+case("utm", "utm_forward south matches PROJ at +/-180 in zone 60", [
+    f"let xy: Vec<f64> = {lit(ll_seam_60s, 'f64')}",
+    f"let want: Vec<f64> = {lit(np.stack(en_seam_60s, 1), 'f64')}",
+    "utm.utm_forward(60, true, mut xy)?",
+    *close("xy", "want", "1e-6")])
+
+inv_seam_60s = pyproj.Transformer.from_crs(32760, 4326, always_xy=True).transform(*en_seam_60s)
+case("utm", "utm_inverse south matches PROJ at +/-180 in zone 60", [
+    f"let xy: Vec<f64> = {lit(np.stack(en_seam_60s, 1), 'f64')}",
+    f"let want: Vec<f64> = {lit(np.stack(inv_seam_60s, 1), 'f64')}",
+    "utm.utm_inverse(60, true, mut xy)?",
+    *close("xy", "want", "1e-9")])
+
+ll_33n = [(10.0, 78.0), (15.0, 78.0), (20.0, 78.0)]
+en_33n = pyproj.Transformer.from_crs(4326, 32633, always_xy=True).transform(*zip(*ll_33n))
+case("utm", "utm_forward matches PROJ in zone 33 near 78 N", [
+    f"let xy: Vec<f64> = {lit(ll_33n, 'f64')}",
+    f"let want: Vec<f64> = {lit(np.stack(en_33n, 1), 'f64')}",
+    "utm.utm_forward(33, false, mut xy)?",
+    *close("xy", "want", "1e-6")])
+
+inv_ll_33n = pyproj.Transformer.from_crs(32633, 4326, always_xy=True).transform(*en_33n)
+case("utm", "utm_inverse matches PROJ in zone 33 near 78 N", [
+    f"let xy: Vec<f64> = {lit(np.stack(en_33n, 1), 'f64')}",
+    f"let want: Vec<f64> = {lit(np.stack(inv_ll_33n, 1), 'f64')}",
+    "utm.utm_inverse(33, false, mut xy)?",
+    *close("xy", "want", "1e-9")])
+
+ll_33s = [(10.0, -75.0), (15.0, -75.0), (20.0, -75.0)]
+en_33s = pyproj.Transformer.from_crs(4326, 32733, always_xy=True).transform(*zip(*ll_33s))
+case("utm", "utm_forward south matches PROJ in zone 33 near 75 S", [
+    f"let xy: Vec<f64> = {lit(ll_33s, 'f64')}",
+    f"let want: Vec<f64> = {lit(np.stack(en_33s, 1), 'f64')}",
+    "utm.utm_forward(33, true, mut xy)?",
+    *close("xy", "want", "1e-6")])
+
+inv_ll_33s = pyproj.Transformer.from_crs(32733, 4326, always_xy=True).transform(*en_33s)
+case("utm", "utm_inverse south matches PROJ in zone 33 near 75 S", [
+    f"let xy: Vec<f64> = {lit(np.stack(en_33s, 1), 'f64')}",
+    f"let want: Vec<f64> = {lit(np.stack(inv_ll_33s, 1), 'f64')}",
+    "utm.utm_inverse(33, true, mut xy)?",
+    *close("xy", "want", "1e-9")])
+
+# PROJ has no exception-aware UTM zone lookup, so zone_for boundary and Norway/Svalbard
+# cases are hand-worked in pkg/utm/utm_tests.blood rather than recorded here.
 for title, dtype, extra in (("float32 strips", np.float32, {}), ("uint16 tiles", np.uint16, {"tile": (16, 16)})):
     a = np.round(rng.random((5, 6)) * 900).astype(dtype)
     f = io.BytesIO()

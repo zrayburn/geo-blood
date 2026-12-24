@@ -1,0 +1,79 @@
+namespace utm.tests
+
+test "utm_forward and utm_inverse reject zones outside 1..=60" {
+    let xy: Vec<f64> = []
+    let lo = try { utm.utm_forward(0, false, mut xy)?; 0u32 } catch {
+        utm.BadUtm.Zone { zone } => zone + 100,
+        utm.BadUtm.OddLength { .. } => 999,
+    }
+    assert lo == 100
+    let hi = try { utm.utm_inverse(61, false, mut xy)?; 0u32 } catch {
+        utm.BadUtm.Zone { zone } => zone,
+        utm.BadUtm.OddLength { .. } => 999,
+    }
+    assert hi == 61
+}
+
+test "utm_forward and utm_inverse reject odd coordinate lists" {
+    let fwd: Vec<f64> = [1.0, 2.0, 3.0]
+    let n = try { utm.utm_forward(15, false, mut fwd)?; 0u64 } catch {
+        utm.BadUtm.Zone { .. } => 0,
+        utm.BadUtm.OddLength { len } => len,
+    }
+    assert n == 3
+    let inv: Vec<f64> = [1.0]
+    let m = try { utm.utm_inverse(15, true, mut inv)?; 0u64 } catch {
+        utm.BadUtm.Zone { .. } => 0,
+        utm.BadUtm.OddLength { len } => len,
+    }
+    assert m == 1
+}
+
+test "empty coordinate lists are a no-op" {
+    let xy: Vec<f64> = []
+    utm.utm_forward(60, true, mut xy)?
+    utm.utm_inverse(1, false, mut xy)?
+    assert xy.len() == 0
+}
+
+test "south adds exactly 10,000 km to a northern northing" {
+    let north: Vec<f64> = [-92.2, -12.75]
+    let south: Vec<f64> = [-92.2, -12.75]
+    utm.utm_forward(15, false, mut north)?
+    utm.utm_forward(15, true, mut south)?
+    assert north[0] == south[0]
+    assert (south[1] - north[1] - 10000000.0).abs() <= 1e-6
+    assert north[1] < 0.0 && south[1] > 0.0
+}
+
+test "zone_for clamps longitudes and handles NaN like the docs say" {
+    assert utm.zone_for(-180.0, 0.0) == 1
+    assert utm.zone_for(180.0, 0.0) == 60
+    assert utm.zone_for(181.0, 0.0) == 60
+    assert utm.zone_for(-181.0, 0.0) == 1
+    assert utm.zone_for(std.f64.NAN, 60.0) == 1
+    assert utm.zone_for(std.f64.NAN, 0.0) == 1
+    assert utm.zone_for(5.0, std.f64.NAN) == 31
+    assert utm.zone_for(std.f64.INFINITY, 0.0) == 60
+    assert utm.zone_for(std.f64.NEG_INFINITY, 0.0) == 1
+    assert utm.zone_for(1.0e300, 0.0) == 60
+}
+
+// PROJ has no exception-aware UTM zone lookup, so these expected zones are hand-worked
+// from the standard UTM grid and Norway/Svalbard exceptions, not recorded from PROJ.
+test "zone_for matches hand-worked UTM boundaries and exceptions" {
+    let pts: Vec<f64> = [
+        -91.13, 32.41, 179.9, 0.0, -179.9, 0.0, 0.0, 0.0, -3.0, 0.0, 12.0, 0.0,
+        4.0, 60.0, 2.9, 60.0, 3.0, 60.0, 11.9, 60.0, 12.0, 60.0,
+        5.0, 55.9, 5.0, 56.0, 5.0, 63.9, 5.0, 64.0,
+        4.0, 71.9, 4.0, 72.0, 4.0, 83.9, 4.0, 84.0,
+        8.9, 75.0, 9.0, 75.0, 10.0, 71.9, 10.0, 72.0, 10.0, 83.9, 10.0, 84.0,
+        20.9, 75.0, 21.0, 75.0, 32.9, 75.0, 33.0, 75.0, 41.9, 75.0, 42.0, 75.0,
+        -1.0, 75.0, 0.0, 75.0, 5.0, -12.0, -91.13, -12.75,
+    ]
+    let want: Vec<u32> = [
+        15, 60, 1, 31, 30, 33, 32, 31, 32, 32, 33, 31, 32, 32, 31, 31, 31, 31, 31, 31,
+        33, 32, 33, 33, 32, 33, 35, 35, 37, 37, 38, 30, 31, 31, 15,
+    ]
+    for i in 0..want.len() { assert utm.zone_for(pts[i * 2], pts[i * 2 + 1]) == want[i] }
+}
