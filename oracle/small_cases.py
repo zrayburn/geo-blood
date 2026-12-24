@@ -89,7 +89,17 @@ case("raster", "uniform_filter matches scipy on float32 with mode nearest", [
     f"let want: Vec<f64> = {lit(smooth, 'f64')}",
     "let out: Vec<f64> = Vec.filled(30, 0.0f64)",
     "raster.uniform_filter(z, 6, 5, 3, 5, mut out)?",
-    *close("out", "want", "1e-4")])
+    "assert out == want"])
+
+rr, cc = np.mgrid[0:32, 0:32]
+trend = (30.0 + 0.02 * rr + 0.07 * cc).astype(np.float32)
+smooth = ndimage.uniform_filter(trend, size=(9, 9), mode="nearest")
+case("raster", "uniform_filter matches scipy on a float32 smooth trend around 30 with 9x9 mode nearest", [
+    f"let z: Vec<f64> = {lit(trend, 'f64')}",
+    f"let want: Vec<f64> = {lit(smooth, 'f64')}",
+    "let out: Vec<f64> = Vec.filled(1024, 0.0f64)",
+    "raster.uniform_filter(z, 32, 32, 9, 9, mut out)?",
+    "assert out == want"])
 
 cost = np.round(1 + rng.random((6, 8)) * 9, 3)
 path, _ = None, None

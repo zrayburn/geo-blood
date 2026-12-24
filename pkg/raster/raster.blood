@@ -203,15 +203,18 @@ pub fn label8(mask: [u8], rows: u64, cols: u64, mut out: [i32]) -> u32 fails { B
     count.to_u32()
 }
 
-/// One box line for `uniform_filter` with edge clamping.
+/// One box line for `uniform_filter` with edge clamping, keeping a running sum and dividing once
+/// per cell like SciPy.
 @overflow(wrap)
 fn box_line(line: [f64], n: u64, size: u64, mut out: [f64]) {
     let sz: f64 = size.to_f64()
     let acc: f64 = 0.0
     for i in 0..size { acc += line[i] }
-    acc = acc / sz
-    out[0] = acc
-    for i in 1..n { acc += (line[i + size - 1] - line[i - 1]) / sz; out[i] = acc }
+    out[0] = acc / sz
+    for i in 1..n {
+        acc = acc + (line[i + size - 1] - line[i - 1])
+        out[i] = acc / sz
+    }
 }
 
 /// `size_y` by `size_x` cell box mean with the nearest border (`Border.Nearest`:
@@ -224,6 +227,9 @@ fn box_line(line: [f64], n: u64, size: u64, mut out: [f64]) {
 /// it down affected columns and then right across affected rows, beyond the windows that contain
 /// it. A grid with `rows == 0` or `cols == 0` and empty buffers is valid and returns at once;
 /// shapes whose `rows * cols` overflows or exceeds `u32.MAX` are refused.
+///
+/// Recorded reference cases match SciPy 1.17.1 exactly in every cell for `f32` inputs with
+/// `mode="nearest"`.
 @overflow(wrap)
 pub fn uniform_filter(z: [f64], rows: u64, cols: u64, size_y: u64, size_x: u64, mut out: [f64]) fails { BadShape } {
     let n = shape(rows, cols)?
