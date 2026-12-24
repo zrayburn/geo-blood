@@ -294,9 +294,12 @@ fn grid_cells(g: Grid) -> u64 fails { Error } {
 ///
 /// The root JSON value must be a FeatureCollection object with a `features` array; any other root
 /// (a bare geometry or Feature, an array, or a non-object) fails `Error.NotFeatureCollection`.
-/// The whole root object is parsed and validated, so truncated objects, trailing commas and
-/// malformed trailing fields fail `std.json.Bad` before any cell is burned. A feature collection
-/// with no polygon features returns `0` and leaves `out` unchanged.
+/// The whole root object is parsed and validated, so truncated objects, trailing commas,
+/// malformed trailing fields and extra trailing JSON documents fail `std.json.Bad` before any cell
+/// is burned. A feature collection with no polygon features returns `0` and leaves `out`
+/// unchanged. Features are burned in order directly into `out`, so if an error occurs while
+/// reading a later feature (such as `Error.ShortRing` or malformed feature JSON), cells already
+/// burned for earlier features remain written to `out`.
 ///
 /// `g.west`, `g.south`, `g.east` and `g.north` must be finite with `west < east`,
 /// `south < north`, and finite spans `east - west` and `north - south` (otherwise
@@ -348,12 +351,8 @@ pub fn geojson_mask(src: [u8], g: Grid, mut out: [u8]) -> u64 fails { Error, std
         }
     }
     if !root.at_end() {
-        let check = std.json.Cursor.new(src)
-        let _ = check.next_doc()?
-        match check.next_doc()? {
-            .Some(_) => fail .NotFeatureCollection,
-            .None => {},
-        }
+        let _ = std.json.Doc.parse_bytes(src)?
+        fail .NotFeatureCollection
     }
     if !is_fc || !has_features { fail .NotFeatureCollection }
 
