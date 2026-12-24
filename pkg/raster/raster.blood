@@ -1,14 +1,55 @@
 /// Kernels over row-major grids: exact Euclidean distance transform, 8-connected labels, box mean.
-/// Results match SciPy's `ndimage`, ties included.
+/// For masks with at least one zero cell, results match SciPy's `ndimage`, ties included.
 namespace raster
 
+/// Sentinel flat index written by `edt` when the mask has no zero cell.
 pub const NONE: u32 = 0xffff_ffff
+
+/// Why a raster kernel refused its arguments.
+pub enum BadShape {
+    /// `rows * cols` does not fit in a `u64`.
+    GridOverflow,
+    /// The grid has more than `u32.MAX` cells, too many for a `u32` cell index.
+    GridTooLarge,
+    /// A buffer's length is not `rows * cols`: `buffer` names it and `got`/`want` give the lengths.
+    Length { buffer: str, got: u64, want: u64 },
+    /// `uniform_filter` was given a zero `size_y` or `size_x`.
+    FilterSizeZero,
+    /// `uniform_filter` window size exceeds `u32.MAX`.
+    FilterTooLarge,
+}
+
+/// `rows * cols`, refusing overflow and grids larger than a `u32` index can represent.
+@overflow(wrap)
+fn shape(rows: u64, cols: u64) -> u64 fails { BadShape } {
+    if rows != 0 && cols > std.u64.MAX / rows { fail BadShape.GridOverflow }
+    let n = rows * cols
+    if n > std.u32.MAX_U64 { fail BadShape.GridTooLarge }
+    n
+}
 
 /// Exact Euclidean distance transform to the nearest zero cell, with metric cell sizes and the
 /// flat index of that cell (scipy.ndimage.distance_transform_edt with sampling + return_indices).
+///
+/// `rows` and `cols` give the grid shape; `sy` and `sx` are the row and column spacings in any unit
+/// (for example metres). Buffers are row-major, north row first, and `dist`/`idx` are overwritten
+/// with one entry per cell. `dist` is in the spacing's unit (`0.0` for a zero cell itself); `idx`
+/// is the flat index `row * cols + col` of the nearest zero cell (its own index for a zero cell).
+/// Ties break exactly as SciPy's `NI_EuclideanFeatureTransform` does.
+///
+/// When `mask` has no zero cell and at least one cell, every `dist` entry is `+inf` and every `idx`
+/// entry is `NONE` (`0xffff_ffff`). SciPy 1.17.1 instead reports distances to an implicit cell at
+/// row -1, column 0 (`ri = -1`, `ci = 0`), which has no flat `u32` index; the sentinel is kept for
+/// that case. A grid with `rows == 0` or `cols == 0` and empty buffers is valid and returns at
+/// once; otherwise every buffer must have exactly `rows * cols` elements. NaN or infinite spacings
+/// are not rejected and produce NaN or infinite distances.
 @overflow(wrap)
-pub fn edt(mask: [u8], rows: u64, cols: u64, sy: f64, sx: f64, mut dist: [f64], mut idx: [u32]) {
-    let n = rows * cols
+pub fn edt(mask: [u8], rows: u64, cols: u64, sy: f64, sx: f64, mut dist: [f64], mut idx: [u32]) fails { BadShape } {
+    let n = shape(rows, cols)?
+    if mask.len() != n { fail BadShape.Length { buffer: "mask", got: mask.len(), want: n } }
+    if dist.len() != n { fail BadShape.Length { buffer: "dist", got: dist.len(), want: n } }
+    if idx.len() != n { fail BadShape.Length { buffer: "idx", got: idx.len(), want: n } }
+    if n == 0 { return }
     let near: Vec<u32> = Vec.filled(n, NONE)
     for c in 0..cols { if mask[c] == 0 { near[c] = 0 } }
     for r in 1..rows {
@@ -96,8 +137,18 @@ fn join(mut parent: Vec<u32>, a: u32, b: u32) -> u32 {
 }
 
 /// 8-connected components, numbered 1.. in raster order of first appearance.
+///
+/// Nonzero `mask` bytes are foreground. `out` is overwritten row-major, north row first, with `0`
+/// for background and the component number otherwise; the return value is the component count.
+/// A grid with `rows == 0` or `cols == 0` and empty buffers is valid and returns `0` at once;
+/// otherwise both buffers must have exactly `rows * cols` elements. Shapes whose `rows * cols`
+/// overflows or exceeds `u32.MAX` are refused.
 @overflow(wrap)
-pub fn label8(mask: [u8], rows: u64, cols: u64, mut out: [i32]) -> u32 {
+pub fn label8(mask: [u8], rows: u64, cols: u64, mut out: [i32]) -> u32 fails { BadShape } {
+    let n = shape(rows, cols)?
+    if mask.len() != n { fail BadShape.Length { buffer: "mask", got: mask.len(), want: n } }
+    if out.len() != n { fail BadShape.Length { buffer: "out", got: out.len(), want: n } }
+    if n == 0 { return 0 }
     let parent: Vec<u32> = [0u32]
     for r in 0..rows {
         let base = r * cols
@@ -119,7 +170,7 @@ pub fn label8(mask: [u8], rows: u64, cols: u64, mut out: [i32]) -> u32 {
     }
     let remap: Vec<i32> = Vec.filled(parent.len(), 0i32)
     let count: i32 = 0
-    for at in 0..rows * cols {
+    for at in 0..n {
         if out[at] > 0 {
             let root = find(mut parent, out[at].to_u32()).to_u64()
             if remap[root] == 0 { count += 1; remap[root] = count }
@@ -129,7 +180,7 @@ pub fn label8(mask: [u8], rows: u64, cols: u64, mut out: [i32]) -> u32 {
     count.to_u32()
 }
 
-/// scipy uniform_filter (mode="nearest"), one float32 store between axes like scipy does.
+/// One box line for `uniform_filter` with edge clamping.
 @overflow(wrap)
 fn box_line(line: [f64], n: u64, size: u64, mut out: [f64]) {
     let sz: f64 = size.to_f64()
@@ -140,10 +191,27 @@ fn box_line(line: [f64], n: u64, size: u64, mut out: [f64]) {
     for i in 1..n { acc += (line[i + size - 1] - line[i - 1]) / sz; out[i] = acc }
 }
 
+/// `size_y` by `size_x` cell box mean with edge-replicated borders (SciPy `uniform_filter`,
+/// mode="nearest"), storing through `f32` between axes like SciPy.
+///
+/// Buffers are row-major, north row first, with values in any unit; `z` and `out` must have exactly
+/// `rows * cols` elements and `out` is fully overwritten. `size_y` and `size_x` are window lengths
+/// in cells, from 1 to `u32.MAX`. NaN in `z` is not filtered out: running sums keep it and spread
+/// it down affected columns and then right across affected rows, beyond the windows that contain
+/// it. A grid with `rows == 0` or `cols == 0` and empty buffers is valid and returns at once;
+/// shapes whose `rows * cols` overflows or exceeds `u32.MAX` are refused.
 @overflow(wrap)
-pub fn uniform_filter(z: [f64], rows: u64, cols: u64, size_y: u64, size_x: u64, mut out: [f64]) {
+pub fn uniform_filter(z: [f64], rows: u64, cols: u64, size_y: u64, size_x: u64, mut out: [f64]) fails { BadShape } {
+    let n = shape(rows, cols)?
+    if size_y == 0 || size_x == 0 { fail BadShape.FilterSizeZero }
+    if size_y > std.u32.MAX_U64 || size_x > std.u32.MAX_U64 { fail BadShape.FilterTooLarge }
+    if z.len() != n { fail BadShape.Length { buffer: "z", got: z.len(), want: n } }
+    if out.len() != n { fail BadShape.Length { buffer: "out", got: out.len(), want: n } }
+    if n == 0 { return }
     let big = if rows > cols { rows } else { cols }
-    let pad = big + size_y + size_x
+    let need_y = rows + size_y - 1
+    let need_x = cols + size_x - 1
+    let pad = if need_y > need_x { need_y } else { need_x }
     let line: Vec<f64> = Vec.filled(pad, 0.0f64)
     let res: Vec<f64> = Vec.filled(big, 0.0f64)
     let hy = size_y / 2

@@ -38,6 +38,12 @@ def close(got, want, tol):
     return [f"for i in 0..{want}.len() {{ assert ({got}[i] - {want}[i]).abs() <= {tol} }}"]
 
 
+# No-zero masks: SciPy 1.17.1 returns finite distances to an implicit (row -1, col 0) cell;
+# raster.edt documents its own +inf/NONE sentinel instead, checked in pkg/raster/raster_tests.blood.
+_nozero_dist, (_nozero_ri, _nozero_ci) = ndimage.distance_transform_edt(
+    np.ones((2, 3), np.uint8), sampling=(30.0, 20.0), return_indices=True)
+assert (_nozero_ri == -1).all() and (_nozero_ci == 0).all()
+
 for n, (r, c, sy, sx, zeros) in enumerate([(5, 7, 30.0, 20.0, 4), (6, 6, 1.0, 1.0, 5), (1, 8, 10.0, 10.0, 2)]):
     mask = np.ones((r, c), np.uint8)
     mask.ravel()[rng.choice(r * c, zeros, replace=False)] = 0
@@ -48,7 +54,7 @@ for n, (r, c, sy, sx, zeros) in enumerate([(5, 7, 30.0, 20.0, 4), (6, 6, 1.0, 1.
         f"let near: Vec<u32> = {lit(ri * c + ci, 'u32')}",
         f"let dist: Vec<f64> = Vec.filled({r * c}, 0.0f64)",
         f"let idx: Vec<u32> = Vec.filled({r * c}, 0u32)",
-        f"raster.edt(mask, {r}, {c}, {sy}, {sx}, mut dist, mut idx)",
+        f"raster.edt(mask, {r}, {c}, {sy}, {sx}, mut dist, mut idx)?",
         "assert idx == near",
         *close("dist", "want", "1e-12")])
 
@@ -58,7 +64,7 @@ case("raster", "label8 matches scipy", [
     f"let mask: Vec<u8> = {lit(mask, 'u8')}",
     f"let want: Vec<i32> = {lit(labels, 'i32')}",
     f"let out: Vec<i32> = Vec.filled({mask.size}, 0i32)",
-    f"assert raster.label8(mask, 7, 9, mut out) == {count}",
+    f"assert raster.label8(mask, 7, 9, mut out)? == {count}",
     "assert out == want"])
 
 z = np.round(rng.random((6, 5)) * 200, 2).astype(np.float32)
@@ -67,7 +73,7 @@ case("raster", "uniform_filter matches scipy on float32 with mode nearest", [
     f"let z: Vec<f64> = {lit(z, 'f64')}",
     f"let want: Vec<f64> = {lit(smooth, 'f64')}",
     "let out: Vec<f64> = Vec.filled(30, 0.0f64)",
-    "raster.uniform_filter(z, 6, 5, 3, 5, mut out)",
+    "raster.uniform_filter(z, 6, 5, 3, 5, mut out)?",
     *close("out", "want", "1e-4")])
 
 cost = np.round(1 + rng.random((6, 8)) * 9, 3)

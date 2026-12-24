@@ -5,9 +5,9 @@ masks and UTM. Pure Blood, no capabilities, no C. They also build to one WebAsse
 
 **Early.** Blood is pre-alpha, and the interfaces here will change before 1.0. The compiler is pinned to 0.0.21.
 
-**Known problems.** Valid input gives the results below, but bad input isn't handled yet: wrong buffer sizes, malformed TIFFs
-and out-of-range indices trap, and `raster.edt` never returns for an empty grid. Fixing that comes before `v0.1.0`; see the
-[issues](https://github.com/zrayburn/geo-blood/issues).
+**Known problems.** Raster kernels now reject bad shapes with `raster.BadShape` and accept empty grids, but
+other packages still have unhandled bad input: malformed TIFFs and out-of-range indices can trap. Fixing that
+comes before `v0.1.0`; see the [issues](https://github.com/zrayburn/geo-blood/issues).
 
 | Package | What it does | Checked against |
 | --- | --- | --- |
@@ -32,8 +32,13 @@ blood pkg add github:zrayburn/geo-blood@v0.1.0 --path pkg/raster --name raster
 let mask: Vec<u8> = [1u8, 1, 0, 1, 1, 1]
 let dist: Vec<f64> = Vec.filled(6, 0.0f64)
 let nearest: Vec<u32> = Vec.filled(6, 0u32)
-raster.edt(mask, 2, 3, 30.0, 20.0, mut dist, mut nearest)
+raster.edt(mask, 2, 3, 30.0, 20.0, mut dist, mut nearest)?
 ```
+
+`edt`, `label8` and `uniform_filter` fail with `raster.BadShape` when a buffer's length is not `rows * cols`,
+`rows * cols` overflows or exceeds `u32.MAX`, or (for `uniform_filter`) a window size is 0 or exceeds
+`u32.MAX`; empty grids with empty buffers return at once. With no zero cell, `edt` writes `+inf` distances and
+`raster.NONE` indices where SciPy 1.17.1 returns distances to an implicit cell at row -1, column 0.
 
 ## Develop
 
