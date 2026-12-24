@@ -12,6 +12,7 @@ Package {
         Dep { name: "utm", source: .Path { path: "../utm" } }
         Dep { name: "draw", source: .Path { path: "../draw" } }
         Dep { name: "morphology", source: .Path { path: "../morphology" } }
+        Dep { name: "skeleton", source: .Path { path: "../skeleton" } }
     ]
     ffi: Ffi { symbols: ["geo_*"] }
 }

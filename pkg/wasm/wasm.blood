@@ -297,6 +297,17 @@ pub fn x_grey_opening(z: [f64], rows: u32, cols: u32, size_y: u32, size_x: u32, 
     } catch { e => bad_code(e) }
 }
 
+@export("geo_skeleton")
+pub fn x_skeleton(mask: [u8], rows: u32, cols: u32, mut out: [u8]) -> u32 {
+    try {
+        skeleton.skeletonize(mask, rows.to_u64(), cols.to_u64(), mut out)?
+        0u32
+    } catch {
+        skeleton.BadGrid.MaskSize { .. } => 1u32
+        skeleton.BadGrid.OutSize { .. } => 2u32
+    }
+}
+
 /// Keep-alive anchor: a cdylib only keeps what its root reaches.
 @export("geo_root")
 pub fn root(flag: u32) -> u32 {
@@ -335,6 +346,7 @@ pub fn root(flag: u32) -> u32 {
         let _ = x_minimum_filter(z, 1, 1, 1, 1, mut w)
         let _ = x_maximum_filter(z, 1, 1, 1, 1, mut w)
         let _ = x_grey_opening(z, 1, 1, 1, 1, mut w)
+        let _ = x_skeleton(b, 1, 1, mut bb)
     }
     flag
 }

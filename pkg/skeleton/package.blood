@@ -1,0 +1,9 @@
+Package {
+    name: "skeleton"
+    caps: []
+    test_caps: []
+    batches: [
+        Batch { name: "skeleton", include: ["pkg/skeleton/*.blood"], exclude: ["pkg/skeleton/*_tests.blood"] }
+        Batch { name: "skeleton_tests", marks: [.Test, .Leaf], include: ["pkg/skeleton/*_tests.blood"] }
+    ]
+}
