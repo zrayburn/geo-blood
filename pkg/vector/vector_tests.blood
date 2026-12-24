@@ -165,3 +165,50 @@ test "extreme finite coordinates do not overflow or underflow" {
     assert (out8[2] - 1.0e-200).abs() <= 1.0e-210
     assert (out8[5] - 1.0e-200).abs() <= 1.0e-210
 }
+
+/// A distant query keeps the segment's own direction when choosing the nearest point.
+test "nearest_line projects distant queries without collapsing the segment" {
+    let out: Vec<f64> = Vec.filled(2, 0.0f64)
+    let starts: Vec<u64> = [0u64]
+    let right = try { vector.nearest_line(1.0e200, 0.0, [0.0, 0.0, 1.0, 0.0], starts, mut out)? } catch { _ => ? }
+    assert right.1 == 0
+    assert (right.0 - 1.0e200).abs() <= 1.0e190
+    assert out[0] == 1.0 && out[1] == 0.0
+    let left = try { vector.nearest_line(-1.0e200, 0.0, [0.0, 0.0, 1.0, 0.0], starts, mut out)? } catch { _ => ? }
+    assert (left.0 - 1.0e200).abs() <= 1.0e190
+    assert out[0] == 0.0 && out[1] == 0.0
+    let above = try { vector.nearest_line(0.5, 1.0e200, [0.0, 0.0, 1.0, 0.0], starts, mut out)? } catch { _ => ? }
+    assert (above.0 - 1.0e200).abs() <= 1.0e190
+    assert (out[0] - 0.5).abs() <= 1.0e-9 && out[1] == 0.0
+}
+
+/// Translating through a local point keeps a small shape's rectangle accurate at UTM coordinates.
+test "min_rotated_rect keeps precision at UTM-sized coordinates" {
+    let base: Vec<f64> = [0.0, 0.0, 4.0, 1.0, 3.0, 5.0, -1.0, 4.5, 1.5, 2.0]
+    let utm: Vec<f64> = [
+        500000.0, 5000000.0, 500004.0, 5000001.0, 500003.0, 5000005.0,
+        499999.0, 5000004.5, 500001.5, 5000002.0,
+    ]
+    let at0: Vec<f64> = Vec.filled(8, 0.0f64)
+    let at_utm: Vec<f64> = Vec.filled(8, 0.0f64)
+    assert vector.min_rotated_rect(base, mut at0)? == 4
+    assert vector.min_rotated_rect(utm, mut at_utm)? == 4
+    for i in 0..4 {
+        let sx = at_utm[i * 2] - 500000.0
+        let sy = at_utm[i * 2 + 1] - 5000000.0
+        assert (sx - at0[i * 2]).abs() <= 1.0e-8
+        assert (sy - at0[i * 2 + 1]).abs() <= 1.0e-8
+    }
+    let area0: f64 = 0.0
+    let area1: f64 = 0.0
+    for i in 0..4 {
+        let j = (i + 1) % 4
+        area0 += at0[i * 2] * at0[j * 2 + 1] - at0[j * 2] * at0[i * 2 + 1]
+        let ax = at_utm[i * 2] - 500000.0
+        let ay = at_utm[i * 2 + 1] - 5000000.0
+        let bx = at_utm[j * 2] - 500000.0
+        let by = at_utm[j * 2 + 1] - 5000000.0
+        area1 += ax * by - bx * ay
+    }
+    assert (area0 - area1).abs() <= 1.0e-7
+}

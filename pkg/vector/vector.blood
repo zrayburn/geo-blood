@@ -46,41 +46,50 @@ priv fn max_abs6(a: f64, b: f64, c: f64, d: f64, e: f64, f: f64) -> f64 {
     m
 }
 
-/// Distance from (px, py) to segment a-b, with t clamped to the segment.
+/// Distance between two points, scaling both by a common power of two first.
 @inline
-priv fn seg_dist(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
-    let s = exponent_scale(max_abs6(px, py, ax, ay, bx, by))
-    let qx = px / s
-    let qy = py / s
-    let x0 = ax / s
-    let y0 = ay / s
-    let x1 = bx / s
-    let y1 = by / s
+priv fn point_dist(px: f64, py: f64, qx: f64, qy: f64) -> f64 {
+    let s = exponent_scale(max_abs6(px, py, qx, qy, 0.0, 0.0))
+    std.f64.hypot(px / s - qx / s, py / s - qy / s) * s
+}
+
+/// Nearest point on segment a-b to (px, py). The segment direction is scaled from the segment
+/// alone, so a distant query point cannot collapse its length to zero.
+@inline
+priv fn seg_project(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64) -> (f64, f64) {
+    let ss = exponent_scale(max_abs6(ax, ay, bx, by, 0.0, 0.0))
+    let x0 = ax / ss
+    let y0 = ay / ss
+    let x1 = bx / ss
+    let y1 = by / ss
     let dx = x1 - x0
     let dy = y1 - y0
     let len2 = dx * dx + dy * dy
-    let t = if len2 > 0.0 { ((qx - x0) * dx + (qy - y0) * dy) / len2 } else { 0.0 }
-    let u = std.num.clamp(t, 0.0, 1.0)
-    std.f64.hypot(qx - (x0 + u * dx), qy - (y0 + u * dy)) * s
+    if len2 == 0.0 { return (ax, ay) }
+    let qs = exponent_scale(max_abs6(px, py, ax, ay, bx, by))
+    let qx = px / qs - ax / qs
+    let qy = py / qs - ay / qs
+    let num = qx * dx + qy * dy
+    if num <= 0.0 { return (ax, ay) }
+    let threshold = len2 * (ss / qs)
+    if num >= threshold { return (bx, by) }
+    let t = std.num.clamp(num / threshold, 0.0, 1.0)
+    ((x0 + t * dx) * ss, (y0 + t * dy) * ss)
+}
+
+/// Distance from (px, py) to segment a-b, with t clamped to the segment.
+@inline
+priv fn seg_dist(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
+    let p = seg_project(px, py, ax, ay, bx, by)
+    point_dist(px, py, p.0, p.1)
 }
 
 /// Nearest point on segment a-b to (px, py), written as x, y to `out`.
 @inline
 priv fn seg_nearest(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64, mut out: [f64]) {
-    let s = exponent_scale(max_abs6(px, py, ax, ay, bx, by))
-    let qx = px / s
-    let qy = py / s
-    let x0 = ax / s
-    let y0 = ay / s
-    let x1 = bx / s
-    let y1 = by / s
-    let dx = x1 - x0
-    let dy = y1 - y0
-    let len2 = dx * dx + dy * dy
-    let t = if len2 > 0.0 { ((qx - x0) * dx + (qy - y0) * dy) / len2 } else { 0.0 }
-    let u = std.num.clamp(t, 0.0, 1.0)
-    out[0] = (x0 + u * dx) * s
-    out[1] = (y0 + u * dy) * s
+    let p = seg_project(px, py, ax, ay, bx, by)
+    out[0] = p.0
+    out[1] = p.1
 }
 
 @inline
@@ -225,9 +234,11 @@ pub fn simplify(line: [f64], tolerance: f64, mut out: [f64]) -> u64 fails { BadI
 /// extreme endpoints, lexicographically ascending), and 4 for a proper rectangle, in
 /// counterclockwise order starting at the lexicographically smallest corner (smallest x, then y).
 /// Equal computed areas keep the earlier convex-hull edge, whose hull walk starts at the
-/// lexicographically smallest input point. NaN or infinite coordinates are rejected. Matches
-/// Shapely 2.2.0 within 1e-9 in the recorded oracle cases (ties may choose another equal-area
-/// orientation).
+/// lexicographically smallest input point. NaN or infinite coordinates are rejected. Coordinates
+/// are translated through the first input point and scaled by a power of two before projection,
+/// then translated back, so UTM-sized coordinates keep precision. Shapely itself can lose up to
+/// about 1e-5 of the area at such coordinates, so the recorded oracle cases stay near the origin
+/// and the 1e-9 corner tolerance is not loosened. Ties may choose another equal-area orientation.
 pub fn min_rotated_rect(points: [f64], mut out: [f64]) -> u64 fails { BadInput } {
     if points.len() % 2 != 0 { fail .OddCoordinates { got: points.len() } }
     if points.len() == 0 { fail .Empty }
@@ -236,21 +247,35 @@ pub fn min_rotated_rect(points: [f64], mut out: [f64]) -> u64 fails { BadInput }
         if !points[i].is_finite() { fail .NonFinite }
     }
     let n = points.len() / 2
+    let origin_x = points[0]
+    let origin_y = points[1]
     let max_abs: f64 = 0.0
     for i in 0..points.len() {
         if points[i].abs() > max_abs { max_abs = points[i].abs() }
     }
-    let scale = exponent_scale(max_abs)
+    let base_scale = exponent_scale(max_abs)
+    let ox = origin_x / base_scale
+    let oy = origin_y / base_scale
+    let rel_max: f64 = 0.0
+    for i in 0..n {
+        let rx = points[i * 2] / base_scale - ox
+        let ry = points[i * 2 + 1] / base_scale - oy
+        if rx.abs() > rel_max { rel_max = rx.abs() }
+        if ry.abs() > rel_max { rel_max = ry.abs() }
+    }
+    let local_scale = exponent_scale(rel_max)
     let sorted: Vec<Pt> = Vec.with_capacity(n)
     for i in 0..n {
-        sorted.push(Pt { x: points[i * 2] / scale, y: points[i * 2 + 1] / scale })
+        let rx = points[i * 2] / base_scale - ox
+        let ry = points[i * 2 + 1] / base_scale - oy
+        sorted.push(Pt { x: rx / local_scale, y: ry / local_scale })
     }
     sorted.sort()
     sorted.dedup()
     let m = sorted.len()
     if m == 1 {
-        out[0] = sorted[0].x * scale
-        out[1] = sorted[0].y * scale
+        out[0] = origin_x + (sorted[0].x * local_scale) * base_scale
+        out[1] = origin_y + (sorted[0].y * local_scale) * base_scale
         return 1
     }
     let lower: Vec<Pt> = Vec.with_capacity(m)
@@ -278,10 +303,10 @@ pub fn min_rotated_rect(points: [f64], mut out: [f64]) -> u64 fails { BadInput }
         let b = hull[1]
         let lo = if a.x < b.x || (a.x == b.x && a.y <= b.y) { a } else { b }
         let hi = if a.x < b.x || (a.x == b.x && a.y <= b.y) { b } else { a }
-        out[0] = lo.x * scale
-        out[1] = lo.y * scale
-        out[2] = hi.x * scale
-        out[3] = hi.y * scale
+        out[0] = origin_x + (lo.x * local_scale) * base_scale
+        out[1] = origin_y + (lo.y * local_scale) * base_scale
+        out[2] = origin_x + (hi.x * local_scale) * base_scale
+        out[3] = origin_y + (hi.y * local_scale) * base_scale
         return 2
     }
     let best_area = std.f64.INFINITY
@@ -358,8 +383,8 @@ pub fn min_rotated_rect(points: [f64], mut out: [f64]) -> u64 fails { BadInput }
     }
     for i in 0..4 {
         let c = corners[(start + i) % 4]
-        out[i * 2] = c.x * scale
-        out[i * 2 + 1] = c.y * scale
+        out[i * 2] = origin_x + (c.x * local_scale) * base_scale
+        out[i * 2 + 1] = origin_y + (c.y * local_scale) * base_scale
     }
     4
 }
