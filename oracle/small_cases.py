@@ -116,7 +116,40 @@ for title, dtype, extra in (("float32 strips", np.float32, {}), ("uint16 tiles",
         "let t = geotiff.Tiff.open(file)?",
         "let out: Vec<f32> = Vec.filled(30, 0.0f32)",
         "t.read(file, 0.0, mut out)?",
-        "assert out == want"])
+        "assert out == want",
+        "geotiff.tests.check_truncations(file)",
+        "geotiff.tests.check_byte_flips(file)"])
+
+sparse = np.round(rng.random((32, 32)) * 900).astype(np.float32)
+missing = {1, 2}
+
+
+def sparse_tiles():
+    for r in range(0, 32, 16):
+        for c in range(0, 32, 16):
+            if (r // 16) * 2 + c // 16 in missing:
+                yield None
+            else:
+                yield sparse[r : r + 16, c : c + 16]
+
+
+f = io.BytesIO()
+tifffile.imwrite(f, sparse_tiles(), shape=sparse.shape, dtype=sparse.dtype,
+    photometric="minisblack", metadata=None, software=False, tile=(16, 16), extratags=[
+        (33550, 12, 3, (30.0, 30.0, 0.0), True), (33922, 12, 6, (0.0, 0.0, 0.0, -91.5, 32.5, 0.0), True),
+        (42113, 2, 3, "-9999", True)])
+raw = f.getvalue()
+with tifffile.TiffFile(io.BytesIO(raw)) as tf:
+    want = tf.pages[0].asarray()
+case("geotiff", "fills sparse float32 tiles with NoData as tifffile wrote them", [
+    f"let file: Vec<u8> = {lit(np.frombuffer(raw, np.uint8), 'u8')}",
+    f"let want: Vec<f32> = {lit(want, 'f32')}",
+    "let t = geotiff.Tiff.open(file)?",
+    "let out: Vec<f32> = Vec.filled(1024, 0.0f32)",
+    "t.read(file, -9999.0, mut out)?",
+    "assert out == want",
+    "geotiff.tests.check_truncations(file)",
+    "geotiff.tests.check_byte_flips(file)"])
 
 out = Path(sys.argv[1])
 for pkg, cases in files.items():
