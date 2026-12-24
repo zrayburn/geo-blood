@@ -224,6 +224,79 @@ pub fn x_draw(ops: [i32], pts: [i32], rows: u32, cols: u32, mut out: [u8]) -> u3
     }
 }
 
+priv fn bad_code(e: morphology.BadInput) -> u32 {
+    match e {
+        morphology.BadInput.Shape => 1u32,
+        morphology.BadInput.Connectivity => 2u32,
+        morphology.BadInput.Size => 3u32,
+    }
+}
+
+/// Binary morphology wrappers: 0 ok, 1 shape/length, 2 connectivity, 3 window size.
+@export("geo_dilate")
+pub fn x_dilate(mask: [u8], rows: u32, cols: u32, connectivity: u32, iterations: u32, mut out: [u8]) -> u32 {
+    try {
+        morphology.dilate(mask, rows.to_u64(), cols.to_u64(), connectivity.to_u64(), iterations.to_u64(), mut out)?
+        0
+    } catch { e => bad_code(e) }
+}
+
+@export("geo_erode")
+pub fn x_erode(mask: [u8], rows: u32, cols: u32, connectivity: u32, iterations: u32, mut out: [u8]) -> u32 {
+    try {
+        morphology.erode(mask, rows.to_u64(), cols.to_u64(), connectivity.to_u64(), iterations.to_u64(), mut out)?
+        0
+    } catch { e => bad_code(e) }
+}
+
+@export("geo_open")
+pub fn x_open(mask: [u8], rows: u32, cols: u32, connectivity: u32, iterations: u32, mut out: [u8]) -> u32 {
+    try {
+        morphology.open(mask, rows.to_u64(), cols.to_u64(), connectivity.to_u64(), iterations.to_u64(), mut out)?
+        0
+    } catch { e => bad_code(e) }
+}
+
+@export("geo_close")
+pub fn x_close(mask: [u8], rows: u32, cols: u32, connectivity: u32, iterations: u32, mut out: [u8]) -> u32 {
+    try {
+        morphology.close(mask, rows.to_u64(), cols.to_u64(), connectivity.to_u64(), iterations.to_u64(), mut out)?
+        0
+    } catch { e => bad_code(e) }
+}
+
+@export("geo_fill_holes")
+pub fn x_fill_holes(mask: [u8], rows: u32, cols: u32, mut out: [u8]) -> u32 {
+    try {
+        morphology.fill_holes(mask, rows.to_u64(), cols.to_u64(), mut out)?
+        0
+    } catch { e => bad_code(e) }
+}
+
+@export("geo_minimum_filter")
+pub fn x_minimum_filter(z: [f64], rows: u32, cols: u32, size_y: u32, size_x: u32, mut out: [f64]) -> u32 {
+    try {
+        morphology.minimum_filter(z, rows.to_u64(), cols.to_u64(), size_y.to_u64(), size_x.to_u64(), mut out)?
+        0
+    } catch { e => bad_code(e) }
+}
+
+@export("geo_maximum_filter")
+pub fn x_maximum_filter(z: [f64], rows: u32, cols: u32, size_y: u32, size_x: u32, mut out: [f64]) -> u32 {
+    try {
+        morphology.maximum_filter(z, rows.to_u64(), cols.to_u64(), size_y.to_u64(), size_x.to_u64(), mut out)?
+        0
+    } catch { e => bad_code(e) }
+}
+
+@export("geo_grey_opening")
+pub fn x_grey_opening(z: [f64], rows: u32, cols: u32, size_y: u32, size_x: u32, mut out: [f64]) -> u32 {
+    try {
+        morphology.grey_opening(z, rows.to_u64(), cols.to_u64(), size_y.to_u64(), size_x.to_u64(), mut out)?
+        0
+    } catch { e => bad_code(e) }
+}
+
 /// Keep-alive anchor: a cdylib only keeps what its root reaches.
 @export("geo_root")
 pub fn root(flag: u32) -> u32 {
@@ -253,6 +326,15 @@ pub fn root(flag: u32) -> u32 {
         let _ = x_utm_inverse(15, 0, mut d)
         let _ = x_zone_for(0.0, 0.0)
         let _ = x_draw(s, s, 1, 1, mut bb)
+        let _ = x_dilate(b, 1, 1, 4, 1, mut bb)
+        let _ = x_erode(b, 1, 1, 4, 1, mut bb)
+        let _ = x_open(b, 1, 1, 4, 1, mut bb)
+        let _ = x_close(b, 1, 1, 4, 1, mut bb)
+        let _ = x_fill_holes(b, 1, 1, mut bb)
+        let w: [f64; 1] = [0.0f64]
+        let _ = x_minimum_filter(z, 1, 1, 1, 1, mut w)
+        let _ = x_maximum_filter(z, 1, 1, 1, 1, mut w)
+        let _ = x_grey_opening(z, 1, 1, 1, 1, mut w)
     }
     flag
 }
