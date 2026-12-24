@@ -1,7 +1,7 @@
 # geo-blood
 
 Small geospatial packages for [Blood](https://github.com/anomalyco/blood): grid kernels, least-cost paths, GeoTIFF, GeoJSON
-masks and UTM. Pure Blood, no capabilities, no C. They also build to one WebAssembly module with no imports.
+masks, UTM and vector geometry. Pure Blood, no capabilities, no C. They also build to one WebAssembly module with no imports.
 
 **Early.** Blood is pre-alpha, and the interfaces here will change before 1.0. The compiler is pinned to 0.0.21.
 
@@ -21,6 +21,7 @@ trap. Fixing that comes before `v0.1.0`; see the
 | `draw` | Integer-pixel polygon and line fill with Pillow's exact rules | Pillow 13.0.0 |
 | `morphology` | Binary dilate, erode, open, close and fill holes; rectangular min/max and grey opening | SciPy 1.17.1 |
 | `skeleton` | Binary-mask thinning to one-cell-wide lines | scikit-image 0.26.0 |
+| `vector` | Nearest line, Douglas-Peucker simplification and minimum-area rotated rectangle over coordinate slices | Shapely 2.2.0 (nearest and rectangle 1e-9, simplify 1e-12) |
 | `wasm` | WebAssembly exports for all of the above | |
 
 ## Use a package
