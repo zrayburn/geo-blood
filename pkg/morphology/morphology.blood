@@ -1,3 +1,6 @@
+// The 1-D sliding min/max pass is adapted from SciPy 1.17.1
+// (`scipy/ndimage/src/ni_filters.c`, `NI_MinOrMaxFilter1D`), Copyright (c) 2003-2005
+// Peter J. Verveer, BSD-3-Clause. See THIRD-PARTY-NOTICES.md for the licence.
 /// Binary and greyscale morphology over row-major grids, matching SciPy's `ndimage`.
 namespace morphology
 
