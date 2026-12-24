@@ -190,7 +190,7 @@ pub fn x_geojson_mask(src: [u8], west: f64, south: f64, east: f64, north: f64, r
     try {
         geojson.geojson_mask(src, g, mut out)?.to_u32()
     } catch {
-        geojson.Error.GridOverflow | geojson.Error.OutputSize { .. } | geojson.Error.NotFeatureCollection | geojson.Error.ShortRing { .. } | std.json.Bad { .. } => raster.NONE
+        geojson.Error.BadGrid | geojson.Error.GridOverflow | geojson.Error.OutputSize { .. } | geojson.Error.NotFeatureCollection | geojson.Error.ShortRing { .. } | std.json.Bad { .. } => raster.NONE
     }
 }
 

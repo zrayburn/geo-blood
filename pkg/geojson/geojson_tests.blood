@@ -8,7 +8,7 @@ priv fn short_ring_points(src: str) -> Option<u64> {
         .None
     } catch {
         geojson.Error.ShortRing { points } => .Some(points),
-        geojson.Error.GridOverflow | geojson.Error.OutputSize { .. } | geojson.Error.NotFeatureCollection | std.json.Bad { .. } => .None,
+        geojson.Error.BadGrid | geojson.Error.GridOverflow | geojson.Error.OutputSize { .. } | geojson.Error.NotFeatureCollection | std.json.Bad { .. } => .None,
     }
 }
 
@@ -20,7 +20,7 @@ priv fn is_not_feature_collection(src: str) -> bool {
         false
     } catch {
         geojson.Error.NotFeatureCollection => true,
-        geojson.Error.GridOverflow | geojson.Error.OutputSize { .. } | geojson.Error.ShortRing { .. } | std.json.Bad { .. } => false,
+        geojson.Error.BadGrid | geojson.Error.GridOverflow | geojson.Error.OutputSize { .. } | geojson.Error.ShortRing { .. } | std.json.Bad { .. } => false,
     }
 }
 
@@ -62,6 +62,21 @@ test "cell centres exactly on a slanted edge are outside" {
         0, 1, 1, 0, 0, 0,
         0, 1, 1, 1, 0, 0,
         0, 0, 0, 0, 0, 0,
+    ]
+    assert geojson.geojson_mask(src, g, mut out)? == 4
+    assert out == want
+}
+
+test "cell centres on a non-exact slanted edge are outside" {
+    let src = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[0,0],[0.2,1.4],[0.2,0],[0,0]]]}}]}"#
+    let g = geojson.Grid { west: 0.0, south: 0.0, east: 1.0, north: 1.0, rows: 5, cols: 5 }
+    let out: Vec<u8> = Vec.filled(25, 0u8)
+    let want: Vec<u8> = [
+        0u8, 0, 0, 0, 0,
+        0, 0, 0, 0, 0,
+        1, 0, 0, 0, 0,
+        1, 0, 0, 0, 0,
+        1, 0, 0, 0, 0,
     ]
     assert geojson.geojson_mask(src, g, mut out)? == 4
     assert out == want
@@ -162,7 +177,7 @@ test "out must match the grid" {
         false
     } catch {
         geojson.Error.OutputSize { got, want } => got == 5 && want == 6,
-        geojson.Error.GridOverflow | geojson.Error.NotFeatureCollection | geojson.Error.ShortRing { .. } | std.json.Bad { .. } => false,
+        geojson.Error.BadGrid | geojson.Error.GridOverflow | geojson.Error.NotFeatureCollection | geojson.Error.ShortRing { .. } | std.json.Bad { .. } => false,
     }
     assert bad
     for v in short { assert v == 9 }
@@ -173,7 +188,7 @@ test "out must match the grid" {
         false
     } catch {
         geojson.Error.OutputSize { got, want } => got == 7 && want == 6,
-        geojson.Error.GridOverflow | geojson.Error.NotFeatureCollection | geojson.Error.ShortRing { .. } | std.json.Bad { .. } => false,
+        geojson.Error.BadGrid | geojson.Error.GridOverflow | geojson.Error.NotFeatureCollection | geojson.Error.ShortRing { .. } | std.json.Bad { .. } => false,
     }
     assert bad
     for v in long { assert v == 9 }
@@ -184,7 +199,7 @@ test "out must match the grid" {
         false
     } catch {
         geojson.Error.OutputSize { got, want } => got == 0 && want == 6,
-        geojson.Error.GridOverflow | geojson.Error.NotFeatureCollection | geojson.Error.ShortRing { .. } | std.json.Bad { .. } => false,
+        geojson.Error.BadGrid | geojson.Error.GridOverflow | geojson.Error.NotFeatureCollection | geojson.Error.ShortRing { .. } | std.json.Bad { .. } => false,
     }
     assert bad
 
@@ -197,20 +212,55 @@ test "out must match the grid" {
         false
     } catch {
         geojson.Error.GridOverflow => true,
-        geojson.Error.OutputSize { .. } | geojson.Error.NotFeatureCollection | geojson.Error.ShortRing { .. } | std.json.Bad { .. } => false,
+        geojson.Error.BadGrid | geojson.Error.OutputSize { .. } | geojson.Error.NotFeatureCollection | geojson.Error.ShortRing { .. } | std.json.Bad { .. } => false,
     }
     assert bad
+}
+
+test "grid bounds must be finite and increasing" {
+    let src = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[0,0],[1,0],[1,1],[0,1],[0,0]]]}}]}"#
+    let grids = [
+        geojson.Grid { west: 1.0, south: 0.0, east: 1.0, north: 2.0, rows: 2, cols: 2 },
+        geojson.Grid { west: 2.0, south: 0.0, east: 1.0, north: 2.0, rows: 2, cols: 2 },
+        geojson.Grid { west: 0.0, south: 1.0, east: 1.0, north: 1.0, rows: 2, cols: 2 },
+        geojson.Grid { west: 0.0, south: 2.0, east: 1.0, north: 1.0, rows: 2, cols: 2 },
+        geojson.Grid { west: std.f64.NAN, south: 0.0, east: 1.0, north: 1.0, rows: 2, cols: 2 },
+        geojson.Grid { west: 0.0, south: 0.0, east: std.f64.INFINITY, north: 1.0, rows: 2, cols: 2 },
+        geojson.Grid { west: 0.0, south: std.f64.NEG_INFINITY, east: 1.0, north: 1.0, rows: 2, cols: 2 },
+    ]
+    for g in grids {
+        let out: Vec<u8> = Vec.filled(4, 9u8)
+        let bad = try {
+            let _ = geojson.geojson_mask(src, g, mut out)?
+            false
+        } catch {
+            geojson.Error.BadGrid => true,
+            geojson.Error.GridOverflow | geojson.Error.OutputSize { .. } | geojson.Error.NotFeatureCollection | geojson.Error.ShortRing { .. } | std.json.Bad { .. } => false,
+        }
+        assert bad
+        for v in out { assert v == 9 }
+    }
 }
 
 test "malformed JSON still fails std.json.Bad" {
     let g = geojson.Grid { west: 0.0, south: 0.0, east: 4.0, north: 4.0, rows: 2, cols: 2 }
     let out: Vec<u8> = Vec.filled(4, 0u8)
-    let bad = try {
-        let _ = geojson.geojson_mask("{", g, mut out)?
-        false
-    } catch {
-        std.json.Bad { .. } => true,
-        geojson.Error.GridOverflow | geojson.Error.OutputSize { .. } | geojson.Error.NotFeatureCollection | geojson.Error.ShortRing { .. } => false,
+    let inputs = [
+        "{",
+        r#"{"type":"FeatureCollection","features":[]"#,
+        r#"{"type":"FeatureCollection","features":[],}"#,
+        r#"{"type":"FeatureCollection","features":[],"x":"#,
+        r#"{"type":"FeatureCollection","features":[}"#,
+        r#"{"type":"FeatureCollection","features":[]} trailing"#,
+    ]
+    for src in inputs {
+        let bad = try {
+            let _ = geojson.geojson_mask(src, g, mut out)?
+            false
+        } catch {
+            std.json.Bad { .. } => true,
+            geojson.Error.BadGrid | geojson.Error.GridOverflow | geojson.Error.OutputSize { .. } | geojson.Error.NotFeatureCollection | geojson.Error.ShortRing { .. } => false,
+        }
+        assert bad
     }
-    assert bad
 }
