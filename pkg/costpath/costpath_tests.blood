@@ -1,0 +1,124 @@
+namespace costpath.tests
+
+fn empty_refused(rows: u64, cols: u64) -> bool {
+    let cost: Vec<f64> = []
+    let path: Vec<u32> = []
+    try {
+        let _ = costpath.least_cost(cost, rows, cols, 1.0, 1.0, 0, 0, mut path)?
+        false
+    } catch {
+        costpath.Error.EmptyGrid => true
+        costpath.Error.Shape { .. } | costpath.Error.BadRowSize { .. } | costpath.Error.BadColSize { .. } | costpath.Error.StartOutOfRange { .. } | costpath.Error.EndOutOfRange { .. } | costpath.Error.PathTooShort { .. } => false
+    }
+}
+
+test "an empty grid is refused" {
+    assert empty_refused(0, 0)
+    assert empty_refused(0, 3)
+    assert empty_refused(3, 0)
+}
+
+test "a one-cell grid returns its only cell" {
+    let cost: Vec<f64> = [3.5f64]
+    let path: Vec<u32> = Vec.filled(1, 99u32)
+    let n = costpath.least_cost(cost, 1, 1, 30.0, 20.0, 0, 0, mut path)?
+    assert n == 1
+    assert path[0] == 0
+}
+
+test "start equal to end returns that cell" {
+    let cost: Vec<f64> = Vec.filled(12, 2.0f64)
+    let path: Vec<u32> = Vec.filled(3, 99u32)
+    let n = costpath.least_cost(cost, 3, 4, 10.0, 5.0, 7, 7, mut path)?
+    assert n == 1
+    assert path[0] == 7
+}
+
+test "cost length must match the grid" {
+    let path: Vec<u32> = Vec.filled(6, 0u32)
+    let short: Vec<f64> = Vec.filled(5, 1.0f64)
+    let short_hit = try {
+        let _ = costpath.least_cost(short, 2, 3, 1.0, 1.0, 0, 0, mut path)?
+        0u32
+    } catch {
+        costpath.Error.Shape { rows, cols, cells } => if rows == 2 && cols == 3 && cells == 5 { 1u32 } else { 0u32 }
+        costpath.Error.EmptyGrid | costpath.Error.BadRowSize { .. } | costpath.Error.BadColSize { .. } | costpath.Error.StartOutOfRange { .. } | costpath.Error.EndOutOfRange { .. } | costpath.Error.PathTooShort { .. } => 0u32
+    }
+    assert short_hit == 1
+    let long: Vec<f64> = Vec.filled(7, 1.0f64)
+    let long_hit = try {
+        let _ = costpath.least_cost(long, 2, 3, 1.0, 1.0, 0, 0, mut path)?
+        0u32
+    } catch {
+        costpath.Error.Shape { rows, cols, cells } => if rows == 2 && cols == 3 && cells == 7 { 1u32 } else { 0u32 }
+        costpath.Error.EmptyGrid | costpath.Error.BadRowSize { .. } | costpath.Error.BadColSize { .. } | costpath.Error.StartOutOfRange { .. } | costpath.Error.EndOutOfRange { .. } | costpath.Error.PathTooShort { .. } => 0u32
+    }
+    assert long_hit == 1
+}
+
+test "cell sizes must be finite and positive" {
+    let cost: Vec<f64> = Vec.filled(4, 1.0f64)
+    let path: Vec<u32> = Vec.filled(4, 0u32)
+    let bad: [f64; 5] = [0.0f64, -1.0, std.f64.NAN, std.f64.INFINITY, -std.f64.INFINITY]
+    for size in bad {
+        let sy_hit = try {
+            let _ = costpath.least_cost(cost, 2, 2, size, 1.0, 0, 3, mut path)?
+            0u32
+        } catch {
+            costpath.Error.BadRowSize { .. } => 1u32
+            costpath.Error.EmptyGrid | costpath.Error.Shape { .. } | costpath.Error.BadColSize { .. } | costpath.Error.StartOutOfRange { .. } | costpath.Error.EndOutOfRange { .. } | costpath.Error.PathTooShort { .. } => 0u32
+        }
+        assert sy_hit == 1
+        let sx_hit = try {
+            let _ = costpath.least_cost(cost, 2, 2, 1.0, size, 0, 3, mut path)?
+            0u32
+        } catch {
+            costpath.Error.BadColSize { .. } => 1u32
+            costpath.Error.EmptyGrid | costpath.Error.Shape { .. } | costpath.Error.BadRowSize { .. } | costpath.Error.StartOutOfRange { .. } | costpath.Error.EndOutOfRange { .. } | costpath.Error.PathTooShort { .. } => 0u32
+        }
+        assert sx_hit == 1
+    }
+}
+
+test "start and end must lie inside the grid" {
+    let cost: Vec<f64> = Vec.filled(6, 1.0f64)
+    let path: Vec<u32> = Vec.filled(6, 0u32)
+    let start_hit = try {
+        let _ = costpath.least_cost(cost, 2, 3, 1.0, 1.0, 6, 0, mut path)?
+        0u32
+    } catch {
+        costpath.Error.StartOutOfRange { start, cells } => if start == 6 && cells == 6 { 1u32 } else { 0u32 }
+        costpath.Error.EmptyGrid | costpath.Error.Shape { .. } | costpath.Error.BadRowSize { .. } | costpath.Error.BadColSize { .. } | costpath.Error.EndOutOfRange { .. } | costpath.Error.PathTooShort { .. } => 0u32
+    }
+    assert start_hit == 1
+    let end_hit = try {
+        let _ = costpath.least_cost(cost, 2, 3, 1.0, 1.0, 0, 6, mut path)?
+        0u32
+    } catch {
+        costpath.Error.EndOutOfRange { end, cells } => if end == 6 && cells == 6 { 1u32 } else { 0u32 }
+        costpath.Error.EmptyGrid | costpath.Error.Shape { .. } | costpath.Error.BadRowSize { .. } | costpath.Error.BadColSize { .. } | costpath.Error.StartOutOfRange { .. } | costpath.Error.PathTooShort { .. } => 0u32
+    }
+    assert end_hit == 1
+}
+
+test "a short path buffer fails instead of reporting unreachable" {
+    let cost: Vec<f64> = Vec.filled(2, 1.0f64)
+    let path: Vec<u32> = Vec.filled(1, 7u32)
+    let hit = try {
+        let _ = costpath.least_cost(cost, 1, 2, 1.0, 1.0, 0, 1, mut path)?
+        0u32
+    } catch {
+        costpath.Error.PathTooShort { need, have } => if need == 2 && have == 1 { 1u32 } else { 0u32 }
+        costpath.Error.EmptyGrid | costpath.Error.Shape { .. } | costpath.Error.BadRowSize { .. } | costpath.Error.BadColSize { .. } | costpath.Error.StartOutOfRange { .. } | costpath.Error.EndOutOfRange { .. } => 0u32
+    }
+    assert hit == 1
+    assert path[0] == 7
+}
+
+test "zero, negative and non-finite costs stay on the path" {
+    let cost: Vec<f64> = [0.0f64, -5.0, std.f64.NAN, std.f64.INFINITY]
+    let path: Vec<u32> = Vec.filled(4, 99u32)
+    let n = costpath.least_cost(cost, 1, 4, 1.0, 1.0, 0, 3, mut path)?
+    assert n == 4
+    for i in 0..4 { assert path[i].to_u64() == i }
+}
