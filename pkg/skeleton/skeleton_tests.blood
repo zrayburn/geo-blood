@@ -1,0 +1,48 @@
+namespace skeleton.tests
+
+test "empty grid is a no-op" {
+    let mask: Vec<u8> = []
+    let out: Vec<u8> = []
+    skeleton.skeletonize(mask, 0, 4, mut out)?
+    assert out.len() == 0
+}
+
+test "mismatched mask length is a typed error" {
+    let mask: Vec<u8> = [1u8, 0, 1]
+    let out: Vec<u8> = Vec.filled(4, 0u8)
+    let caught = false
+    try {
+        skeleton.skeletonize(mask, 2, 2, mut out)?
+    } catch {
+        skeleton.BadGrid.MaskSize { rows, cols, got } => {
+            assert rows == 2 && cols == 2 && got == 3
+            caught = true
+        }
+        skeleton.BadGrid.OutSize { .. } => { assert false }
+    }
+    assert caught
+}
+
+test "mismatched out length is a typed error" {
+    let mask: Vec<u8> = [1u8, 0, 1, 0]
+    let out: Vec<u8> = Vec.filled(3, 0u8)
+    let caught = false
+    try {
+        skeleton.skeletonize(mask, 2, 2, mut out)?
+    } catch {
+        skeleton.BadGrid.OutSize { rows, cols, got } => {
+            assert rows == 2 && cols == 2 && got == 3
+            caught = true
+        }
+        skeleton.BadGrid.MaskSize { .. } => { assert false }
+    }
+    assert caught
+}
+
+test "nonzero cells are foreground and stale output is overwritten" {
+    let mask: Vec<u8> = [9u8, 9, 9, 9, 9, 9, 9, 9, 9]
+    let want: Vec<u8> = [0u8, 1, 0, 1, 0, 0, 0, 0, 0]
+    let out: Vec<u8> = Vec.filled(9, 2u8)
+    skeleton.skeletonize(mask, 3, 3, mut out)?
+    assert out == want
+}
