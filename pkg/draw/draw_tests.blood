@@ -84,6 +84,49 @@ test "canvas dimensions must fit i32 coordinates" {
     let big = std.i32.MAX.to_u32() + 1
     assert error_of(ops, pts, big, 1, 0) == .Some(draw.Error.CanvasTooLarge { rows: big, cols: 1 })
     assert error_of(ops, pts, 1, big, 0) == .Some(draw.Error.CanvasTooLarge { rows: 1, cols: big })
+    // i32::MAX itself is accepted, and an empty-width canvas returns without scanning its rows.
+    let poly: Vec<i32> = [0i32, 1, 2]
+    let xy: Vec<i32> = [0i32, 0, 0, std.i32.MAX]
+    assert error_of(poly, xy, std.i32.MAX.to_u32(), 0, 0) == .None
+}
+
+test "extreme polygon vertices are clipped without overflow" {
+    let ops: Vec<i32> = [0i32, 3, 4]
+    let pts: Vec<i32> = [0i32, std.i32.MIN, 5, 5, 10, 5, 0, 5]
+    let out: Vec<u8> = Vec.filled(100, 0u8)
+    draw.draw(ops, pts, 10, 10, mut out)?
+    let on: u64 = 0
+    for v in out { if v != 0 { on += 1 } }
+    assert on > 0
+    let rect_ops: Vec<i32> = [0i32, 7, 4]
+    let min = std.i32.MIN
+    let max = std.i32.MAX
+    let rect: Vec<i32> = [min, min, max, min, max, max, min, max]
+    let full: Vec<u8> = Vec.filled(6, 0u8)
+    draw.draw(rect_ops, rect, 2, 3, mut full)?
+    for v in full { assert v == 7 }
+}
+
+test "far-away and extreme lines are clipped without long loops" {
+    let far_ops: Vec<i32> = [1i32, 1, 2]
+    let far_pts: Vec<i32> = [10i32, 10, 1_000_000_000, 1_000_000_000]
+    let blank: Vec<u8> = Vec.filled(4, 0u8)
+    draw.draw(far_ops, far_pts, 2, 2, mut blank)?
+    for v in blank { assert v == 0 }
+
+    let min = std.i32.MIN
+    let max = std.i32.MAX
+    let diag_ops: Vec<i32> = [1i32, 2, 2]
+    let diag_pts: Vec<i32> = [min, min, max, max]
+    let diag: Vec<u8> = Vec.filled(16, 0u8)
+    draw.draw(diag_ops, diag_pts, 4, 4, mut diag)?
+    for i in 0..4 { assert diag[i * 4 + i] == 2 }
+
+    let col_ops: Vec<i32> = [1i32, 3, 2]
+    let col_pts: Vec<i32> = [1i32, min, 1, max]
+    let col: Vec<u8> = Vec.filled(15, 0u8)
+    draw.draw(col_ops, col_pts, 5, 3, mut col)?
+    for r in 0..5 { assert col[r * 3 + 1] == 3 }
 }
 
 test "a bad op leaves out unchanged" {
