@@ -53,14 +53,18 @@ length is not `rows * cols`, `rows * cols` overflows or exceeds `u32.MAX`, or a 
 empty grids with empty buffers return at once. With no zero cell, `edt` writes `+inf` distances and `raster.NONE`
 indices where SciPy 1.17.1 returns distances to an implicit cell at row -1, column 0.
 
-`gaussian_filter` matches `scipy.ndimage.gaussian_filter(..., mode="nearest")` at its default `truncate=4.0`,
-`bilinear` matches `scipy.ndimage.map_coordinates(..., order=1)` at its default constant mode (`cval=0.0`), and
+`gaussian_filter` takes an explicit `raster.Border.Reflect` or `raster.Border.Nearest` and matches
+`scipy.ndimage.gaussian_filter` with `mode="reflect"` or `mode="nearest"` at its default `truncate=4.0`,
+including kernels wider than the grid and one-row or one-column grids; the `geo_gaussian` WebAssembly export
+takes the border as `0` for reflect or `1` for nearest. `bilinear` matches
+`scipy.ndimage.map_coordinates(..., order=1)` at its default constant mode (`cval=0.0`), and
 `percentile`/`percentiles` match `numpy.percentile(..., method="linear")`. Recorded cases match within `1e-9`
 absolute for Gaussian blur and bilinear sampling, and `1e-12` absolute for percentiles. A sigma at or below
 `1e-15` skips its axis; negative or non-finite sigmas, a percentile `q` outside `0..=100`, and an empty percentile
 sample fail with `raster.BadShape`. Any NaN in percentile input returns NaN like `numpy.percentile` (not
-`nanpercentile`), and bilinear returns `0.0` outside the grid or for non-finite coordinates like SciPy's `cval`,
-while NaN or infinite cells propagate through zero-weight corners as NaN.
+`nanpercentile`), and bilinear uses SciPy's constant border (`0.0` outside the grid or for non-finite
+coordinates, like `cval`; clamping coordinates first gives SciPy's `mode="nearest"`), while NaN or infinite cells
+propagate through zero-weight corners as NaN.
 
 Reading a window of a large GeoTIFF without loading the whole file: the caller fetches the header
 prefix, then only the byte ranges of the tiles the window touches.

@@ -453,18 +453,45 @@ for title, byteorder in [("applies a nonzero tiepoint as tifffile wrote it", "<"
                          ("applies a nonzero tiepoint in big-endian byte order", ">")]:
     tiepoint_reference_case(title, byteorder, (30.0, 20.0, 0.0), (2.0, 3.0, 0.0, -91.5, 32.5, 0.0))
 
+
+def gaussian_record(title, z, r, c, sy, sx, mode, border):
+    smooth = ndimage.gaussian_filter(z, sigma=(sy, sx), mode=mode)
+    case("raster", title, [
+        f"let z: Vec<f64> = {lit(z, 'f64')}",
+        f"let want: Vec<f64> = {lit(smooth, 'f64')}",
+        f"let out: Vec<f64> = Vec.filled({r * c}, 0.0f64)",
+        f"raster.gaussian_filter(z, {r}, {c}, {sy!r}, {sx!r}, raster.Border.{border}, mut out)?",
+        *close("out", "want", "1e-9")])
+
+
 for title, (r, c), (sy, sx) in [
     ("gaussian_filter matches scipy on 6x8 with sigma 1.3 by 2.2", (6, 8), (1.3, 2.2)),
     ("gaussian_filter matches scipy with a zero sigma axis", (5, 7), (0.0, 1.7)),
 ]:
     z = np.round(rng.normal(size=(r, c)) * 100.0, 3)
-    smooth = ndimage.gaussian_filter(z, sigma=(sy, sx), mode="nearest")
-    case("raster", title, [
-        f"let z: Vec<f64> = {lit(z, 'f64')}",
-        f"let want: Vec<f64> = {lit(smooth, 'f64')}",
-        f"let out: Vec<f64> = Vec.filled({r * c}, 0.0f64)",
-        f"raster.gaussian_filter(z, {r}, {c}, {sy!r}, {sx!r}, mut out)?",
-        *close("out", "want", "1e-9")])
+    gaussian_record(title, z, r, c, sy, sx, "nearest", "Nearest")
+    gaussian_record(f"{title}, mode reflect", z, r, c, sy, sx, "reflect", "Reflect")
+
+wrng = np.random.default_rng(20261225)
+wide = np.round(wrng.normal(size=(2, 3)) * 100.0, 3)
+for mode, border in [("nearest", "Nearest"), ("reflect", "Reflect")]:
+    gaussian_record(
+        f"gaussian_filter matches scipy with a kernel wider than the 2x3 grid, mode {mode}",
+        wide, 2, 3, 1.0, 1.6, mode, border)
+for title, (r, c), (sy, sx) in [
+    ("gaussian_filter matches scipy on a one-row grid, mode reflect", (1, 7), (1.2, 2.5)),
+    ("gaussian_filter matches scipy on a one-column grid, mode reflect", (7, 1), (2.5, 1.2)),
+]:
+    z = np.round(wrng.normal(size=(r, c)) * 100.0, 3)
+    gaussian_record(title, z, r, c, sy, sx, "reflect", "Reflect")
+
+# 9x11 with sigma=(0.6, 0.8) has rad=(2, 3), so rows > 2*rad_y and cols > 2*rad_x:
+# both axes exercise the interior fast path and its seam with the border loops.
+interior = np.round(wrng.normal(size=(9, 11)) * 100.0, 3)
+for mode, border in [("nearest", "Nearest"), ("reflect", "Reflect")]:
+    gaussian_record(
+        f"gaussian_filter matches scipy on 9x11 with sigma 0.6 by 0.8 and interior cells, mode {mode}",
+        interior, 9, 11, 0.6, 0.8, mode, border)
 
 br, bc = 5, 7
 bz = np.round(rng.normal(size=(br, bc)) * 50.0, 2)

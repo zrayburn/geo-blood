@@ -5,6 +5,17 @@ namespace raster
 /// Sentinel flat index written by `edt` when the mask has no zero cell.
 pub const NONE: u32 = 0xffff_ffff
 
+/// How a kernel extends a grid past its edges.
+@derive(Copy, Eq)
+pub enum Border {
+    /// Mirror the grid across each edge, repeating the edge cell:
+    /// `d c b a | a b c d | d c b a` (SciPy `mode="reflect"`). A kernel wider than the grid
+    /// keeps reflecting back and forth.
+    Reflect,
+    /// Repeat the edge cell outward: `a a a | a b c d | d d d` (SciPy `mode="nearest"`).
+    Nearest,
+}
+
 /// Why a raster kernel refused its arguments.
 pub enum BadShape {
     /// `rows * cols` does not fit in a `u64`.
@@ -197,8 +208,9 @@ fn box_line(line: [f64], n: u64, size: u64, mut out: [f64]) {
     for i in 1..n { acc += (line[i + size - 1] - line[i - 1]) / sz; out[i] = acc }
 }
 
-/// `size_y` by `size_x` cell box mean with edge-replicated borders (SciPy `uniform_filter`,
-/// mode="nearest"), storing through `f32` between axes like SciPy.
+/// `size_y` by `size_x` cell box mean with the nearest border (`Border.Nearest`:
+/// edge-replicated values; SciPy `uniform_filter` with `mode="nearest"`), storing through `f32`
+/// between axes like SciPy.
 ///
 /// Buffers are row-major, north row first, with values in any unit; `z` and `out` must have exactly
 /// `rows * cols` elements and `out` is fully overwritten. `size_y` and `size_x` are window lengths
@@ -266,19 +278,33 @@ fn gaussian_weights(sigma: f64) -> Vec<f64> fails { BadShape } {
     w
 }
 
+/// Reflect `pos` into `0..n` with SciPy's half-sample mirror (`d c b a | a b c d | d c b a`),
+/// continuing back and forth for any distance.
+@inline @overflow(wrap)
+fn reflect_index(pos: i64, n: u64) -> u64 {
+    let ni = n.to_i64()
+    let period = 2 * ni
+    let rem = pos % period
+    let r = if rem < 0 { rem + period } else { rem }
+    if r >= ni { (period - 1 - r).to_u64() } else { r.to_u64() }
+}
+
 @overflow(wrap)
-fn blur_rows(z: [f64], rows: u64, cols: u64, weights: [f64], mut out: [f64]) {
+fn blur_rows_border(z: [f64], rows: u64, cols: u64, weights: [f64], border: Border, mut out: [f64], start: u64, end: u64) {
     let width = weights.len()
     let rad = ((width - 1) / 2).to_i64()
     let limit = rows.to_i64()
-    for i in 0..rows {
+    for i in start..end {
         let base = i * cols
         let center = i.to_i64()
         for c in 0..cols {
             let acc: f64 = 0.0
             for j in 0..width {
                 let pos = center + j.to_i64() - rad
-                let r = if pos < 0 { 0u64 } else if pos >= limit { rows - 1 } else { pos.to_u64() }
+                let r = match border {
+                    Border.Nearest => if pos < 0 { 0u64 } else if pos >= limit { rows - 1 } else { pos.to_u64() },
+                    Border.Reflect => reflect_index(pos, rows),
+                }
                 acc += weights[j] * z[r * cols + c]
             }
             out[base + c] = acc
@@ -287,18 +313,46 @@ fn blur_rows(z: [f64], rows: u64, cols: u64, weights: [f64], mut out: [f64]) {
 }
 
 @overflow(wrap)
-fn blur_cols(z: [f64], rows: u64, cols: u64, weights: [f64], mut out: [f64]) {
+fn blur_rows(z: [f64], rows: u64, cols: u64, weights: [f64], border: Border, mut out: [f64]) {
+    let width = weights.len()
+    let rad = (width - 1) / 2
+    if rows > 2 * rad {
+        // Cells whose whole window is inside the grid need no border test.
+        for i in rad..rows - rad {
+            let base = i * cols
+            let first = (i - rad) * cols
+            for c in 0..cols {
+                let acc: f64 = 0.0
+                let at = first + c
+                for j in 0..width {
+                    acc += weights[j] * z[at + j * cols]
+                }
+                out[base + c] = acc
+            }
+        }
+        blur_rows_border(z, rows, cols, weights, border, mut out, 0, rad)
+        blur_rows_border(z, rows, cols, weights, border, mut out, rows - rad, rows)
+    } else {
+        blur_rows_border(z, rows, cols, weights, border, mut out, 0, rows)
+    }
+}
+
+@overflow(wrap)
+fn blur_cols_border(z: [f64], rows: u64, cols: u64, weights: [f64], border: Border, mut out: [f64], start: u64, end: u64) {
     let width = weights.len()
     let rad = ((width - 1) / 2).to_i64()
     let limit = cols.to_i64()
     for r in 0..rows {
         let base = r * cols
-        for c in 0..cols {
+        for c in start..end {
             let center = c.to_i64()
             let acc: f64 = 0.0
             for j in 0..width {
                 let pos = center + j.to_i64() - rad
-                let cc = if pos < 0 { 0u64 } else if pos >= limit { cols - 1 } else { pos.to_u64() }
+                let cc = match border {
+                    Border.Nearest => if pos < 0 { 0u64 } else if pos >= limit { cols - 1 } else { pos.to_u64() },
+                    Border.Reflect => reflect_index(pos, cols),
+                }
                 acc += weights[j] * z[base + cc]
             }
             out[base + c] = acc
@@ -306,8 +360,37 @@ fn blur_cols(z: [f64], rows: u64, cols: u64, weights: [f64], mut out: [f64]) {
     }
 }
 
-/// Separable 2D Gaussian blur matching SciPy `ndimage.gaussian_filter(..., mode="nearest")` with its
-/// default `truncate=4.0` kernel radius `int(4 * sigma + 0.5)`.
+@overflow(wrap)
+fn blur_cols(z: [f64], rows: u64, cols: u64, weights: [f64], border: Border, mut out: [f64]) {
+    let width = weights.len()
+    let rad = (width - 1) / 2
+    if cols > 2 * rad {
+        // Cells whose whole window is inside the grid need no border test.
+        for r in 0..rows {
+            let base = r * cols
+            for c in rad..cols - rad {
+                let acc: f64 = 0.0
+                let at = base + c - rad
+                for j in 0..width {
+                    acc += weights[j] * z[at + j]
+                }
+                out[base + c] = acc
+            }
+        }
+        blur_cols_border(z, rows, cols, weights, border, mut out, 0, rad)
+        blur_cols_border(z, rows, cols, weights, border, mut out, cols - rad, cols)
+    } else {
+        blur_cols_border(z, rows, cols, weights, border, mut out, 0, cols)
+    }
+}
+
+/// Separable 2D Gaussian blur matching SciPy `ndimage.gaussian_filter` at its default
+/// `truncate=4.0` kernel radius `int(4 * sigma + 0.5)`, using the named `border`.
+///
+/// `border` chooses SciPy's `mode="reflect"` (`Border.Reflect`: mirror across each edge, repeating
+/// the edge cell, `d c b a | a b c d | d c b a`, and keep reflecting back and forth when a kernel
+/// is wider than the grid) or `mode="nearest"` (`Border.Nearest`: repeat the edge cell). The caller
+/// must name one, so no border is assumed silently.
 ///
 /// `z` and `out` are row-major, north row first, and hold values in any unit; `out` is fully
 /// overwritten and has the same unit. `sigma_y` and `sigma_x` are standard deviations in cells
@@ -315,12 +398,14 @@ fn blur_cols(z: [f64], rows: u64, cols: u64, weights: [f64], mut out: [f64]) {
 /// `(0.0, 0.0)` copies `z` to `out`. Negative, NaN or infinite sigmas fail with
 /// `BadShape.SigmaInvalid`; a kernel wider than `u32.MAX` fails with `BadShape.FilterTooLarge`.
 /// A grid with `rows == 0` or `cols == 0` and matching empty buffers returns at once; wrong buffer
-/// lengths fail with `BadShape.Length`. NaN in `z` makes every output whose kernel window reaches
-/// it NaN.
+/// lengths fail with `BadShape.Length`. A single-row grid reflects or repeats along that row and
+/// a single-column grid along that column. NaN in `z` makes every output whose kernel window
+/// reaches it NaN.
 ///
-/// Recorded reference cases match SciPy 1.17.1 to within `1e-9` absolute for `f64` inputs.
+/// Recorded reference cases match SciPy 1.17.1 to within `1e-9` absolute for `f64` inputs with
+/// both borders, including kernels wider than the grid and one-row or one-column grids.
 @overflow(wrap)
-pub fn gaussian_filter(z: [f64], rows: u64, cols: u64, sigma_y: f64, sigma_x: f64, mut out: [f64]) fails { BadShape } {
+pub fn gaussian_filter(z: [f64], rows: u64, cols: u64, sigma_y: f64, sigma_x: f64, border: Border, mut out: [f64]) fails { BadShape } {
     let n = shape(rows, cols)?
     if !sigma_y.is_finite() || sigma_y < 0.0 { fail BadShape.SigmaInvalid { axis: "sigma_y", sigma: sigma_y } }
     if !sigma_x.is_finite() || sigma_x < 0.0 { fail BadShape.SigmaInvalid { axis: "sigma_x", sigma: sigma_x } }
@@ -339,19 +424,23 @@ pub fn gaussian_filter(z: [f64], rows: u64, cols: u64, sigma_y: f64, sigma_x: f6
         let wy = gaussian_weights(sigma_y)?
         let wx = gaussian_weights(sigma_x)?
         let tmp: Vec<f64> = Vec.filled(n, 0.0f64)
-        blur_rows(z, rows, cols, wy, mut tmp)
-        blur_cols(tmp.view_of(), rows, cols, wx, mut out)
+        blur_rows(z, rows, cols, wy, border, mut tmp)
+        blur_cols(tmp.view_of(), rows, cols, wx, border, mut out)
     } else if do_y {
         let wy = gaussian_weights(sigma_y)?
-        blur_rows(z, rows, cols, wy, mut out)
+        blur_rows(z, rows, cols, wy, border, mut out)
     } else {
         let wx = gaussian_weights(sigma_x)?
-        blur_cols(z, rows, cols, wx, mut out)
+        blur_cols(z, rows, cols, wx, border, mut out)
     }
 }
 
 /// Bilinear interpolation at a fractional row and column position, matching SciPy
 /// `ndimage.map_coordinates(..., order=1)` with its default `mode="constant", cval=0.0`.
+///
+/// Its border is SciPy's `mode="constant"` (`cval=0.0`): outside positions return `0.0` instead
+/// of repeating an edge. Clamping `row` and `col` into the grid before calling `bilinear` gives
+/// SciPy's `mode="nearest"` edge replication, the same border as `Border.Nearest`.
 ///
 /// `z` is row-major, north row first, in any unit; `row` and `col` are zero-based fractional
 /// coordinates in cells (`(0, 0)` is the north-west cell centre). The result is in `z`'s unit.
