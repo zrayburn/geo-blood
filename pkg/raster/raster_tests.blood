@@ -1,0 +1,196 @@
+namespace raster.tests
+
+test "raster kernels accept empty grids and return at once" {
+    let mask: Vec<u8> = []
+    let dist: Vec<f64> = []
+    let idx: Vec<u32> = []
+    let out_i: Vec<i32> = []
+    let out_f: Vec<f64> = []
+    for shape in [(0u64, 0u64), (0, 5), (7, 0)] {
+        raster.edt(mask, shape.0, shape.1, 1.0, 1.0, mut dist, mut idx)?
+        assert raster.label8(mask, shape.0, shape.1, mut out_i)? == 0
+        raster.uniform_filter(dist, shape.0, shape.1, 3, 2, mut out_f)?
+    }
+    // An empty grid still requires empty buffers.
+    let stray: Vec<u8> = [1u8]
+    let bad = try {
+        raster.label8(stray, 0, 3, mut out_i)?
+        false
+    } catch {
+        raster.BadShape.Length { buffer, got, want } => buffer == "mask" && got == 1 && want == 0,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero => false,
+    }
+    assert bad
+}
+
+test "raster kernels refuse wrong buffer sizes" {
+    let mask: Vec<u8> = [1u8, 0]
+    let dist: Vec<f64> = Vec.filled(4, 0.0f64)
+    let idx: Vec<u32> = Vec.filled(4, 0u32)
+    let bad = try {
+        raster.edt(mask, 2, 2, 1.0, 1.0, mut dist, mut idx)?
+        false
+    } catch {
+        raster.BadShape.Length { buffer, got, want } => buffer == "mask" && got == 2 && want == 4,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero => false,
+    }
+    assert bad
+
+    let mask4: Vec<u8> = [1u8, 0, 1, 1]
+    let short_f: Vec<f64> = Vec.filled(3, 0.0f64)
+    let bad = try {
+        raster.edt(mask4, 2, 2, 1.0, 1.0, mut short_f, mut idx)?
+        false
+    } catch {
+        raster.BadShape.Length { buffer, got, want } => buffer == "dist" && got == 3 && want == 4,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero => false,
+    }
+    assert bad
+
+    let long_u: Vec<u32> = Vec.filled(5, 0u32)
+    let dist4: Vec<f64> = Vec.filled(4, 0.0f64)
+    let bad = try {
+        raster.edt(mask4, 2, 2, 1.0, 1.0, mut dist4, mut long_u)?
+        false
+    } catch {
+        raster.BadShape.Length { buffer, got, want } => buffer == "idx" && got == 5 && want == 4,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero => false,
+    }
+    assert bad
+
+    let out_i: Vec<i32> = Vec.filled(3, 0i32)
+    let bad = try {
+        raster.label8(mask4, 2, 2, mut out_i)?
+        false
+    } catch {
+        raster.BadShape.Length { buffer, got, want } => buffer == "out" && got == 3 && want == 4,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero => false,
+    }
+    assert bad
+
+    let out_i4: Vec<i32> = Vec.filled(4, 0i32)
+    let bad = try {
+        raster.label8(mask, 2, 2, mut out_i4)?
+        false
+    } catch {
+        raster.BadShape.Length { buffer, got, want } => buffer == "mask" && got == 2 && want == 4,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero => false,
+    }
+    assert bad
+
+    let z: Vec<f64> = Vec.filled(3, 1.0f64)
+    let bad = try {
+        raster.uniform_filter(z, 2, 2, 1, 1, mut dist4)?
+        false
+    } catch {
+        raster.BadShape.Length { buffer, got, want } => buffer == "z" && got == 3 && want == 4,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero => false,
+    }
+    assert bad
+
+    let out_f: Vec<f64> = Vec.filled(5, 0.0f64)
+    let z4: Vec<f64> = Vec.filled(4, 1.0f64)
+    let bad = try {
+        raster.uniform_filter(z4, 2, 2, 1, 1, mut out_f)?
+        false
+    } catch {
+        raster.BadShape.Length { buffer, got, want } => buffer == "out" && got == 5 && want == 4,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero => false,
+    }
+    assert bad
+}
+
+test "uniform_filter refuses zero filter sizes" {
+    let z: Vec<f64> = [1.0f64]
+    let out: Vec<f64> = [0.0f64]
+    let bad = try {
+        raster.uniform_filter(z, 1, 1, 0, 1, mut out)?
+        false
+    } catch {
+        raster.BadShape.FilterSizeZero => true,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } => false,
+    }
+    assert bad
+    let bad = try {
+        raster.uniform_filter(z, 1, 1, 1, 0, mut out)?
+        false
+    } catch {
+        raster.BadShape.FilterSizeZero => true,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } => false,
+    }
+    assert bad
+}
+
+test "raster kernels refuse shape overflow and u32 overflow" {
+    let mask: Vec<u8> = []
+    let dist: Vec<f64> = []
+    let idx: Vec<u32> = []
+    let out_i: Vec<i32> = []
+    let out_f: Vec<f64> = []
+    let bad = try {
+        raster.edt(mask, std.u64.MAX, 2, 1.0, 1.0, mut dist, mut idx)?
+        false
+    } catch {
+        raster.BadShape.GridOverflow => true,
+        raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero => false,
+    }
+    assert bad
+
+    let bad = try {
+        let _ = raster.label8(mask, 2, std.u64.MAX, mut out_i)?
+        false
+    } catch {
+        raster.BadShape.GridOverflow => true,
+        raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero => false,
+    }
+    assert bad
+
+    let bad = try {
+        raster.uniform_filter(dist, std.u64.MAX, 2, 1, 1, mut out_f)?
+        false
+    } catch {
+        raster.BadShape.GridOverflow => true,
+        raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero => false,
+    }
+    assert bad
+
+    let bad = try {
+        raster.edt(mask, 4294967296u64, 1, 1.0, 1.0, mut dist, mut idx)?
+        false
+    } catch {
+        raster.BadShape.GridTooLarge => true,
+        raster.BadShape.GridOverflow | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero => false,
+    }
+    assert bad
+
+    let bad = try {
+        let _ = raster.label8(mask, 1, 4294967296u64, mut out_i)?
+        false
+    } catch {
+        raster.BadShape.GridTooLarge => true,
+        raster.BadShape.GridOverflow | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero => false,
+    }
+    assert bad
+
+    let bad = try {
+        raster.uniform_filter(dist, 1, 4294967296u64, 1, 1, mut out_f)?
+        false
+    } catch {
+        raster.BadShape.GridTooLarge => true,
+        raster.BadShape.GridOverflow | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero => false,
+    }
+    assert bad
+}
+
+test "edt with no zero cell writes +inf and NONE as documented" {
+    // SciPy 1.17.1 instead returns finite distances to an implicit row -1, column 0 cell
+    // (ri = -1, ci = 0); those indices have no flat u32 form, so edt documents its sentinel.
+    let mask: Vec<u8> = [1u8, 1, 1, 1, 1, 1]
+    let dist: Vec<f64> = Vec.filled(6, 0.0f64)
+    let idx: Vec<u32> = Vec.filled(6, 0u32)
+    raster.edt(mask, 2, 3, 30.0, 20.0, mut dist, mut idx)?
+    for i in 0..6 {
+        assert dist[i] == std.f64.INFINITY
+        assert idx[i] == raster.NONE
+    }
+}
