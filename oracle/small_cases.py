@@ -99,11 +99,67 @@ case("draw", "polygon, hole and line match Pillow", [
 
 ll = [(-91.13, 32.41), (-93.0, 31.0), (-89.95, 35.5), (-92.2, -12.75)]
 en = pyproj.Transformer.from_crs(4326, 32615, always_xy=True).transform(*zip(*ll))
-case("utm", "utm_forward matches PROJ in zone 15", [
+case("utm", "utm_forward matches PROJ in zone 15 north", [
     f"let xy: Vec<f64> = {lit(ll, 'f64')}",
     f"let want: Vec<f64> = {lit(np.stack(en, 1), 'f64')}",
-    "utm.utm_forward(15, mut xy)",
+    "utm.utm_forward(15, false, mut xy)?",
     *close("xy", "want", "1e-6")])
+
+ll_s = [(-92.2, -12.75), (-89.95, -35.5), (-91.13, -60.0), (-93.0, -80.0)]
+en_s = pyproj.Transformer.from_crs(4326, 32715, always_xy=True).transform(*zip(*ll_s))
+case("utm", "utm_forward south matches PROJ in zone 15", [
+    f"let xy: Vec<f64> = {lit(ll_s, 'f64')}",
+    f"let want: Vec<f64> = {lit(np.stack(en_s, 1), 'f64')}",
+    "utm.utm_forward(15, true, mut xy)?",
+    *close("xy", "want", "1e-6")])
+
+inv_ll = pyproj.Transformer.from_crs(32615, 4326, always_xy=True).transform(*en)
+case("utm", "utm_inverse matches PROJ in zone 15 north", [
+    f"let xy: Vec<f64> = {lit(np.stack(en, 1), 'f64')}",
+    f"let want: Vec<f64> = {lit(np.stack(inv_ll, 1), 'f64')}",
+    "utm.utm_inverse(15, false, mut xy)?",
+    *close("xy", "want", "1e-9")])
+
+inv_ll_s = pyproj.Transformer.from_crs(32715, 4326, always_xy=True).transform(*en_s)
+case("utm", "utm_inverse south matches PROJ in zone 15", [
+    f"let xy: Vec<f64> = {lit(np.stack(en_s, 1), 'f64')}",
+    f"let want: Vec<f64> = {lit(np.stack(inv_ll_s, 1), 'f64')}",
+    "utm.utm_inverse(15, true, mut xy)?",
+    *close("xy", "want", "1e-9")])
+
+
+def utm_zone(lon, lat):
+    zone = min(max(int(np.floor((lon + 180.0) / 6.0)) + 1, 1), 60)
+    if 56.0 <= lat < 64.0 and 3.0 <= lon < 12.0:
+        zone = 32
+    elif 72.0 <= lat < 84.0:
+        if 0.0 <= lon < 9.0:
+            zone = 31
+        elif 9.0 <= lon < 21.0:
+            zone = 33
+        elif 21.0 <= lon < 33.0:
+            zone = 35
+        elif 33.0 <= lon < 42.0:
+            zone = 37
+    return zone
+
+
+# PROJ has no UTM zone lookup with the Norway/Svalbard exceptions, so these expected
+# zones come from the standard UTM grid rule computed here.
+zone_pts = [
+    (-91.13, 32.41), (179.9, 0.0), (-179.9, 0.0), (0.0, 0.0), (-3.0, 0.0), (12.0, 0.0),
+    (4.0, 60.0), (2.9, 60.0), (3.0, 60.0), (11.9, 60.0), (12.0, 60.0),
+    (5.0, 55.9), (5.0, 56.0), (5.0, 63.9), (5.0, 64.0),
+    (4.0, 71.9), (4.0, 72.0), (4.0, 83.9), (4.0, 84.0),
+    (8.9, 75.0), (9.0, 75.0), (10.0, 71.9), (10.0, 72.0), (10.0, 83.9), (10.0, 84.0),
+    (20.9, 75.0), (21.0, 75.0), (32.9, 75.0), (33.0, 75.0), (41.9, 75.0), (42.0, 75.0),
+    (-1.0, 75.0), (0.0, 75.0), (5.0, -12.0), (-91.13, -12.75),
+]
+zone_want = [utm_zone(lon, lat) for lon, lat in zone_pts]
+case("utm", "zone_for matches the UTM grid with Norway and Svalbard exceptions", [
+    f"let pts: Vec<f64> = {lit(zone_pts, 'f64')}",
+    f"let want: Vec<u32> = {lit(zone_want, 'u32')}",
+    "for i in 0..want.len() { assert utm.zone_for(pts[i * 2], pts[i * 2 + 1]) == want[i] }"])
 
 for title, dtype, extra in (("float32 strips", np.float32, {}), ("uint16 tiles", np.uint16, {"tile": (16, 16)})):
     a = np.round(rng.random((5, 6)) * 900).astype(dtype)
