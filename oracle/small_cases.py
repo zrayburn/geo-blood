@@ -23,10 +23,20 @@ files: dict[str, list[str]] = {}
 def lit(a, kind):
     a = np.asarray(a).ravel()
     if kind in ("f64", "f32"):
-        cells = [f"{float(v)!r}" for v in a]
+        cells = []
+        for v in a:
+            if np.isnan(v):
+                cells.append(f"std.{kind}.NAN")
+            elif np.isposinf(v):
+                cells.append(f"std.{kind}.INFINITY")
+            elif np.isneginf(v):
+                cells.append(f"-std.{kind}.INFINITY")
+            else:
+                cells.append(f"{float(v)!r}")
     else:
         cells = [str(int(v)) for v in a]
-    cells[0] += {"f64": "f64", "f32": "f32"}.get(kind, kind)
+    if not cells[0].startswith(("std.", "-std.")):
+        cells[0] += {"f64": "f64", "f32": "f32"}.get(kind, kind)
     return f"[{', '.join(cells)}]"
 
 
@@ -318,6 +328,113 @@ case("geotiff", "fills sparse float32 tiles with NoData as tifffile wrote them",
     "assert out == want",
     "geotiff.tests.check_truncations(file)",
     "geotiff.tests.check_byte_flips(file)"])
+
+for title, (r, c), (sy, sx) in [
+    ("gaussian_filter matches scipy on 6x8 with sigma 1.3 by 2.2", (6, 8), (1.3, 2.2)),
+    ("gaussian_filter matches scipy with a zero sigma axis", (5, 7), (0.0, 1.7)),
+]:
+    z = np.round(rng.normal(size=(r, c)) * 100.0, 3)
+    smooth = ndimage.gaussian_filter(z, sigma=(sy, sx), mode="nearest")
+    case("raster", title, [
+        f"let z: Vec<f64> = {lit(z, 'f64')}",
+        f"let want: Vec<f64> = {lit(smooth, 'f64')}",
+        f"let out: Vec<f64> = Vec.filled({r * c}, 0.0f64)",
+        f"raster.gaussian_filter(z, {r}, {c}, {sy!r}, {sx!r}, mut out)?",
+        *close("out", "want", "1e-9")])
+
+br, bc = 5, 7
+bz = np.round(rng.normal(size=(br, bc)) * 50.0, 2)
+positions = [(0.0, 0.0), (0.5, 0.5), (1.25, 3.5), (3.9, 6.0), (4.0, 6.0),
+             (2.0, 1.0), (-0.5, 1.0), (4.2, 3.0), (2.0, 6.5), (-1.0, -1.0)]
+for _ in range(6):
+    positions.append((float(rng.random() * (br - 1)), float(rng.random() * (bc - 1))))
+rs = np.array([p[0] for p in positions], dtype=np.float64)
+cs = np.array([p[1] for p in positions], dtype=np.float64)
+bsample = ndimage.map_coordinates(bz, [rs, cs], order=1)
+case("raster", "bilinear matches scipy map_coordinates order=1", [
+    f"let z: Vec<f64> = {lit(bz, 'f64')}",
+    f"let rs: Vec<f64> = {lit(rs, 'f64')}",
+    f"let cs: Vec<f64> = {lit(cs, 'f64')}",
+    f"let want: Vec<f64> = {lit(bsample, 'f64')}",
+    "for i in 0..want.len() {",
+    f"    let got = raster.bilinear(z, {br}, {bc}, rs[i], cs[i])?",
+    "    assert (got - want[i]).abs() <= 1e-9",
+    "}"])
+
+
+def bilinear_ieee_case(title, grid, positions):
+    grid = np.asarray(grid, dtype=np.float64)
+    r, c = grid.shape
+    ps = np.asarray(positions, dtype=np.float64)
+    rows_at = ps[:, 0]
+    cols_at = ps[:, 1]
+    want = ndimage.map_coordinates(grid, [rows_at, cols_at], order=1)
+    case("raster", title, [
+        f"let z: Vec<f64> = {lit(grid, 'f64')}",
+        f"let rs: Vec<f64> = {lit(rows_at, 'f64')}",
+        f"let cs: Vec<f64> = {lit(cols_at, 'f64')}",
+        f"let want: Vec<f64> = {lit(want, 'f64')}",
+        "for i in 0..want.len() {",
+        f"    let got = raster.bilinear(z, {r}, {c}, rs[i], cs[i])?",
+        "    let w = want[i]",
+        "    if w.is_nan() {",
+        "        assert got.is_nan()",
+        "    } else if got != w {",
+        "        assert (got - w).abs() <= 1e-9",
+        "    }",
+        "}"])
+    return want
+
+
+want = bilinear_ieee_case(
+    "bilinear propagates NaN and Inf at the last row and column like scipy",
+    [[1.0, 2.0, np.nan, 4.0], [5.0, 6.0, 7.0, np.inf], [9.0, np.inf, 11.0, 12.0]],
+    [(0.0, 0.0), (0.0, 0.5), (0.5, 0.0), (0.0, 3.0), (2.0, 0.0), (2.0, 1.0),
+     (2.0, 3.0), (1.5, 2.5), (0.0, 2.0), (2.5, 1.0), (0.25, 2.75)])
+assert np.isnan(want).any() and np.isposinf(want).any() and np.isfinite(want).any()
+bilinear_ieee_case(
+    "bilinear propagates Inf on a 1x1 grid like scipy",
+    [[np.inf]],
+    [(0.0, 0.0)])
+bilinear_ieee_case(
+    "bilinear propagates Inf on a 1x2 grid like scipy",
+    [[1.0, np.inf]],
+    [(0.0, 0.0), (0.0, 0.5), (0.0, 1.0)])
+bilinear_ieee_case(
+    "bilinear propagates Inf on a 2x1 grid like scipy",
+    [[1.0], [np.inf]],
+    [(0.0, 0.0), (0.5, 0.0), (1.0, 0.0)])
+
+pct_qs = np.array([0.0, 1.0, 12.5, 25.0, 33.3, 50.0, 66.7, 75.0, 90.0, 100.0], dtype=np.float64)
+for title, values in [
+    ("percentile matches numpy with linear interpolation", np.round(rng.normal(size=37) * 100.0, 3)),
+    ("percentiles match numpy on a short sample", np.array([4.0, -1.0, 4.0, 10.5], dtype=np.float64)),
+]:
+    want = np.percentile(values, pct_qs)
+    case("raster", title, [
+        f"let values: Vec<f64> = {lit(values, 'f64')}",
+        f"let qs: Vec<f64> = {lit(pct_qs, 'f64')}",
+        f"let want: Vec<f64> = {lit(want, 'f64')}",
+        f"let out: Vec<f64> = Vec.filled({pct_qs.size}, 0.0f64)",
+        "raster.percentiles(values, qs, mut out)?",
+        "for i in 0..want.len() { assert (out[i] - want[i]).abs() <= 1e-12 }",
+        "for i in 0..want.len() {",
+        "    let got = raster.percentile(values, qs[i])?",
+        "    assert (got - want[i]).abs() <= 1e-12",
+        "}"])
+
+nan_values = np.array([1.0, 2.0, np.nan, 4.0], dtype=np.float64)
+assert np.isnan(np.percentile(nan_values, pct_qs)).all()
+case("raster", "percentiles propagate NaN like numpy.percentile", [
+    f"let values: Vec<f64> = {lit(nan_values, 'f64')}",
+    f"let qs: Vec<f64> = {lit(pct_qs, 'f64')}",
+    f"let out: Vec<f64> = Vec.filled({pct_qs.size}, 0.0f64)",
+    "raster.percentiles(values, qs, mut out)?",
+    "for i in 0..out.len() { assert out[i].is_nan() }",
+    "for i in 0..qs.len() {",
+    "    let got = raster.percentile(values, qs[i])?",
+    "    assert got.is_nan()",
+    "}"])
 
 out = Path(sys.argv[1])
 for pkg, cases in files.items():
