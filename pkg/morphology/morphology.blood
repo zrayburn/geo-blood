@@ -91,7 +91,7 @@ priv fn binary_iter(mask: [u8], rows: u64, cols: u64, connectivity: u64, iterati
         }
         std.mem.swap(mut cur, mut next)
         done += 1
-        if iterations == 0 && !changed { break }
+        if !changed { break }
     }
     for i in 0..n { out[i] = cur[i] }
 }

@@ -1,5 +1,21 @@
 namespace morphology.tests
 
+test "dilate and erode stop once stable even with max iterations" {
+    let seed: Vec<u8> = [0u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let grown_zero: Vec<u8> = Vec.filled(25, 0u8)
+    let grown_max: Vec<u8> = Vec.filled(25, 0u8)
+    morphology.dilate(seed, 5, 5, 4, 0, mut grown_zero)?
+    morphology.dilate(seed, 5, 5, 4, std.u64.MAX, mut grown_max)?
+    assert grown_max == grown_zero
+
+    let full: Vec<u8> = Vec.filled(25, 1u8)
+    let gone_zero: Vec<u8> = Vec.filled(25, 0u8)
+    let gone_max: Vec<u8> = Vec.filled(25, 0u8)
+    morphology.erode(full, 5, 5, 4, 0, mut gone_zero)?
+    morphology.erode(full, 5, 5, 4, std.u64.MAX, mut gone_max)?
+    assert gone_max == gone_zero
+}
+
 test "nonzero binary inputs are normalised and iterations=0 runs to convergence" {
     let mask: Vec<u8> = [0u8, 2, 5, 0]
     let out: Vec<u8> = Vec.filled(4, 0u8)
