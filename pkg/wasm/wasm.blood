@@ -308,6 +308,59 @@ pub fn x_skeleton(mask: [u8], rows: u32, cols: u32, mut out: [u8]) -> u32 {
     }
 }
 
+@export("geo_nearest_line")
+pub fn x_nearest_line(px: f64, py: f64, coords: [f64], starts: [u64], mut out: [f64]) -> u32 {
+    if out.len() < 3 { return 0xffff_ffffu32 }
+    let tmp: [f64; 2] = [0.0f64; 2]
+    try {
+        let hit = vector.nearest_line(px, py, coords, starts, mut tmp)?
+        out[0] = hit.0
+        out[1] = tmp[0]
+        out[2] = tmp[1]
+        hit.1.to_u32()
+    } catch {
+        vector.BadInput.Empty {}
+        | vector.BadInput.OddCoordinates { .. }
+        | vector.BadInput.NoLines {}
+        | vector.BadInput.BadStarts { .. }
+        | vector.BadInput.TooFewVertices { .. }
+        | vector.BadInput.BufferTooSmall { .. }
+        | vector.BadInput.BadTolerance {}
+        | vector.BadInput.NonFinite {}
+        => 0xffff_ffffu32
+    }
+}
+
+@export("geo_simplify")
+pub fn x_simplify(line: [f64], tolerance: f64, mut out: [f64]) -> u32 {
+    try { vector.simplify(line, tolerance, mut out)?.to_u32() } catch {
+        vector.BadInput.Empty {}
+        | vector.BadInput.OddCoordinates { .. }
+        | vector.BadInput.NoLines {}
+        | vector.BadInput.BadStarts { .. }
+        | vector.BadInput.TooFewVertices { .. }
+        | vector.BadInput.BufferTooSmall { .. }
+        | vector.BadInput.BadTolerance {}
+        | vector.BadInput.NonFinite {}
+        => 0xffff_ffffu32
+    }
+}
+
+@export("geo_min_rotated_rect")
+pub fn x_min_rotated_rect(points: [f64], mut out: [f64]) -> u32 {
+    try { vector.min_rotated_rect(points, mut out)?.to_u32() } catch {
+        vector.BadInput.Empty {}
+        | vector.BadInput.OddCoordinates { .. }
+        | vector.BadInput.NoLines {}
+        | vector.BadInput.BadStarts { .. }
+        | vector.BadInput.TooFewVertices { .. }
+        | vector.BadInput.BufferTooSmall { .. }
+        | vector.BadInput.BadTolerance {}
+        | vector.BadInput.NonFinite {}
+        => 0xffff_ffffu32
+    }
+}
+
 /// Keep-alive anchor: a cdylib only keeps what its root reaches.
 @export("geo_root")
 pub fn root(flag: u32) -> u32 {
@@ -347,6 +400,11 @@ pub fn root(flag: u32) -> u32 {
         let _ = x_maximum_filter(z, 1, 1, 1, 1, mut w)
         let _ = x_grey_opening(z, 1, 1, 1, 1, mut w)
         let _ = x_skeleton(b, 1, 1, mut bb)
+        let st: [u64; 1] = [0u64]
+        let q: [f64; 2] = [0.0f64; 2]
+        let _ = x_nearest_line(0.0, 0.0, q, st, mut d)
+        let _ = x_simplify(q, 0.0, mut d)
+        let _ = x_min_rotated_rect(q, mut d)
     }
     flag
 }
