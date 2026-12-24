@@ -1,0 +1,304 @@
+/// Binary and greyscale morphology over row-major grids, matching SciPy's `ndimage`.
+namespace morphology
+
+/// Why a morphology call refused its arguments.
+@derive(Copy)
+pub enum BadInput {
+    /// `rows * cols` overflows `u64`, or an input/output slice is not that many cells.
+    Shape,
+    /// `connectivity` was not 4 or 8.
+    Connectivity,
+    /// A filter window dimension was zero.
+    Size,
+}
+
+@overflow(wrap)
+priv fn grid_len(rows: u64, cols: u64) -> u64 fails { BadInput } {
+    if rows != 0 && cols > std.u64.MAX / rows { fail .Shape }
+    rows * cols
+}
+
+priv fn check_connectivity(connectivity: u64) -> u64 fails { BadInput } {
+    if connectivity != 4 && connectivity != 8 { fail .Connectivity }
+    connectivity
+}
+
+priv fn binary_shape(mask: [u8], rows: u64, cols: u64, out: [u8]) -> u64 fails { BadInput } {
+    let n = grid_len(rows, cols)?
+    if mask.len() != n || out.len() != n { fail .Shape }
+    n
+}
+
+priv fn filter_shape(z: [f64], rows: u64, cols: u64, size_y: u64, size_x: u64, out: [f64]) -> u64 fails { BadInput } {
+    let n = grid_len(rows, cols)?
+    if z.len() != n || out.len() != n { fail .Shape }
+    if size_y == 0 || size_x == 0 { fail .Size }
+    n
+}
+
+/// One dilation or erosion pass. `conn` is 4 or 8; outside the grid is false.
+@overflow(wrap)
+priv fn binary_pass(src: [u8], rows: u64, cols: u64, conn: u64, dilate: bool, mut out: [u8]) {
+    for r in 0..rows {
+        let base = r * cols
+        for c in 0..cols {
+            let at = base + c
+            let v = src[at] != 0
+            if dilate {
+                let hit = v
+                if !hit && r > 0 && src[at - cols] != 0 { hit = true }
+                if !hit && r + 1 < rows && src[at + cols] != 0 { hit = true }
+                if !hit && c > 0 && src[at - 1] != 0 { hit = true }
+                if !hit && c + 1 < cols && src[at + 1] != 0 { hit = true }
+                if conn == 8 && !hit {
+                    if r > 0 && c > 0 && src[at - cols - 1] != 0 { hit = true }
+                    if r > 0 && c + 1 < cols && src[at - cols + 1] != 0 { hit = true }
+                    if r + 1 < rows && c > 0 && src[at + cols - 1] != 0 { hit = true }
+                    if r + 1 < rows && c + 1 < cols && src[at + cols + 1] != 0 { hit = true }
+                }
+                out[at] = if hit { 1u8 } else { 0u8 }
+            } else {
+                let all = r > 0 && r + 1 < rows && c > 0 && c + 1 < cols && v
+                if all && src[at - cols] == 0 { all = false }
+                if all && src[at + cols] == 0 { all = false }
+                if all && src[at - 1] == 0 { all = false }
+                if all && src[at + 1] == 0 { all = false }
+                if conn == 8 && all {
+                    if src[at - cols - 1] == 0 || src[at - cols + 1] == 0 || src[at + cols - 1] == 0 || src[at + cols + 1] == 0 { all = false }
+                }
+                out[at] = if all { 1u8 } else { 0u8 }
+            }
+        }
+    }
+}
+
+/// Run `iterations` binary passes; 0 repeats until nothing changes.
+@overflow(wrap)
+priv fn binary_iter(mask: [u8], rows: u64, cols: u64, connectivity: u64, iterations: u64, dilate: bool, mut out: [u8]) fails { BadInput } {
+    let n = binary_shape(mask, rows, cols, out)?
+    let conn = check_connectivity(connectivity)?
+    if n == 0 { return }
+    let cur: Vec<u8> = Vec.filled(n, 0u8)
+    for i in 0..n { cur[i] = if mask[i] != 0 { 1u8 } else { 0u8 } }
+    let next: Vec<u8> = Vec.filled(n, 0u8)
+    let done: u64 = 0
+    while true {
+        if iterations != 0 && done >= iterations { break }
+        binary_pass(cur, rows, cols, conn, dilate, mut next)
+        let changed = false
+        for i in 0..n {
+            if next[i] != cur[i] { changed = true }
+        }
+        std.mem.swap(mut cur, mut next)
+        done += 1
+        if iterations == 0 && !changed { break }
+    }
+    for i in 0..n { out[i] = cur[i] }
+}
+
+/// Binary dilation of nonzero mask cells by a 4-connected (`connectivity = 4`, cross) or
+/// 8-connected (`connectivity = 8`, full 3x3) structuring element, with SciPy's default
+/// border value 0. `iterations` passes; 0 repeats until the result stops changing.
+/// Writes 0 or 1 into `out`; an empty grid leaves the empty output unchanged. Fails with
+/// `.Shape` on mismatched lengths or `.Connectivity` when connectivity is not 4 or 8.
+pub fn dilate(mask: [u8], rows: u64, cols: u64, connectivity: u64, iterations: u64, mut out: [u8]) fails { BadInput } {
+    binary_iter(mask, rows, cols, connectivity, iterations, true, mut out)?
+}
+
+/// Binary erosion of nonzero mask cells by a 4- or 8-connected structuring element,
+/// with SciPy's default border value 0 (cells outside the grid are false, so border cells
+/// erode away). `iterations` passes; 0 repeats until the result stops changing.
+/// Writes 0 or 1 into `out`; an empty grid leaves the empty output unchanged. Fails with
+/// `.Shape` on mismatched lengths or `.Connectivity` when connectivity is not 4 or 8.
+pub fn erode(mask: [u8], rows: u64, cols: u64, connectivity: u64, iterations: u64, mut out: [u8]) fails { BadInput } {
+    binary_iter(mask, rows, cols, connectivity, iterations, false, mut out)?
+}
+
+/// Binary opening: `erode` then `dilate` with the same connectivity and iteration count,
+/// matching `scipy.ndimage.binary_opening`. Writes 0 or 1 into `out`; an empty grid is
+/// left unchanged. Fails with `.Shape` or `.Connectivity`.
+pub fn open(mask: [u8], rows: u64, cols: u64, connectivity: u64, iterations: u64, mut out: [u8]) fails { BadInput } {
+    let n = binary_shape(mask, rows, cols, out)?
+    let _ = check_connectivity(connectivity)?
+    if n == 0 { return }
+    let tmp: Vec<u8> = Vec.filled(n, 0u8)
+    erode(mask, rows, cols, connectivity, iterations, mut tmp)?
+    dilate(tmp, rows, cols, connectivity, iterations, mut out)?
+}
+
+/// Binary closing: `dilate` then `erode` with the same connectivity and iteration count,
+/// matching `scipy.ndimage.binary_closing`. Writes 0 or 1 into `out`; an empty grid is
+/// left unchanged. Fails with `.Shape` or `.Connectivity`.
+pub fn close(mask: [u8], rows: u64, cols: u64, connectivity: u64, iterations: u64, mut out: [u8]) fails { BadInput } {
+    let n = binary_shape(mask, rows, cols, out)?
+    let _ = check_connectivity(connectivity)?
+    if n == 0 { return }
+    let tmp: Vec<u8> = Vec.filled(n, 0u8)
+    dilate(mask, rows, cols, connectivity, iterations, mut tmp)?
+    erode(tmp, rows, cols, connectivity, iterations, mut out)?
+}
+
+/// Fill holes enclosed by nonzero mask cells, matching `scipy.ndimage.binary_fill_holes`
+/// with its default 4-connected background structure (so a hole touching the border only
+/// diagonally is filled). Writes 0 or 1 into `out`; an empty grid is left unchanged.
+/// Fails with `.Shape` on mismatched lengths.
+@overflow(wrap)
+pub fn fill_holes(mask: [u8], rows: u64, cols: u64, mut out: [u8]) fails { BadInput } {
+    let n = binary_shape(mask, rows, cols, out)?
+    if n == 0 { return }
+    let reach: Vec<u8> = Vec.filled(n, 0u8)
+    let queue: Vec<u64> = Vec.with_capacity(n)
+    for at in 0..n {
+        let r = at / cols
+        let c = at % cols
+        if (r == 0 || r + 1 == rows || c == 0 || c + 1 == cols) && mask[at] == 0 && reach[at] == 0 {
+            reach[at] = 1
+            queue.push(at)
+        }
+    }
+    let head: u64 = 0
+    while head < queue.len() {
+        let at = queue[head]
+        head += 1
+        let r = at / cols
+        let c = at % cols
+        if r > 0 {
+            let nb = at - cols
+            if mask[nb] == 0 && reach[nb] == 0 { reach[nb] = 1; queue.push(nb) }
+        }
+        if r + 1 < rows {
+            let nb = at + cols
+            if mask[nb] == 0 && reach[nb] == 0 { reach[nb] = 1; queue.push(nb) }
+        }
+        if c > 0 {
+            let nb = at - 1
+            if mask[nb] == 0 && reach[nb] == 0 { reach[nb] = 1; queue.push(nb) }
+        }
+        if c + 1 < cols {
+            let nb = at + 1
+            if mask[nb] == 0 && reach[nb] == 0 { reach[nb] = 1; queue.push(nb) }
+        }
+    }
+    for at in 0..n {
+        out[at] = if mask[at] != 0 || reach[at] == 0 { 1u8 } else { 0u8 }
+    }
+}
+
+/// Clamp a window length to `2 * length`: beyond that every window covers the whole line,
+/// so the nearest-mode result is identical and the buffers stay proportional to the grid.
+priv fn clamp_window(size: u64, length: u64) -> u64 {
+    if length > std.u64.MAX / 2 { return size }
+    let twice = length * 2
+    if size > twice { twice } else { size }
+}
+
+/// One SciPy MINLIST/MAXLIST pass over a line, including its NaN comparison order.
+@overflow(wrap)
+priv fn line_minmax(src: [f64], src_start: u64, src_stride: u64, length: u64, size: u64, pad_left: u64, minimum: bool, mut dst: [f64], dst_start: u64, dst_stride: u64, mut buf: Vec<f64>, mut values: Vec<f64>, mut deaths: Vec<u64>) {
+    if size == 1 {
+        for i in 0..length { dst[dst_start + i * dst_stride] = src[src_start + i * src_stride] }
+        return
+    }
+    let pad_right = size - 1 - pad_left
+    let first = src[src_start]
+    let last = src[src_start + (length - 1) * src_stride]
+    for i in 0..pad_left { buf[i] = first }
+    for i in 0..length { buf[pad_left + i] = src[src_start + i * src_stride] }
+    for i in 0..pad_right { buf[pad_left + length + i] = last }
+    let total = length + size - 1
+    values[0] = buf[0]
+    deaths[0] = size
+    let minpair: u64 = 0
+    let last_idx: u64 = 0
+    let out_i: u64 = 0
+    let ll: u64 = 1
+    while ll < total {
+        let val = buf[ll]
+        if deaths[minpair] == ll {
+            minpair += 1
+            if minpair == size { minpair = 0 }
+        }
+        let take = if minimum { val <= values[minpair] } else { val >= values[minpair] }
+        if take {
+            values[minpair] = val
+            deaths[minpair] = ll + size
+            last_idx = minpair
+        } else {
+            while if minimum { values[last_idx] >= val } else { values[last_idx] <= val } {
+                if last_idx == 0 { last_idx = size - 1 } else { last_idx -= 1 }
+            }
+            last_idx += 1
+            if last_idx == size { last_idx = 0 }
+            values[last_idx] = val
+            deaths[last_idx] = ll + size
+        }
+        if ll >= size - 1 {
+            dst[dst_start + out_i * dst_stride] = values[minpair]
+            out_i += 1
+        }
+        ll += 1
+    }
+}
+
+/// Separable rectangular min/max filter with mode nearest, optionally shifting an even
+/// window by SciPy's grey-dilation origin rule.
+@overflow(wrap)
+priv fn minmax_filter(z: [f64], rows: u64, cols: u64, size_y0: u64, size_x0: u64, minimum: bool, shifted: bool, mut out: [f64]) {
+    if rows == 0 || cols == 0 { return }
+    let size_y = clamp_window(size_y0, rows)
+    let size_x = clamp_window(size_x0, cols)
+    let pad_y = size_y / 2
+    let pad_x = size_x / 2
+    if shifted {
+        if size_y % 2 == 0 { pad_y -= 1 }
+        if size_x % 2 == 0 { pad_x -= 1 }
+    }
+    let n = rows * cols
+    let temp: Vec<f64> = Vec.filled(n, 0.0f64)
+    let max_size = if size_y > size_x { size_y } else { size_x }
+    let len_y = rows + size_y - 1
+    let len_x = cols + size_x - 1
+    let buf_len = if len_y > len_x { len_y } else { len_x }
+    let buf: Vec<f64> = Vec.filled(buf_len, 0.0f64)
+    let values: Vec<f64> = Vec.filled(max_size, 0.0f64)
+    let deaths: Vec<u64> = Vec.filled(max_size, 0u64)
+    for c in 0..cols {
+        line_minmax(z, c, cols, rows, size_y, pad_y, minimum, mut temp, c, cols, mut buf, mut values, mut deaths)
+    }
+    for r in 0..rows {
+        let off = r * cols
+        line_minmax(temp, off, 1, cols, size_x, pad_x, minimum, mut out, off, 1, mut buf, mut values, mut deaths)
+    }
+}
+
+/// Rectangular minimum filter (`size_y` rows by `size_x` columns) with `nearest` border
+/// mode, matching `scipy.ndimage.minimum_filter`. Windows larger than the grid are
+/// extended with edge values, and NaNs follow SciPy's separable comparison order. An empty
+/// grid is left unchanged; `.Shape` rejects mismatched lengths, `.Size` rejects zero sizes.
+pub fn minimum_filter(z: [f64], rows: u64, cols: u64, size_y: u64, size_x: u64, mut out: [f64]) fails { BadInput } {
+    let n = filter_shape(z, rows, cols, size_y, size_x, out)?
+    if n == 0 { return }
+    minmax_filter(z, rows, cols, size_y, size_x, true, false, mut out)
+}
+
+/// Rectangular maximum filter (`size_y` rows by `size_x` columns) with `nearest` border
+/// mode, matching `scipy.ndimage.maximum_filter`. Windows larger than the grid are
+/// extended with edge values, and NaNs follow SciPy's separable comparison order. An empty
+/// grid is left unchanged; `.Shape` rejects mismatched lengths, `.Size` rejects zero sizes.
+pub fn maximum_filter(z: [f64], rows: u64, cols: u64, size_y: u64, size_x: u64, mut out: [f64]) fails { BadInput } {
+    let n = filter_shape(z, rows, cols, size_y, size_x, out)?
+    if n == 0 { return }
+    minmax_filter(z, rows, cols, size_y, size_x, false, false, mut out)
+}
+
+/// Greyscale opening = minimum filter then SciPy's grey dilation maximum filter, with the
+/// same rectangular window and `nearest` border mode, matching `scipy.ndimage.grey_opening`
+/// (including the one-cell origin shift for even window dimensions). NaNs follow SciPy. An
+/// empty grid is left unchanged; `.Shape` rejects mismatched lengths, `.Size` zero sizes.
+pub fn grey_opening(z: [f64], rows: u64, cols: u64, size_y: u64, size_x: u64, mut out: [f64]) fails { BadInput } {
+    let n = filter_shape(z, rows, cols, size_y, size_x, out)?
+    if n == 0 { return }
+    let tmp: Vec<f64> = Vec.filled(n, 0.0f64)
+    minmax_filter(z, rows, cols, size_y, size_x, true, false, mut tmp)
+    minmax_filter(tmp, rows, cols, size_y, size_x, false, true, mut out)
+}

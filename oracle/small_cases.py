@@ -590,6 +590,93 @@ geojson_record("geojson mask matches shapely on a decimal-aligned slanted edge",
 poly = Polygon([(0.2, 0.2), (7.2, 0.2), (0.2, 7.2), (0.2, 0.2)])
 geojson_record("geojson mask matches shapely on a decimal-aligned slanted triangle", poly, -0.3, -0.3, 7.7, 7.7, 8, 8)
 
+mrng = np.random.default_rng(20261224)
+bmask = (mrng.random((6, 8)) < 0.34).astype(np.uint8)
+for scipy_name, blood_name, conn, it in [
+    ("binary_dilation", "dilate", 4, 1),
+    ("binary_dilation", "dilate", 8, 2),
+    ("binary_erosion", "erode", 4, 2),
+    ("binary_erosion", "erode", 8, 1),
+    ("binary_opening", "open", 4, 1),
+    ("binary_opening", "open", 8, 2),
+    ("binary_closing", "close", 4, 1),
+    ("binary_closing", "close", 8, 2),
+]:
+    structure = np.ones((3, 3), bool) if conn == 8 else None
+    want = getattr(ndimage, scipy_name)(bmask, structure=structure, iterations=it).astype(np.uint8)
+    case("morphology", f"{blood_name} {conn}-connected iterations {it} matches scipy", [
+        f"let mask: Vec<u8> = {lit(bmask, 'u8')}",
+        f"let want: Vec<u8> = {lit(want, 'u8')}",
+        f"let out: Vec<u8> = Vec.filled({bmask.size}, 0u8)",
+        f"morphology.{blood_name}(mask, 6, 8, {conn}, {it}, mut out)?",
+        "assert out == want"])
+
+hmask = (mrng.random((7, 9)) < 0.52).astype(np.uint8)
+hwant = ndimage.binary_fill_holes(hmask).astype(np.uint8)
+case("morphology", "fill_holes matches scipy on a random mask", [
+    f"let mask: Vec<u8> = {lit(hmask, 'u8')}",
+    f"let want: Vec<u8> = {lit(hwant, 'u8')}",
+    f"let out: Vec<u8> = Vec.filled({hmask.size}, 0u8)",
+    "morphology.fill_holes(mask, 7, 9, mut out)?",
+    "assert out == want"])
+
+diag = np.array([[1, 1, 1, 1, 1], [1, 0, 0, 0, 1], [1, 0, 0, 0, 1],
+                 [1, 0, 0, 0, 1], [1, 1, 1, 1, 0]], np.uint8)
+diag_want = ndimage.binary_fill_holes(diag).astype(np.uint8)
+case("morphology", "fill_holes fills a hole touching the border only diagonally", [
+    f"let mask: Vec<u8> = {lit(diag, 'u8')}",
+    f"let want: Vec<u8> = {lit(diag_want, 'u8')}",
+    f"let out: Vec<u8> = Vec.filled({diag.size}, 0u8)",
+    "morphology.fill_holes(mask, 5, 5, mut out)?",
+    "assert out == want"])
+
+z = np.round(mrng.normal(size=(5, 7)) * 20.0, 3)
+for scipy_name, blood_name, size in [
+    ("minimum_filter", "minimum_filter", (3, 4)),
+    ("maximum_filter", "maximum_filter", (4, 3)),
+    ("grey_opening", "grey_opening", (2, 4)),
+]:
+    want = getattr(ndimage, scipy_name)(z, size=size, mode="nearest")
+    case("morphology", f"{blood_name} matches scipy with rectangular window {size[0]}x{size[1]} and mode nearest", [
+        f"let z: Vec<f64> = {lit(z, 'f64')}",
+        f"let want: Vec<f64> = {lit(want, 'f64')}",
+        f"let out: Vec<f64> = Vec.filled({z.size}, 0.0f64)",
+        f"morphology.{blood_name}(z, 5, 7, {size[0]}, {size[1]}, mut out)?",
+        "assert out == want"])
+
+small = np.round(mrng.normal(size=(3, 4)) * 15.0, 3)
+for scipy_name, blood_name, size in [
+    ("minimum_filter", "minimum_filter", (7, 9)),
+    ("maximum_filter", "maximum_filter", (6, 8)),
+    ("grey_opening", "grey_opening", (4, 2)),
+    ("grey_opening", "grey_opening", (5, 7)),
+]:
+    want = getattr(ndimage, scipy_name)(small, size=size, mode="nearest")
+    case("morphology", f"{blood_name} matches scipy with window {size[0]}x{size[1]} larger than the 3x4 grid", [
+        f"let z: Vec<f64> = {lit(small, 'f64')}",
+        f"let want: Vec<f64> = {lit(want, 'f64')}",
+        f"let out: Vec<f64> = Vec.filled({small.size}, 0.0f64)",
+        f"morphology.{blood_name}(z, 3, 4, {size[0]}, {size[1]}, mut out)?",
+        "assert out == want"])
+
+nz = np.round(mrng.normal(size=(4, 5)) * 10.0, 3)
+nz[0, 1] = np.nan
+nz[2, 3] = np.nan
+for scipy_name, blood_name, size in [
+    ("minimum_filter", "minimum_filter", (2, 3)),
+    ("maximum_filter", "maximum_filter", (3, 2)),
+    ("grey_opening", "grey_opening", (2, 2)),
+]:
+    want = getattr(ndimage, scipy_name)(nz, size=size, mode="nearest")
+    case("morphology", f"{blood_name} matches scipy with NaN and mode nearest", [
+        f"let z: Vec<f64> = {lit(nz, 'f64')}",
+        f"let want: Vec<f64> = {lit(want, 'f64')}",
+        f"let out: Vec<f64> = Vec.filled({nz.size}, 0.0f64)",
+        f"morphology.{blood_name}(z, 4, 5, {size[0]}, {size[1]}, mut out)?",
+        "for i in 0..want.len() {",
+        "    if want[i].is_nan() { assert out[i].is_nan() } else { assert out[i] == want[i] }",
+        "}"])
+
 out = Path(sys.argv[1])
 for pkg, cases in files.items():
     p = out / "pkg" / pkg

@@ -19,6 +19,7 @@ trap. Fixing that comes before `v0.1.0`; see the
 | `geojson` | Burns (Multi)Polygons into a grid without building a tree | Shapely 2.2.0 |
 | `utm` | WGS84 longitude/latitude to and from UTM metres, plus zone lookup | PROJ through pyproj 3.7.2; zone lookup hand-worked |
 | `draw` | Integer-pixel polygon and line fill with Pillow's exact rules | Pillow 13.0.0 |
+| `morphology` | Binary dilate, erode, open, close and fill holes; rectangular min/max and grey opening | SciPy 1.17.1 |
 | `wasm` | WebAssembly exports for all of the above | |
 
 ## Use a package

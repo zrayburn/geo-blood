@@ -1,0 +1,117 @@
+namespace morphology.tests
+
+test "nonzero binary inputs are normalised and iterations=0 runs to convergence" {
+    let mask: Vec<u8> = [0u8, 2, 5, 0]
+    let out: Vec<u8> = Vec.filled(4, 0u8)
+    morphology.dilate(mask, 2, 2, 4, 1, mut out)?
+    assert out == [1u8, 1, 1, 1]
+
+    let seed: Vec<u8> = [0u8, 0, 1, 0, 0, 0, 0, 0, 0]
+    let grown: Vec<u8> = Vec.filled(9, 0u8)
+    morphology.dilate(seed, 3, 3, 4, 0, mut grown)?
+    assert grown == Vec.filled(9, 1u8)
+
+    let full: Vec<u8> = Vec.filled(9, 1u8)
+    let gone: Vec<u8> = Vec.filled(9, 1u8)
+    morphology.erode(full, 3, 3, 4, 0, mut gone)?
+    assert gone == Vec.filled(9, 0u8)
+}
+
+test "binary opening and closing match their erosion and dilation compositions" {
+    let mask: Vec<u8> = [0u8, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 1, 0, 1, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0]
+    let tmp: Vec<u8> = Vec.filled(25, 0u8)
+    let want: Vec<u8> = Vec.filled(25, 0u8)
+    let got: Vec<u8> = Vec.filled(25, 0u8)
+    morphology.erode(mask, 5, 5, 8, 1, mut tmp)?
+    morphology.dilate(tmp, 5, 5, 8, 1, mut want)?
+    morphology.open(mask, 5, 5, 8, 1, mut got)?
+    assert got == want
+
+    morphology.dilate(mask, 5, 5, 4, 2, mut tmp)?
+    morphology.erode(tmp, 5, 5, 4, 2, mut want)?
+    morphology.close(mask, 5, 5, 4, 2, mut got)?
+    assert got == want
+}
+
+test "fill_holes uses the default four-connected background" {
+    let mask: Vec<u8> = [1u8, 1, 1, 1, 1, 1, 0, 0, 0, 1, 1, 0, 0, 0, 1, 1, 0, 0, 0, 1, 1, 1, 1, 1, 0]
+    let out: Vec<u8> = Vec.filled(25, 0u8)
+    morphology.fill_holes(mask, 5, 5, mut out)?
+    let want: Vec<u8> = [1u8, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0]
+    assert out == want
+}
+
+test "minimum, maximum and grey opening follow SciPy's NaN comparison order" {
+    let nan = std.f64.from_bits(0x7ff8_0000_0000_0000u64)
+    let z: Vec<f64> = [1.0f64, nan, 3.0, 4.0, 5.0, 6.0]
+    let lo: Vec<f64> = Vec.filled(6, 0.0f64)
+    let hi: Vec<f64> = Vec.filled(6, 0.0f64)
+    let op: Vec<f64> = Vec.filled(6, 0.0f64)
+    morphology.minimum_filter(z, 2, 3, 2, 2, mut lo)?
+    morphology.maximum_filter(z, 2, 3, 2, 2, mut hi)?
+    morphology.grey_opening(z, 2, 3, 2, 2, mut op)?
+    assert lo[0] == 1.0 && lo[1] == 1.0 && lo[2].is_nan()
+    assert lo[3] == 1.0 && lo[4] == 1.0 && lo[5].is_nan()
+    assert hi[0] == 1.0 && hi[1] == 1.0 && hi[2].is_nan()
+    assert hi[3] == 4.0 && hi[4] == 4.0 && hi[5].is_nan()
+    assert op[0] == 1.0 && op[1] == 1.0 && op[2].is_nan()
+    assert op[3] == 1.0 && op[4] == 1.0 && op[5].is_nan()
+}
+
+test "empty grids are accepted on every operation" {
+    let mask: Vec<u8> = []
+    let bout: Vec<u8> = []
+    morphology.dilate(mask, 0, 0, 4, 1, mut bout)?
+    morphology.erode(mask, 0, 3, 8, 2, mut bout)?
+    morphology.open(mask, 3, 0, 4, 1, mut bout)?
+    morphology.close(mask, 0, 0, 8, 0, mut bout)?
+    morphology.fill_holes(mask, 0, 0, mut bout)?
+    let z: Vec<f64> = []
+    let fout: Vec<f64> = []
+    morphology.minimum_filter(z, 0, 0, 3, 3, mut fout)?
+    morphology.maximum_filter(z, 2, 0, 9, 9, mut fout)?
+    morphology.grey_opening(z, 0, 4, 1, 5, mut fout)?
+}
+
+test "bad input fails with the typed variants" {
+    let mask: Vec<u8> = [1u8, 0, 0, 0]
+    let out: Vec<u8> = Vec.filled(4, 0u8)
+    let shape = try {
+        morphology.dilate(mask, 2, 3, 4, 1, mut out)?
+        false
+    } catch {
+        morphology.BadInput.Shape => true
+        morphology.BadInput.Connectivity => false
+        morphology.BadInput.Size => false
+    }
+    assert shape
+    let conn = try {
+        morphology.erode(mask, 2, 2, 5, 1, mut out)?
+        false
+    } catch {
+        morphology.BadInput.Shape => false
+        morphology.BadInput.Connectivity => true
+        morphology.BadInput.Size => false
+    }
+    assert conn
+    let z: Vec<f64> = [1.0f64, 2.0, 3.0, 4.0]
+    let fout: Vec<f64> = Vec.filled(4, 0.0f64)
+    let size = try {
+        morphology.minimum_filter(z, 2, 2, 0, 2, mut fout)?
+        false
+    } catch {
+        morphology.BadInput.Shape => false
+        morphology.BadInput.Connectivity => false
+        morphology.BadInput.Size => true
+    }
+    assert size
+    let fshape = try {
+        morphology.grey_opening(z, 2, 3, 2, 2, mut fout)?
+        false
+    } catch {
+        morphology.BadInput.Shape => true
+        morphology.BadInput.Connectivity => false
+        morphology.BadInput.Size => false
+    }
+    assert fshape
+}

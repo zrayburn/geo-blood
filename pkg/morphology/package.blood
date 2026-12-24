@@ -1,0 +1,9 @@
+Package {
+    name: "morphology"
+    caps: []
+    test_caps: []
+    batches: [
+        Batch { name: "morphology", include: ["pkg/morphology/*.blood"], exclude: ["pkg/morphology/*_tests.blood"] }
+        Batch { name: "morphology_tests", marks: [.Test, .Leaf], include: ["pkg/morphology/*_tests.blood"] }
+    ]
+}
