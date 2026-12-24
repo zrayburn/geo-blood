@@ -1,6 +1,23 @@
-/// Burns GeoJSON polygons into a grid in one pass over the bytes, without building a tree.
+/// Burns GeoJSON polygons into a grid without building a tree.
 namespace geojson
 
+/// Why `geojson_mask` refused its arguments or input.
+@derive(Copy, Eq)
+pub enum Error {
+    /// `g.rows * g.cols` does not fit in a `u64`.
+    GridOverflow,
+    /// `out.len()` is not `g.rows * g.cols`: `got` and `want` give the lengths.
+    OutputSize { got: u64, want: u64 },
+    /// The root JSON value is not a FeatureCollection object with a `features` array.
+    NotFeatureCollection,
+    /// A polygon ring has fewer than 3 coordinate positions: `points` gives the count.
+    ShortRing { points: u64 },
+}
+
+/// A north-up grid of `rows` by `cols` cells. Bounds `west`/`south`/`east`/`north` are in the
+/// same coordinate units as the GeoJSON (normally degrees, longitude east and latitude north),
+/// with `west < east` and `south < north`. Row 0 is the northernmost row; column 0 is the
+/// westernmost column; cell centres sit half a cell in from the edges.
 @derive(Copy)
 pub struct Grid { west: f64, south: f64, east: f64, north: f64, rows: u64, cols: u64 }
 
@@ -27,11 +44,50 @@ fn Grid.col_after(g: Grid, x: f64) -> u64 {
     c
 }
 
+/// Marks the cell whose centre is exactly (x, y) as lying on a ring boundary.
+fn mark_point(g: Grid, x: f64, y: f64, mut flip: Vec<u8>, mut lo: u64, mut hi: u64) {
+    if !(x >= g.west && x <= g.east && y >= g.south && y <= g.north) { return }
+    let rb = g.row_below(y)
+    if rb == 0 { return }
+    let r = rb - 1
+    if r >= g.rows || g.lat(r) != y { return }
+    let ca = g.col_after(x)
+    if ca == 0 { return }
+    let c = ca - 1
+    if c >= g.cols || g.lon(c) != x { return }
+    let at = r * g.cols + c
+    flip[at] = flip[at] | 2
+    if r < lo { lo = r }
+    if r + 1 > hi { hi = r + 1 }
+}
+
+/// Marks every cell whose centre lies on the horizontal edge from x0 to x1 at y.
+fn mark_horizontal(g: Grid, x0: f64, x1: f64, y: f64, mut flip: Vec<u8>, mut lo: u64, mut hi: u64) {
+    if !(y >= g.south && y <= g.north) { return }
+    let rb = g.row_below(y)
+    if rb == 0 { return }
+    let r = rb - 1
+    if r >= g.rows || g.lat(r) != y { return }
+    let a = if x0 < x1 { x0 } else { x1 }
+    let b = if x0 < x1 { x1 } else { x0 }
+    let first = g.col_after(a)
+    if first > 0 && g.lon(first - 1) == a { first -= 1 }
+    let last = g.col_after(b)
+    if first >= last { return }
+    for c in first..last { flip[r * g.cols + c] = flip[r * g.cols + c] | 2 }
+    if r < lo { lo = r }
+    if r + 1 > hi { hi = r + 1 }
+}
+
 /// Toggles the first cell right of the edge on every row centre it crosses; a prefix XOR along the
-/// row then gives even-odd containment. No sorting, no geometry objects.
+/// row then gives even-odd containment. Cell centres exactly on the edge are marked as boundary.
+/// No sorting, no geometry objects.
 @overflow(wrap)
 fn toggle_edge(g: Grid, x0: f64, y0: f64, x1: f64, y1: f64, mut flip: Vec<u8>, mut lo: u64, mut hi: u64) {
-    if y0 == y1 { return }
+    if y0 == y1 {
+        mark_horizontal(g, x0, x1, y0, mut flip, mut lo, mut hi)
+        return
+    }
     let top = if y0 > y1 { y0 } else { y1 }
     let bot = if y0 > y1 { y1 } else { y0 }
     if bot >= g.north || top <= g.south { return }
@@ -39,8 +95,10 @@ fn toggle_edge(g: Grid, x0: f64, y0: f64, x1: f64, y1: f64, mut flip: Vec<u8>, m
     let last = g.row_below(bot)
     for r in first..last {
         let y = g.lat(r)
-        let c = g.col_after(x0 + (y - y0) * (x1 - x0) / (y1 - y0))
+        let x = x0 + (y - y0) * (x1 - x0) / (y1 - y0)
+        let c = g.col_after(x)
         if c < g.cols { flip[r * g.cols + c] = flip[r * g.cols + c] ^ 1 }
+        if c > 0 && g.lon(c - 1) == x { flip[r * g.cols + c - 1] = flip[r * g.cols + c - 1] | 2 }
     }
     if last > first {
         if first < lo { lo = first }
@@ -48,10 +106,14 @@ fn toggle_edge(g: Grid, x0: f64, y0: f64, x1: f64, y1: f64, mut flip: Vec<u8>, m
     }
 }
 
+/// Reads one linear ring, implicitly closing it when its last position differs from the first.
+/// Fails `Error.ShortRing` for a ring with fewer than 3 positions.
 @overflow(wrap)
-fn ring(mut p: std.json.Pull, g: Grid, mut flip: Vec<u8>, mut lo: u64, mut hi: u64) -> u64 fails { std.json.Bad } {
+fn ring(mut p: std.json.Pull, g: Grid, mut flip: Vec<u8>, mut lo: u64, mut hi: u64) -> u64 fails { std.json.Bad, Error } {
     p.enter_array()?
     let n: u64 = 0
+    let first_x: f64 = 0.0
+    let first_y: f64 = 0.0
     let px: f64 = 0.0
     let py: f64 = 0.0
     while p.next_elem_kind()? is .Some(_) {
@@ -61,16 +123,26 @@ fn ring(mut p: std.json.Pull, g: Grid, mut flip: Vec<u8>, mut lo: u64, mut hi: u
         let _ = p.next_elem_kind()?
         let y = p.read_f64()?
         while p.next_elem_kind()? is .Some(_) { p.skip_value()? }
-        if n > 0 { toggle_edge(g, px, py, x, y, mut flip, mut lo, mut hi) }
+        mark_point(g, x, y, mut flip, mut lo, mut hi)
+        if n == 0 {
+            first_x = x
+            first_y = y
+        } else {
+            toggle_edge(g, px, py, x, y, mut flip, mut lo, mut hi)
+        }
         px = x
         py = y
         n += 1
+    }
+    if n < 3 { fail .ShortRing { points: n } }
+    if px != first_x || py != first_y {
+        toggle_edge(g, px, py, first_x, first_y, mut flip, mut lo, mut hi)
     }
     n
 }
 
 @overflow(wrap)
-fn polygon(mut p: std.json.Pull, g: Grid, mut flip: Vec<u8>, mut out: [u8]) -> u64 fails { std.json.Bad } {
+fn polygon(mut p: std.json.Pull, g: Grid, mut flip: Vec<u8>, mut out: [u8]) -> u64 fails { std.json.Bad, Error } {
     let lo = g.rows
     let hi: u64 = 0
     let n: u64 = 0
@@ -79,39 +151,105 @@ fn polygon(mut p: std.json.Pull, g: Grid, mut flip: Vec<u8>, mut out: [u8]) -> u
     for r in lo..hi {
         let inside: u8 = 0
         for at in r * g.cols..(r + 1) * g.cols {
-            inside = inside ^ flip[at]
+            let f = flip[at]
+            inside = inside ^ (f & 1)
             flip[at] = 0
-            out[at] = out[at] | inside
+            if inside == 1 && (f & 2) == 0 { out[at] = out[at] | 1 }
         }
     }
     n
 }
 
-/// Rasterises every (Multi)Polygon of a GeoJSON FeatureCollection into `out` (1 = cell centre
-/// inside) in one pass over the bytes. Returns the vertex count.
-pub fn geojson_mask(src: [u8], g: Grid, mut out: [u8]) -> u64 fails { std.json.Bad } {
-    let flip: Vec<u8> = Vec.filled(g.rows * g.cols, 0u8)
-    let p = std.json.Pull.new(src)
-    let n: u64 = 0
-    p.enter_object()?
-    while p.next_field_key()? is .Some(key) {
-        if !key.eq("features") { p.skip_value()?; continue }
+/// Rasterises the `Polygon` and `MultiPolygon` features of one geometry object in `raw`,
+/// independently of field order. Other geometry types burn nothing.
+@overflow(wrap)
+fn geometry(raw: [u8], g: Grid, mut flip: Vec<u8>, mut out: [u8]) -> u64 fails { std.json.Bad, Error } {
+    let c = std.json.Cursor.new(raw)
+    if !(c.kind()? is .Object) { return 0 }
+    let ty = match c.opt_field("type")? {
+        .Some(t) => match t.kind()? {
+            .Str => t.as_str_raw()?,
+            .Null | .Bool | .Number | .Array | .Object => return 0,
+        },
+        .None => return 0,
+    }
+    if ty.eq("Polygon") {
+        let coords = match c.opt_field("coordinates")? { .Some(v) => v, .None => return 0 }
+        let p = coords.to_pull()?
+        return polygon(mut p, g, mut flip, mut out)?
+    }
+    if ty.eq("MultiPolygon") {
+        let coords = match c.opt_field("coordinates")? { .Some(v) => v, .None => return 0 }
+        let p = coords.to_pull()?
         p.enter_array()?
-        while p.next_elem_kind()? is .Some(_) {
-            p.enter_object()?
-            while p.next_field_key()? is .Some(fk) {
-                if !fk.eq("geometry") || !(p.peek_kind()? is .Object) { p.skip_value()?; continue }
-                p.enter_object()?
-                let multi = false
-                while p.next_field_key()? is .Some(gk) {
-                    if gk.eq("type") { multi = p.read_str_raw()?.eq("MultiPolygon") }
-                    else if gk.eq("coordinates") {
-                        if multi {
-                            p.enter_array()?
-                            while p.next_elem_kind()? is .Some(_) { n += polygon(mut p, g, mut flip, mut out)? }
-                        } else { n += polygon(mut p, g, mut flip, mut out)? }
-                    } else { p.skip_value()? }
-                }
+        let n: u64 = 0
+        while p.next_elem_kind()? is .Some(_) { n += polygon(mut p, g, mut flip, mut out)? }
+        return n
+    }
+    0
+}
+
+/// `g.rows * g.cols`, refusing overflow with `Error.GridOverflow`.
+@overflow(wrap)
+fn grid_cells(g: Grid) -> u64 fails { Error } {
+    if g.rows != 0 && g.cols > std.u64.MAX / g.rows { fail .GridOverflow }
+    g.rows * g.cols
+}
+
+/// Rasterises every `Polygon` and `MultiPolygon` feature of a GeoJSON FeatureCollection into
+/// `out`, in row-major order with the north row first. A cell is `1` when its centre is strictly
+/// inside a polygon (even-odd across rings, so holes subtract and separate polygons union) and
+/// each burned cell ORs bit 0 into `out`; cells not burned are left unchanged. Returns the total
+/// number of coordinate positions read from the burned polygon rings.
+///
+/// Cell centres exactly on an edge or vertex are outside, matching Shapely's `contains`; this
+/// includes hole boundaries. Rings whose last position differs from the first are implicitly
+/// closed; a ring with fewer than 3 positions fails `Error.ShortRing`. Only features whose
+/// non-null geometry has `"type": "Polygon"` or `"MultiPolygon"` burn cells; other geometry types
+/// (Point, MultiPoint, LineString, MultiLineString, GeometryCollection), null geometry and
+/// features without a geometry object are skipped. Feature members may appear in any order.
+///
+/// The root JSON value must be a FeatureCollection object with a `features` array; any other root
+/// (a bare geometry or Feature, an array, or a non-object) fails `Error.NotFeatureCollection`.
+/// A feature collection with no polygon features returns `0` and leaves `out` unchanged.
+///
+/// `g` bounds and geometry coordinates use the same units (normally degrees) and `g.rows`/`g.cols`
+/// must be the grid dimensions. `out.len()` must equal `g.rows * g.cols`, otherwise the call fails
+/// `Error.OutputSize` with `got` and `want` before parsing. A zero-cell grid with empty `out` is
+/// valid and burns nothing. NaN or infinite grid bounds or coordinates are not rejected; ordinary
+/// `f64` comparisons then leave affected cells outside or partially filled.
+@overflow(wrap)
+pub fn geojson_mask(src: [u8], g: Grid, mut out: [u8]) -> u64 fails { Error, std.json.Bad } {
+    let cells = grid_cells(g)?
+    if out.len() != cells { fail .OutputSize { got: out.len(), want: cells } }
+    let root = std.json.Cursor.new(src)
+    if !(root.kind()? is .Object) { fail .NotFeatureCollection }
+    let type_cursor = match root.opt_field("type")? {
+        .Some(t) => t,
+        .None => fail .NotFeatureCollection,
+    }
+    match type_cursor.kind()? {
+        .Str => {},
+        .Null | .Bool | .Number | .Array | .Object => fail .NotFeatureCollection,
+    }
+    if !type_cursor.as_str_raw()?.eq("FeatureCollection") { fail .NotFeatureCollection }
+    let features = match root.opt_field("features")? {
+        .Some(f) => f,
+        .None => fail .NotFeatureCollection,
+    }
+    if !(features.kind()? is .Array) { fail .NotFeatureCollection }
+    let flip: Vec<u8> = Vec.filled(cells, 0u8)
+    let p = features.to_pull()?
+    let n: u64 = 0
+    p.enter_array()?
+    while p.next_elem_kind()? is .Some(_) {
+        p.enter_object()?
+        while p.next_field_key()? is .Some(fk) {
+            if fk.eq("geometry") && (p.peek_kind()? is .Object) {
+                let raw = p.read_raw()?
+                n += geometry(raw, g, mut flip, mut out)?
+            } else {
+                p.skip_value()?
             }
         }
     }

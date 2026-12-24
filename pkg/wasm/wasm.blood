@@ -187,7 +187,11 @@ pub fn x_tiff_read(d: [u8], nodata: f32, mut out: [f32]) -> u32 {
 pub fn x_geojson_mask(src: [u8], west: f64, south: f64, east: f64, north: f64, rows: u32, cols: u32, mut out: [u8]) -> u32 {
     let g = geojson.Grid { west, south, east, north, rows: rows.to_u64(), cols: cols.to_u64() }
     if out.len() != g.rows * g.cols { return raster.NONE }
-    try { geojson.geojson_mask(src, g, mut out)?.to_u32() } catch { std.json.Bad { .. } => raster.NONE }
+    try {
+        geojson.geojson_mask(src, g, mut out)?.to_u32()
+    } catch {
+        geojson.Error.GridOverflow | geojson.Error.OutputSize { .. } | geojson.Error.NotFeatureCollection | geojson.Error.ShortRing { .. } | std.json.Bad { .. } => raster.NONE
+    }
 }
 
 @export("geo_utm")
