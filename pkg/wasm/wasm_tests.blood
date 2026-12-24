@@ -1,0 +1,37 @@
+namespace wasm.tests
+
+test "geo_nearest_line_batch writes distance line and nearest point" {
+    let points: Vec<f64> = [5.0, 0.0, 0.0, 5.0, 22.0, 3.0]
+    let coords: Vec<f64> = [0.0, 0.0, 10.0, 0.0, 20.0, 0.0, 20.0, 10.0]
+    let starts: Vec<u64> = [0u64, 2]
+    let dist: Vec<f64> = Vec.filled(3, 0.0f64)
+    let idx: Vec<u32> = Vec.filled(3, 0u32)
+    let near: Vec<f64> = Vec.filled(6, 0.0f64)
+    let code = wasm.x_nearest_line_batch(points, coords, starts, mut dist, mut idx, mut near)
+    assert code == 0
+    assert idx[0] == 0 && dist[0] == 0.0 && near[0] == 5.0 && near[1] == 0.0
+    assert idx[1] == 0 && dist[1] == 5.0 && near[2] == 0.0 && near[3] == 0.0
+    assert idx[2] == 1 && dist[2] == 2.0 && near[4] == 20.0 && near[5] == 3.0
+}
+
+test "geo_nearest_line_batch rejects malformed input" {
+    let coords: Vec<f64> = [0.0, 0.0, 10.0, 0.0]
+    let starts: Vec<u64> = [0u64]
+    let points: Vec<f64> = [5.0, 1.0]
+    let dist: Vec<f64> = Vec.filled(1, 0.0f64)
+    let idx: Vec<u32> = Vec.filled(1, 0u32)
+    let near: Vec<f64> = Vec.filled(2, 0.0f64)
+    let odd: Vec<f64> = [5.0]
+    assert wasm.x_nearest_line_batch(odd, coords, starts, mut dist, mut idx, mut near) == 0xffff_ffffu32
+    let short_near: Vec<f64> = Vec.filled(1, 0.0f64)
+    assert wasm.x_nearest_line_batch(points, coords, starts, mut dist, mut idx, mut short_near) == 0xffff_ffffu32
+    let nan_point: Vec<f64> = [std.f64.NAN, 0.0]
+    assert wasm.x_nearest_line_batch(nan_point, coords, starts, mut dist, mut idx, mut near) == 0xffff_ffffu32
+    let bad_coords: Vec<f64> = [0.0, 0.0, 1.0, 1.0, 2.0]
+    assert wasm.x_nearest_line_batch(points, bad_coords, starts, mut dist, mut idx, mut near) == 0xffff_ffffu32
+    let empty_points: Vec<f64> = []
+    let empty_dist: Vec<f64> = []
+    let empty_idx: Vec<u32> = []
+    let empty_near: Vec<f64> = []
+    assert wasm.x_nearest_line_batch(empty_points, coords, starts, mut empty_dist, mut empty_idx, mut empty_near) == 0
+}

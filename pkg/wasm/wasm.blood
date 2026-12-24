@@ -352,6 +352,48 @@ pub fn x_nearest_line(px: f64, py: f64, coords: [f64], starts: [u64], mut out: [
     }
 }
 
+/// Batch nearest-line queries: many flat `[x, y]` points against one set of lines. Validation
+/// and index construction happen once. Returns 0 on success and writes `dist[i]`, `idx[i]` and
+/// `near[2*i..2*i+2]` for each point; returns `0xffff_ffff` for malformed lines/starts, odd or
+/// non-finite points, or output buffers shorter than the point count.
+@export("geo_nearest_line_batch")
+pub fn x_nearest_line_batch(
+    points: [f64],
+    coords: [f64],
+    starts: [u64],
+    mut dist: [f64],
+    mut idx: [u32],
+    mut near: [f64],
+) -> u32 {
+    if points.len() % 2 != 0 { return 0xffff_ffffu32 }
+    let n = points.len() / 2
+    if dist.len() < n || idx.len() < n || near.len() < n * 2 { return 0xffff_ffffu32 }
+    for i in 0..points.len() {
+        if !points[i].is_finite() { return 0xffff_ffffu32 }
+    }
+    try {
+        let lines = vector.Lines.build(coords, starts)?
+        for i in 0..n {
+            let hit = lines.nearest(points[i * 2], points[i * 2 + 1])
+            dist[i] = hit.distance
+            idx[i] = hit.line.to_u32()
+            near[i * 2] = hit.x
+            near[i * 2 + 1] = hit.y
+        }
+        0u32
+    } catch {
+        vector.BadInput.Empty {}
+        | vector.BadInput.OddCoordinates { .. }
+        | vector.BadInput.NoLines {}
+        | vector.BadInput.BadStarts { .. }
+        | vector.BadInput.TooFewVertices { .. }
+        | vector.BadInput.BufferTooSmall { .. }
+        | vector.BadInput.BadTolerance {}
+        | vector.BadInput.NonFinite {}
+        => 0xffff_ffffu32
+    }
+}
+
 @export("geo_simplify")
 pub fn x_simplify(line: [f64], tolerance: f64, mut out: [f64]) -> u32 {
     try { vector.simplify(line, tolerance, mut out)?.to_u32() } catch {
@@ -423,7 +465,9 @@ pub fn root(flag: u32) -> u32 {
         let _ = x_skeleton(b, 1, 1, mut bb)
         let st: [u64; 1] = [0u64]
         let q: [f64; 2] = [0.0f64; 2]
+        let qd: [f64; 1] = [0.0f64; 1]
         let _ = x_nearest_line(0.0, 0.0, q, st, mut d)
+        let _ = x_nearest_line_batch(q, q, st, mut qd, mut u, mut d)
         let _ = x_simplify(q, 0.0, mut d)
         let _ = x_min_rotated_rect(q, mut d)
     }
