@@ -123,6 +123,7 @@ pub fn utm_inverse(zone: u32, south: bool, mut xy: [f64]) fails { BadUtm } {
 /// 33 <= lon < 42) exceptions. Longitudes outside [-180, 180] clamp to zones 1 and 60;
 /// latitude NaN gets the ordinary grid, longitude NaN gives zone 1.
 pub fn zone_for(lon: f64, lat: f64) -> u32 {
+    if lon.is_nan() { return 1 }
     let raw = ((lon + 180.0) / 6.0).floor()
     let zone = if raw < 0.0 { 1 } else if raw >= 60.0 { 60 } else { raw.to_u32() + 1 }
     if lat >= 56.0 && lat < 64.0 && lon >= 3.0 && lon < 12.0 {
