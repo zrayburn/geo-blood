@@ -316,26 +316,24 @@ fn blur_rows_border(z: [f64], rows: u64, cols: u64, weights: [f64], border: Bord
 fn blur_rows(z: [f64], rows: u64, cols: u64, weights: [f64], border: Border, mut out: [f64]) {
     let width = weights.len()
     let rad = (width - 1) / 2
-    let has_interior = rows > 2 * rad
-    let inner_start = if has_interior { rad } else { rows }
-    let inner_end = if has_interior { rows - rad } else { rows }
-    // Cells whose whole window is inside the grid need no border test.
-    for i in inner_start..inner_end {
-        let base = i * cols
-        let first = (i - rad) * cols
-        for c in 0..cols {
-            let acc: f64 = 0.0
-            let at = first + c
-            for j in 0..width {
-                acc += weights[j] * z[at + j * cols]
+    if rows > 2 * rad {
+        // Cells whose whole window is inside the grid need no border test.
+        for i in rad..rows - rad {
+            let base = i * cols
+            let first = (i - rad) * cols
+            for c in 0..cols {
+                let acc: f64 = 0.0
+                let at = first + c
+                for j in 0..width {
+                    acc += weights[j] * z[at + j * cols]
+                }
+                out[base + c] = acc
             }
-            out[base + c] = acc
         }
-    }
-    let top_end = if has_interior { rad } else { rows }
-    blur_rows_border(z, rows, cols, weights, border, mut out, 0, top_end)
-    if has_interior {
+        blur_rows_border(z, rows, cols, weights, border, mut out, 0, rad)
         blur_rows_border(z, rows, cols, weights, border, mut out, rows - rad, rows)
+    } else {
+        blur_rows_border(z, rows, cols, weights, border, mut out, 0, rows)
     }
 }
 
@@ -366,25 +364,23 @@ fn blur_cols_border(z: [f64], rows: u64, cols: u64, weights: [f64], border: Bord
 fn blur_cols(z: [f64], rows: u64, cols: u64, weights: [f64], border: Border, mut out: [f64]) {
     let width = weights.len()
     let rad = (width - 1) / 2
-    let has_interior = cols > 2 * rad
-    let inner_start = if has_interior { rad } else { cols }
-    let inner_end = if has_interior { cols - rad } else { cols }
-    // Cells whose whole window is inside the grid need no border test.
-    for r in 0..rows {
-        let base = r * cols
-        for c in inner_start..inner_end {
-            let acc: f64 = 0.0
-            let at = base + c - rad
-            for j in 0..width {
-                acc += weights[j] * z[at + j]
+    if cols > 2 * rad {
+        // Cells whose whole window is inside the grid need no border test.
+        for r in 0..rows {
+            let base = r * cols
+            for c in rad..cols - rad {
+                let acc: f64 = 0.0
+                let at = base + c - rad
+                for j in 0..width {
+                    acc += weights[j] * z[at + j]
+                }
+                out[base + c] = acc
             }
-            out[base + c] = acc
         }
-    }
-    let left_end = if has_interior { rad } else { cols }
-    blur_cols_border(z, rows, cols, weights, border, mut out, 0, left_end)
-    if has_interior {
+        blur_cols_border(z, rows, cols, weights, border, mut out, 0, rad)
         blur_cols_border(z, rows, cols, weights, border, mut out, cols - rad, cols)
+    } else {
+        blur_cols_border(z, rows, cols, weights, border, mut out, 0, cols)
     }
 }
 

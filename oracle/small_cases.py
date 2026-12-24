@@ -485,6 +485,14 @@ for title, (r, c), (sy, sx) in [
     z = np.round(wrng.normal(size=(r, c)) * 100.0, 3)
     gaussian_record(title, z, r, c, sy, sx, "reflect", "Reflect")
 
+# 9x11 with sigma=(0.6, 0.8) has rad=(2, 3), so rows > 2*rad_y and cols > 2*rad_x:
+# both axes exercise the interior fast path and its seam with the border loops.
+interior = np.round(wrng.normal(size=(9, 11)) * 100.0, 3)
+for mode, border in [("nearest", "Nearest"), ("reflect", "Reflect")]:
+    gaussian_record(
+        f"gaussian_filter matches scipy on 9x11 with sigma 0.6 by 0.8 and interior cells, mode {mode}",
+        interior, 9, 11, 0.6, 0.8, mode, border)
+
 br, bc = 5, 7
 bz = np.round(rng.normal(size=(br, bc)) * 50.0, 2)
 positions = [(0.0, 0.0), (0.5, 0.5), (1.25, 3.5), (3.9, 6.0), (4.0, 6.0),
