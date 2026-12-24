@@ -77,6 +77,70 @@ test "bilinear matches scipy map_coordinates order=1" {
     }
 }
 
+test "bilinear propagates NaN and Inf at the last row and column like scipy" {
+    let z: Vec<f64> = [1.0f64, 2.0, std.f64.NAN, 4.0, 5.0, 6.0, 7.0, std.f64.INFINITY, 9.0, std.f64.INFINITY, 11.0, 12.0]
+    let rs: Vec<f64> = [0.0f64, 0.0, 0.5, 0.0, 2.0, 2.0, 2.0, 1.5, 0.0, 2.5, 0.25]
+    let cs: Vec<f64> = [0.0f64, 0.5, 0.0, 3.0, 0.0, 1.0, 3.0, 2.5, 2.0, 1.0, 2.75]
+    let want: Vec<f64> = [1.0f64, 1.5, 3.0, std.f64.NAN, std.f64.NAN, std.f64.INFINITY, std.f64.NAN, std.f64.INFINITY, std.f64.NAN, 0.0, std.f64.NAN]
+    for i in 0..want.len() {
+        let got = raster.bilinear(z, 3, 4, rs[i], cs[i])?
+        let w = want[i]
+        if w.is_nan() {
+            assert got.is_nan()
+        } else if got != w {
+            assert (got - w).abs() <= 1e-9
+        }
+    }
+}
+
+test "bilinear propagates Inf on a 1x1 grid like scipy" {
+    let z: Vec<f64> = [std.f64.INFINITY]
+    let rs: Vec<f64> = [0.0f64]
+    let cs: Vec<f64> = [0.0f64]
+    let want: Vec<f64> = [std.f64.NAN]
+    for i in 0..want.len() {
+        let got = raster.bilinear(z, 1, 1, rs[i], cs[i])?
+        let w = want[i]
+        if w.is_nan() {
+            assert got.is_nan()
+        } else if got != w {
+            assert (got - w).abs() <= 1e-9
+        }
+    }
+}
+
+test "bilinear propagates Inf on a 1x2 grid like scipy" {
+    let z: Vec<f64> = [1.0f64, std.f64.INFINITY]
+    let rs: Vec<f64> = [0.0f64, 0.0, 0.0]
+    let cs: Vec<f64> = [0.0f64, 0.5, 1.0]
+    let want: Vec<f64> = [std.f64.NAN, std.f64.NAN, std.f64.NAN]
+    for i in 0..want.len() {
+        let got = raster.bilinear(z, 1, 2, rs[i], cs[i])?
+        let w = want[i]
+        if w.is_nan() {
+            assert got.is_nan()
+        } else if got != w {
+            assert (got - w).abs() <= 1e-9
+        }
+    }
+}
+
+test "bilinear propagates Inf on a 2x1 grid like scipy" {
+    let z: Vec<f64> = [1.0f64, std.f64.INFINITY]
+    let rs: Vec<f64> = [0.0f64, 0.5, 1.0]
+    let cs: Vec<f64> = [0.0f64, 0.0, 0.0]
+    let want: Vec<f64> = [std.f64.NAN, std.f64.NAN, std.f64.NAN]
+    for i in 0..want.len() {
+        let got = raster.bilinear(z, 2, 1, rs[i], cs[i])?
+        let w = want[i]
+        if w.is_nan() {
+            assert got.is_nan()
+        } else if got != w {
+            assert (got - w).abs() <= 1e-9
+        }
+    }
+}
+
 test "percentile matches numpy with linear interpolation" {
     let values: Vec<f64> = [65.162f64, 119.395, -34.843, 10.544, 56.905, -66.385, 144.336, 111.108, 41.101, 52.844, -28.737, 42.691, 110.39, -88.59, 0.023, 39.455, -30.921, 7.376, 47.556, -58.875, -146.51, -75.914, -14.617, 26.119, -5.083, -130.188, 56.434, -37.202, 87.657, -48.826, 14.965, -39.717, 82.242, 34.397, 68.235, -89.14, 26.591]
     let qs: Vec<f64> = [0.0f64, 1.0, 12.5, 25.0, 33.3, 50.0, 66.7, 75.0, 90.0, 100.0]

@@ -23,10 +23,19 @@ files: dict[str, list[str]] = {}
 def lit(a, kind):
     a = np.asarray(a).ravel()
     if kind in ("f64", "f32"):
-        cells = [f"std.{kind}.NAN" if np.isnan(v) else f"{float(v)!r}" for v in a]
+        cells = []
+        for v in a:
+            if np.isnan(v):
+                cells.append(f"std.{kind}.NAN")
+            elif np.isposinf(v):
+                cells.append(f"std.{kind}.INFINITY")
+            elif np.isneginf(v):
+                cells.append(f"-std.{kind}.INFINITY")
+            else:
+                cells.append(f"{float(v)!r}")
     else:
         cells = [str(int(v)) for v in a]
-    if not cells[0].startswith("std."):
+    if not cells[0].startswith(("std.", "-std.")):
         cells[0] += {"f64": "f64", "f32": "f32"}.get(kind, kind)
     return f"[{', '.join(cells)}]"
 
@@ -351,6 +360,50 @@ case("raster", "bilinear matches scipy map_coordinates order=1", [
     f"    let got = raster.bilinear(z, {br}, {bc}, rs[i], cs[i])?",
     "    assert (got - want[i]).abs() <= 1e-9",
     "}"])
+
+
+def bilinear_ieee_case(title, grid, positions):
+    grid = np.asarray(grid, dtype=np.float64)
+    r, c = grid.shape
+    ps = np.asarray(positions, dtype=np.float64)
+    rows_at = ps[:, 0]
+    cols_at = ps[:, 1]
+    want = ndimage.map_coordinates(grid, [rows_at, cols_at], order=1)
+    case("raster", title, [
+        f"let z: Vec<f64> = {lit(grid, 'f64')}",
+        f"let rs: Vec<f64> = {lit(rows_at, 'f64')}",
+        f"let cs: Vec<f64> = {lit(cols_at, 'f64')}",
+        f"let want: Vec<f64> = {lit(want, 'f64')}",
+        "for i in 0..want.len() {",
+        f"    let got = raster.bilinear(z, {r}, {c}, rs[i], cs[i])?",
+        "    let w = want[i]",
+        "    if w.is_nan() {",
+        "        assert got.is_nan()",
+        "    } else if got != w {",
+        "        assert (got - w).abs() <= 1e-9",
+        "    }",
+        "}"])
+    return want
+
+
+want = bilinear_ieee_case(
+    "bilinear propagates NaN and Inf at the last row and column like scipy",
+    [[1.0, 2.0, np.nan, 4.0], [5.0, 6.0, 7.0, np.inf], [9.0, np.inf, 11.0, 12.0]],
+    [(0.0, 0.0), (0.0, 0.5), (0.5, 0.0), (0.0, 3.0), (2.0, 0.0), (2.0, 1.0),
+     (2.0, 3.0), (1.5, 2.5), (0.0, 2.0), (2.5, 1.0), (0.25, 2.75)])
+assert np.isnan(want).any() and np.isposinf(want).any() and np.isfinite(want).any()
+bilinear_ieee_case(
+    "bilinear propagates Inf on a 1x1 grid like scipy",
+    [[np.inf]],
+    [(0.0, 0.0)])
+bilinear_ieee_case(
+    "bilinear propagates Inf on a 1x2 grid like scipy",
+    [[1.0, np.inf]],
+    [(0.0, 0.0), (0.0, 0.5), (0.0, 1.0)])
+bilinear_ieee_case(
+    "bilinear propagates Inf on a 2x1 grid like scipy",
+    [[1.0], [np.inf]],
+    [(0.0, 0.0), (0.5, 0.0), (1.0, 0.0)])
 
 pct_qs = np.array([0.0, 1.0, 12.5, 25.0, 33.3, 50.0, 66.7, 75.0, 90.0, 100.0], dtype=np.float64)
 for title, values in [

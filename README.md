@@ -47,7 +47,8 @@ indices where SciPy 1.17.1 returns distances to an implicit cell at row -1, colu
 absolute for Gaussian blur and bilinear sampling, and `1e-12` absolute for percentiles. A sigma at or below
 `1e-15` skips its axis; negative or non-finite sigmas, a percentile `q` outside `0..=100`, and an empty percentile
 sample fail with `raster.BadShape`. Any NaN in percentile input returns NaN like `numpy.percentile` (not
-`nanpercentile`), and bilinear returns `0.0` outside the grid or for non-finite coordinates like SciPy's `cval`.
+`nanpercentile`), and bilinear returns `0.0` outside the grid or for non-finite coordinates like SciPy's `cval`,
+while NaN or infinite cells propagate through zero-weight corners as NaN.
 
 Reading a window of a large GeoTIFF without loading the whole file: the caller fetches the header
 prefix, then only the byte ranges of the tiles the window touches.

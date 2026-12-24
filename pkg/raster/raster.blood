@@ -356,10 +356,13 @@ pub fn gaussian_filter(z: [f64], rows: u64, cols: u64, sigma_y: f64, sigma_x: f6
 /// `z` is row-major, north row first, in any unit; `row` and `col` are zero-based fractional
 /// coordinates in cells (`(0, 0)` is the north-west cell centre). The result is in `z`'s unit.
 /// A position outside `[0, rows - 1]` by `[0, cols - 1]`, a NaN or an infinite coordinate, or any
-/// position on an empty grid returns `0.0`, like SciPy's `cval`. NaN or infinite cell values
-/// propagate through the four weighted corners exactly as SciPy's `0 * NaN` sums do.
-/// `BadShape.Length` is returned when `z.len()` is not `rows * cols` (buffer `"z"`); shapes whose
-/// `rows * cols` overflows or exceeds `u32.MAX` are refused.
+/// position on an empty grid returns `0.0`, like SciPy's `cval`. `BadShape.Length` is returned
+/// when `z.len()` is not `rows * cols` (buffer `"z"`); shapes whose `rows * cols` overflows or
+/// exceeds `u32.MAX` are refused. Every in-grid coordinate multiplies all four corners
+/// unconditionally: at the last row or column the lower index is clamped to `n - 2` so the
+/// previous cell carries weight zero, and a length-1 axis uses its only cell for both indices.
+/// NaN or infinite cells therefore propagate as NaN even through a zero weight, exactly like
+/// SciPy's order-1 `map_coordinates`.
 ///
 /// Recorded reference cases match SciPy 1.17.1 to within `1e-9` absolute for `f64` grids.
 @overflow(wrap)
@@ -370,16 +373,18 @@ pub fn bilinear(z: [f64], rows: u64, cols: u64, row: f64, col: f64) -> f64 fails
     let max_r = (rows - 1).to_f64()
     let max_c = (cols - 1).to_f64()
     if !(row >= 0.0 && row <= max_r && col >= 0.0 && col <= max_c) { return 0.0 }
-    let r0 = row.floor().to_u64()
-    let c0 = col.floor().to_u64()
-    let fr = row - r0.to_f64()
-    let fc = col - c0.to_f64()
-    let r1 = r0 + 1
-    let c1 = c0 + 1
+    let rf = row.floor().to_u64()
+    let cf = col.floor().to_u64()
+    let r0 = if rows == 1 { 0 } else if rf + 1 < rows { rf } else { rows - 2 }
+    let r1 = if rows == 1 { 0 } else { r0 + 1 }
+    let c0 = if cols == 1 { 0 } else if cf + 1 < cols { cf } else { cols - 2 }
+    let c1 = if cols == 1 { 0 } else { c0 + 1 }
+    let fr = if rows == 1 { 0.0 } else { row - r0.to_f64() }
+    let fc = if cols == 1 { 0.0 } else { col - c0.to_f64() }
     let v00 = z[r0 * cols + c0]
-    let v01 = if c1 < cols { z[r0 * cols + c1] } else { 0.0 }
-    let v10 = if r1 < rows { z[r1 * cols + c0] } else { 0.0 }
-    let v11 = if r1 < rows && c1 < cols { z[r1 * cols + c1] } else { 0.0 }
+    let v01 = z[r0 * cols + c1]
+    let v10 = z[r1 * cols + c0]
+    let v11 = z[r1 * cols + c1]
     let top = (1.0 - fc) * v00 + fc * v01
     let bot = (1.0 - fc) * v10 + fc * v11
     (1.0 - fr) * top + fr * bot
