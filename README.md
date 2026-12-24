@@ -40,6 +40,29 @@ raster.edt(mask, 2, 3, 30.0, 20.0, mut dist, mut nearest)?
 `u32.MAX`; empty grids with empty buffers return at once. With no zero cell, `edt` writes `+inf` distances and
 `raster.NONE` indices where SciPy 1.17.1 returns distances to an implicit cell at row -1, column 0.
 
+Reading a window of a large GeoTIFF without loading the whole file: the caller fetches the header
+prefix, then only the byte ranges of the tiles the window touches.
+
+```blood
+// `head` is the first bytes of the file; fetch more if open_prefix asks.
+let opened = try { geotiff.Tiff.open_prefix(head)? } catch { e => return }
+match opened {
+    .NeedMore { bytes } => { /* fetch at least `bytes` bytes and retry */ }
+    .Ready(t) => {
+        let tiles = t.window_tiles(head, row, col, rows, cols)?
+        let out: Vec<f32> = Vec.filled(rows * cols, 0.0f32)
+        for tile in tiles {
+            if tile.sparse {
+                t.decode_tile(tile, [], row, col, rows, cols, -9999.0, mut out)?
+            } else {
+                // fetch file[tile.offset .. tile.offset + tile.length] into `bytes`
+                t.decode_tile(tile, bytes, row, col, rows, cols, -9999.0, mut out)?
+            }
+        }
+    }
+}
+```
+
 ## Develop
 
 ```sh

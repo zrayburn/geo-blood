@@ -1,12 +1,40 @@
 namespace geotiff.tests
 
-/// Calls open, and read when open succeeds, without expecting either to succeed: a malformed
-/// file must return or fail with a BadTiff case, never trap.
+/// Calls open, open_prefix and (for small grids) read, without expecting any to succeed: a
+/// malformed file must return or fail with a BadTiff case, never trap.
 priv fn check_file(file: [u8]) {
+    match try { geotiff.Tiff.open_prefix(file)? } {
+        .Ok(.Ready(_)) => {},
+        .Ok(.NeedMore { .. }) => {},
+        .Err(_) => {},
+    }
     let t = match try { geotiff.Tiff.open(file)? } {
         .Ok(t) => t,
         .Err(_) => return,
     }
+    match try { t.window_tiles(file, 0, 0, 1, 1)? } {
+        .Ok(tiles) => {
+            if t.tile_w <= 256 && t.tile_h <= 256 {
+                for tile in tiles {
+                    let out: Vec<f32> = Vec.filled(1, 0.0f32)
+                    if tile.sparse {
+                        match try { t.decode_tile(tile, [], 0, 0, 1, 1, 0.0, mut out)? } {
+                            .Ok(_) => {},
+                            .Err(_) => {},
+                        }
+                    } else if tile.offset <= file.len() && tile.length <= file.len() - tile.offset {
+                        let end = tile.offset + tile.length
+                        match try { t.decode_tile(tile, file[tile.offset..end], 0, 0, 1, 1, 0.0, mut out)? } {
+                            .Ok(_) => {},
+                            .Err(_) => {},
+                        }
+                    }
+                }
+            }
+        }
+        .Err(_) => {},
+    }
+    if t.width > 256 || t.height > 256 { return }
     let out: Vec<f32> = Vec.filled(t.width * t.height, 0.0f32)
     match try { t.read(file, -1234.5, mut out)? } {
         .Ok(_) => {},
@@ -18,6 +46,11 @@ priv fn check_file(file: [u8]) {
 pub fn check_truncations(file: [u8]) {
     for n in 0..=file.len() {
         check_file(file[0..n])
+        match try { geotiff.Tiff.open_prefix(file[0..n])? } {
+            .Ok(.NeedMore { bytes }) => assert bytes > n,
+            .Ok(.Ready(_)) => {},
+            .Err(_) => assert false,
+        }
     }
 }
 
@@ -126,4 +159,551 @@ test "a valid tiny strip reads and a wrong output size is OutputSize" {
         .Ok(_) => assert false,
         .Err(e) => assert e == geotiff.BadTiff.OutputSize,
     }
+}
+
+priv fn put16e(mut v: Vec<u8>, x: u32, big: bool) {
+    if big {
+        v.push(((x >> 8) & 0xff).to_u8())
+        v.push((x & 0xff).to_u8())
+    } else {
+        v.push((x & 0xff).to_u8())
+        v.push(((x >> 8) & 0xff).to_u8())
+    }
+}
+
+priv fn put32e(mut v: Vec<u8>, x: u32, big: bool) {
+    if big {
+        put16e(mut v, x >> 16, big)
+        put16e(mut v, x & 0xffff, big)
+    } else {
+        put16e(mut v, x & 0xffff, big)
+        put16e(mut v, x >> 16, big)
+    }
+}
+
+priv fn put64e(mut v: Vec<u8>, x: u64, big: bool) {
+    let hi = (x >> 32).to_u32()
+    let lo = (x & 0xffff_ffff).to_u32()
+    if big {
+        put32e(mut v, hi, big)
+        put32e(mut v, lo, big)
+    } else {
+        put32e(mut v, lo, big)
+        put32e(mut v, hi, big)
+    }
+}
+
+priv fn put_f64e(mut v: Vec<u8>, x: f64, big: bool) {
+    put64e(mut v, std.f64.to_bits(x), big)
+}
+
+priv fn put_entry(mut v: Vec<u8>, tag: u32, kind: u32, count: u32, value: u32, big: bool) {
+    put16e(mut v, tag, big)
+    put16e(mut v, kind, big)
+    put32e(mut v, count, big)
+    if kind == 3 {
+        put16e(mut v, value, big)
+        put16e(mut v, 0, big)
+    } else {
+        put32e(mut v, value, big)
+    }
+}
+
+/// A complete directory whose tile tables lie past the end of the bytes, with the given
+/// compression and bit depth tags.
+priv fn unsupported_header(compression: u32, bits: u32) -> Vec<u8> {
+    let v: Vec<u8> = []
+    v.push(73u8)
+    v.push(73u8)
+    put16e(mut v, 42, false)
+    put32e(mut v, 8, false)
+    put16e(mut v, 6, false)
+    put_entry(mut v, 256, 4, 1, 9, false)
+    put_entry(mut v, 257, 4, 1, 7, false)
+    put_entry(mut v, 258, 3, 1, bits, false)
+    put_entry(mut v, 259, 3, 1, compression, false)
+    put_entry(mut v, 324, 4, 2, 200, false)
+    put_entry(mut v, 325, 4, 2, 204, false)
+    put32e(mut v, 0, false)
+    v
+}
+
+priv fn pixel_value(r: u32, c: u32, bits: u32) -> f32 {
+    let n = r.to_u64() * 1009 + c.to_u64() * 9173 + 123
+    if bits == 8 {
+        (n % 251).to_f32()
+    } else if bits == 16 {
+        (n % 65000).to_f32()
+    } else {
+        (n % 100000).to_f32() / 4.0
+    }
+}
+
+priv fn put_pixel(mut v: Vec<u8>, value: f32, bits: u32, big: bool) {
+    if bits == 8 {
+        v.push(value.to_u8())
+    } else if bits == 16 {
+        put16e(mut v, value.to_u32(), big)
+    } else {
+        put32e(mut v, std.f32.to_bits(value), big)
+    }
+}
+
+/// Builds a classic TIFF with deterministic pixels, optional GeoTIFF tags, and sparse tiles or
+/// strips selected by `sparse_mask` bit i (offset 0, byte count 0).
+priv fn make_tiff(
+    width: u32,
+    height: u32,
+    tile_w: u32,
+    tile_h: u32,
+    tiled: bool,
+    big: bool,
+    bits: u32,
+    format: u32,
+    sparse_mask: u64,
+    with_geo: bool,
+) -> Vec<u8> {
+    let tw: u32 = if tiled { tile_w } else { width }
+    let th: u32 = tile_h
+    let across: u32 = (width + tw - 1) / tw
+    let down: u32 = (height + th - 1) / th
+    let tiles: u32 = across * down
+    let bpp: u32 = bits / 8
+    let tile_bytes: u32 = tw * th * bpp
+    let entries: u32 = 7
+    if tiled { entries += 4 } else { entries += 3 }
+    if with_geo { entries += 2 }
+    let ifd_end: u32 = 14 + entries * 12
+    let cursor: u32 = ifd_end
+    let offsets_at = cursor
+    cursor += tiles * 4
+    let counts_at = cursor
+    cursor += tiles * 4
+    let scale_at = cursor
+    if with_geo { cursor += 24 }
+    let tie_at = cursor
+    if with_geo { cursor += 48 }
+    let pixel_start = cursor
+    let offsets: Vec<u32> = []
+    let counts: Vec<u32> = []
+    let pixel_cursor: u32 = pixel_start
+    for i in 0..tiles {
+        let sparse = if i < 64 { ((sparse_mask >> i) & 1u64) != 0 } else { false }
+        if sparse {
+            offsets.push(0)
+            counts.push(0)
+        } else {
+            offsets.push(pixel_cursor)
+            counts.push(tile_bytes)
+            pixel_cursor += tile_bytes
+        }
+    }
+    let v: Vec<u8> = []
+    if big {
+        v.push(77u8)
+        v.push(77u8)
+    } else {
+        v.push(73u8)
+        v.push(73u8)
+    }
+    put16e(mut v, 42, big)
+    put32e(mut v, 8, big)
+    put16e(mut v, entries, big)
+    put_entry(mut v, 256, 4, 1, width, big)
+    put_entry(mut v, 257, 4, 1, height, big)
+    put_entry(mut v, 258, 3, 1, bits, big)
+    put_entry(mut v, 259, 3, 1, 1, big)
+    put_entry(mut v, 262, 3, 1, 1, big)
+    if !tiled { put_entry(mut v, 273, 4, tiles, offsets_at, big) }
+    put_entry(mut v, 277, 3, 1, 1, big)
+    if !tiled {
+        put_entry(mut v, 278, 4, 1, tile_h, big)
+        put_entry(mut v, 279, 4, tiles, counts_at, big)
+    }
+    if tiled {
+        put_entry(mut v, 322, 4, 1, tile_w, big)
+        put_entry(mut v, 323, 4, 1, tile_h, big)
+        put_entry(mut v, 324, 4, tiles, offsets_at, big)
+        put_entry(mut v, 325, 4, tiles, counts_at, big)
+    }
+    put_entry(mut v, 339, 3, 1, format, big)
+    if with_geo {
+        put_entry(mut v, 33550, 12, 3, scale_at, big)
+        put_entry(mut v, 33922, 12, 6, tie_at, big)
+    }
+    put32e(mut v, 0, big)
+    for i in 0..tiles { put32e(mut v, offsets[i], big) }
+    for i in 0..tiles { put32e(mut v, counts[i], big) }
+    if with_geo {
+        put_f64e(mut v, 30.0, big)
+        put_f64e(mut v, 20.0, big)
+        put_f64e(mut v, 0.0, big)
+        put_f64e(mut v, 0.0, big)
+        put_f64e(mut v, 0.0, big)
+        put_f64e(mut v, 0.0, big)
+        put_f64e(mut v, -91.5, big)
+        put_f64e(mut v, 32.5, big)
+        put_f64e(mut v, 0.0, big)
+    }
+    for ty in 0..down {
+        for tx in 0..across {
+            let i = ty * across + tx
+            let sparse = if i < 64 { ((sparse_mask >> i) & 1u64) != 0 } else { false }
+            if sparse { continue }
+            for y in 0..th {
+                for x in 0..tw {
+                    let gr = ty * th + y
+                    let gc = tx * tw + x
+                    let val = if gr < height && gc < width { pixel_value(gr, gc, bits) } else { 0.0f32 }
+                    put_pixel(mut v, val, bits, big)
+                }
+            }
+        }
+    }
+    v
+}
+
+/// Decodes a window from its listed tiles in reverse order and compares every cell with `full`.
+priv fn check_window(
+    file: [u8],
+    t: geotiff.Tiff,
+    full: [f32],
+    row: u64,
+    col: u64,
+    rows: u64,
+    cols: u64,
+    nodata: f32,
+) fails { geotiff.BadTiff } {
+    let tiles = t.window_tiles(file, row, col, rows, cols)?
+    assert tiles.len() > 0
+    let out: Vec<f32> = Vec.filled(rows * cols, -777.0f32)
+    let i = tiles.len()
+    while i > 0 {
+        i -= 1
+        let tile = tiles[i]
+        if tile.sparse {
+            assert tile.offset == 0 && tile.length == 0
+            t.decode_tile(tile, [], row, col, rows, cols, nodata, mut out)?
+        } else {
+            assert tile.offset != 0 && tile.length != 0
+            let end = tile.offset + tile.length
+            t.decode_tile(tile, file[tile.offset..end], row, col, rows, cols, nodata, mut out)?
+        }
+    }
+    for r in 0..rows {
+        for c in 0..cols {
+            assert out[r * cols + c] == full[(row + r) * t.width + (col + c)]
+        }
+    }
+}
+
+priv fn check_windows(file: [u8], t: geotiff.Tiff, full: [f32], nodata: f32) fails { geotiff.BadTiff } {
+    check_window(file, t, full, 0, 0, t.height, t.width, nodata)?
+    check_window(file, t, full, 0, 0, 1, 1, nodata)?
+    check_window(file, t, full, t.height - 1, t.width - 1, 1, 1, nodata)?
+    let th = if t.tile_h < t.height { t.tile_h } else { t.height }
+    let tw = if t.tile_w < t.width { t.tile_w } else { t.width }
+    check_window(file, t, full, 0, 0, th, tw, nodata)?
+    if t.tile_h < t.height && t.tile_w < t.width {
+        let rh = if t.tile_h < t.height - t.tile_h { t.tile_h } else { t.height - t.tile_h }
+        let cw = if t.tile_w < t.width - t.tile_w { t.tile_w } else { t.width - t.tile_w }
+        check_window(file, t, full, t.tile_h, t.tile_w, rh, cw, nodata)?
+    }
+    let sr = if t.tile_h > 0 && t.tile_h - 1 < t.height { t.tile_h - 1 } else { 0 }
+    let sc = if t.tile_w > 0 && t.tile_w - 1 < t.width { t.tile_w - 1 } else { 0 }
+    let rr = if t.height - sr > t.tile_h + 1 { t.tile_h + 1 } else { t.height - sr }
+    let cc = if t.width - sc > t.tile_w + 1 { t.tile_w + 1 } else { t.width - sc }
+    check_window(file, t, full, sr, sc, rr, cc, nodata)?
+    let er = if t.height > 3 { t.height - 3 } else { 0 }
+    let ec = if t.width > 3 { t.width - 3 } else { 0 }
+    let erows = if t.height - er > 3 { 3 } else { t.height - er }
+    let ecols = if t.width - ec > 3 { 3 } else { t.width - ec }
+    check_window(file, t, full, er, ec, erows, ecols, nodata)?
+}
+
+priv fn check_fixture(
+    width: u32,
+    height: u32,
+    tile_w: u32,
+    tile_h: u32,
+    tiled: bool,
+    big: bool,
+    bits: u32,
+    format: u32,
+    sparse_mask: u64,
+    nodata: f32,
+) fails { geotiff.BadTiff } {
+    let file = make_tiff(width, height, tile_w, tile_h, tiled, big, bits, format, sparse_mask, true)
+    let t = geotiff.Tiff.open(file)?
+    assert t.width == width.to_u64()
+    assert t.height == height.to_u64()
+    assert t.bits == bits.to_u64()
+    assert t.west == -91.5
+    assert t.north == 32.5
+    let full: Vec<f32> = Vec.filled(t.width * t.height, 0.0f32)
+    t.read(file, nodata, mut full)?
+    check_windows(file, t, full, nodata)?
+}
+
+priv fn tile_error(t: geotiff.Tiff, d: [u8], row: u64, col: u64, rows: u64, cols: u64) -> Option<geotiff.BadTiff> {
+    match try { t.window_tiles(d, row, col, rows, cols)? } {
+        .Ok(_) => .None,
+        .Err(e) => .Some(e),
+    }
+}
+
+priv fn decode_error(
+    t: geotiff.Tiff,
+    tile: geotiff.Tile,
+    data: [u8],
+    row: u64,
+    col: u64,
+    rows: u64,
+    cols: u64,
+    mut out: [f32],
+) -> Option<geotiff.BadTiff> {
+    match try { t.decode_tile(tile, data, row, col, rows, cols, 0.0, mut out)? } {
+        .Ok(_) => .None,
+        .Err(e) => .Some(e),
+    }
+}
+
+test "windows match full reads for tiled and stripped files, both byte orders, 8/16/32 bits" {
+    check_fixture(9, 7, 4, 4, true, false, 8, 1, 0, -9999.0)?
+    check_fixture(9, 7, 9, 3, false, true, 8, 1, 0, -9999.0)?
+    check_fixture(9, 7, 4, 4, true, true, 16, 1, 0, -9999.0)?
+    check_fixture(9, 7, 9, 3, false, false, 16, 1, 0, -9999.0)?
+    check_fixture(9, 7, 4, 4, true, false, 16, 2, 0, -9999.0)?
+    check_fixture(9, 7, 4, 4, true, false, 32, 3, 0, -9999.0)?
+    check_fixture(9, 7, 9, 3, false, true, 32, 3, 0, -9999.0)?
+}
+
+priv fn prefix_need(d: [u8]) -> u64 {
+    match try { geotiff.Tiff.open_prefix(d)? } {
+        .Ok(.NeedMore { bytes }) => bytes,
+        .Ok(.Ready(_)) => 0,
+        .Err(_) => 0,
+    }
+}
+
+test "open_prefix reports needed bytes for header, directory, tag data and tables" {
+    let plain = make_tiff(9, 7, 4, 4, true, false, 8, 1, 0, false)
+    assert prefix_need(plain[0..0]) == 8
+    assert prefix_need(plain[0..7]) == 8
+    assert prefix_need(plain[0..8]) == 10
+    assert prefix_need(plain[0..9]) == 10
+    assert prefix_need(plain[0..10]) == 142
+    assert prefix_need(plain[0..141]) == 142
+    assert prefix_need(plain[0..142]) == 194
+    assert prefix_need(plain[0..193]) == 194
+    match try { geotiff.Tiff.open_prefix(plain[0..194])? } {
+        .Ok(.Ready(t)) => assert t.width == 9 && t.height == 7,
+        .Ok(.NeedMore { .. }) => assert false,
+        .Err(_) => assert false,
+    }
+    let geo = make_tiff(9, 7, 4, 4, true, false, 8, 1, 0, true)
+    assert prefix_need(geo[0..166]) == 290
+    assert prefix_need(geo[0..218]) == 290
+    assert prefix_need(geo[0..289]) == 290
+    match try { geotiff.Tiff.open_prefix(geo[0..290])? } {
+        .Ok(.Ready(t)) => {
+            assert t.width == 9 && t.height == 7
+            assert t.scale_x == 30.0 && t.scale_y == 20.0
+            assert t.west == -91.5 && t.north == 32.5
+        }
+        .Ok(.NeedMore { .. }) => assert false,
+        .Err(_) => assert false,
+    }
+    let ready_at: u64 = 0
+    for n in 0..=geo.len() {
+        match try { geotiff.Tiff.open_prefix(geo[0..n])? } {
+            .Ok(.NeedMore { bytes }) => {
+                assert ready_at == 0
+                assert bytes > n
+                assert bytes <= geo.len()
+            }
+            .Ok(.Ready(t)) => {
+                if ready_at == 0 { ready_at = n }
+                assert t.width == 9 && t.height == 7
+            }
+            .Err(_) => assert false,
+        }
+    }
+    assert ready_at == 290
+    let not_tiff: Vec<u8> = [88u8, 88, 42, 0, 8, 0, 0, 0]
+    match try { geotiff.Tiff.open_prefix(not_tiff)? } {
+        .Ok(_) => assert false,
+        .Err(e) => assert e == geotiff.BadTiff.NotTiff,
+    }
+    let bad_magic: Vec<u8> = [73u8, 73, 41, 0, 8, 0, 0, 0]
+    match try { geotiff.Tiff.open_prefix(bad_magic)? } {
+        .Ok(_) => assert false,
+        .Err(e) => assert e == geotiff.BadTiff.BadMagic,
+    }
+    let bad_compression: Vec<u8> = [73u8, 73, 42, 0, 8, 0, 0, 0, 1, 0, 3, 1, 4, 0, 1, 0, 0, 0, 2, 0, 0, 0]
+    match try { geotiff.Tiff.open_prefix(bad_compression)? } {
+        .Ok(_) => assert false,
+        .Err(e) => assert e == geotiff.BadTiff.UnsupportedCompression,
+    }
+    match try { geotiff.Tiff.open(geo[0..100])? } {
+        .Ok(_) => assert false,
+        .Err(_) => {},
+    }
+}
+
+test "open_prefix fails unsupported compression and bits before asking for more bytes" {
+    let bad_compression = unsupported_header(2, 8)
+    match try { geotiff.Tiff.open_prefix(bad_compression)? } {
+        .Ok(_) => assert false,
+        .Err(e) => assert e == geotiff.BadTiff.UnsupportedCompression,
+    }
+    match try { geotiff.Tiff.open(bad_compression)? } {
+        .Ok(_) => assert false,
+        .Err(e) => assert e == geotiff.BadTiff.UnsupportedCompression,
+    }
+    let bad_bits = unsupported_header(1, 7)
+    match try { geotiff.Tiff.open_prefix(bad_bits)? } {
+        .Ok(_) => assert false,
+        .Err(e) => assert e == geotiff.BadTiff.UnsupportedBits,
+    }
+    match try { geotiff.Tiff.open(bad_bits)? } {
+        .Ok(_) => assert false,
+        .Err(e) => assert e == geotiff.BadTiff.UnsupportedBits,
+    }
+}
+
+test "window errors are typed" {
+    let file = make_tiff(9, 7, 4, 4, true, false, 8, 1, 0, true)
+    let t = geotiff.Tiff.open(file)?
+    assert tile_error(t, file, 0, 0, 0, 1) == .Some(geotiff.BadTiff.BadWindow)
+    assert tile_error(t, file, 0, 0, 1, 0) == .Some(geotiff.BadTiff.BadWindow)
+    assert tile_error(t, file, 7, 0, 1, 1) == .Some(geotiff.BadTiff.BadWindow)
+    assert tile_error(t, file, 0, 9, 1, 1) == .Some(geotiff.BadTiff.BadWindow)
+    assert tile_error(t, file, 6, 0, 2, 1) == .Some(geotiff.BadTiff.BadWindow)
+    assert tile_error(t, file, 0, 8, 1, 2) == .Some(geotiff.BadTiff.BadWindow)
+    let tiles = t.window_tiles(file, 0, 0, 2, 3)?
+    let tile = tiles[0]
+    let end = tile.offset + tile.length
+    let data = file[tile.offset..end]
+    let wrong: Vec<f32> = Vec.filled(5, 0.0f32)
+    assert decode_error(t, tile, data, 0, 0, 2, 3, mut wrong) == .Some(geotiff.BadTiff.OutputSize)
+    let wrong2: Vec<f32> = Vec.filled(7, 0.0f32)
+    assert decode_error(t, tile, data, 0, 0, 2, 3, mut wrong2) == .Some(geotiff.BadTiff.OutputSize)
+    let good: Vec<f32> = Vec.filled(6, 0.0f32)
+    assert decode_error(t, tile, data, 0, 0, 2, 3, mut good) == .None
+    let short = file[tile.offset..end - 1]
+    let out: Vec<f32> = Vec.filled(6, 0.0f32)
+    assert decode_error(t, tile, short, 0, 0, 2, 3, mut out) == .Some(geotiff.BadTiff.BadTileBytes)
+    let long = file[tile.offset..end + 1]
+    let out2: Vec<f32> = Vec.filled(6, 0.0f32)
+    assert decode_error(t, tile, long, 0, 0, 2, 3, mut out2) == .Some(geotiff.BadTiff.BadTileBytes)
+    let empty: Vec<u8> = []
+    let out3: Vec<f32> = Vec.filled(6, 0.0f32)
+    assert decode_error(t, tile, empty, 0, 0, 2, 3, mut out3) == .Some(geotiff.BadTiff.BadTileBytes)
+    let bad_out: Vec<f32> = Vec.filled(6, 0.0f32)
+    assert decode_error(t, tile, data, 0, 0, 0, 3, mut bad_out) == .Some(geotiff.BadTiff.BadWindow)
+}
+
+test "a tile writes only the cells of the window it covers" {
+    let file = make_tiff(9, 7, 4, 4, true, false, 8, 1, 0, true)
+    let t = geotiff.Tiff.open(file)?
+    let full: Vec<f32> = Vec.filled(t.width * t.height, 0.0f32)
+    t.read(file, -9999.0, mut full)?
+    let row: u64 = 1
+    let col: u64 = 1
+    let rows: u64 = 5
+    let cols: u64 = 6
+    let tiles = t.window_tiles(file, row, col, rows, cols)?
+    let tile = tiles[1]
+    assert tile.tx == 1 && tile.ty == 0
+    let end = tile.offset + tile.length
+    let out: Vec<f32> = Vec.filled(rows * cols, -555.0f32)
+    t.decode_tile(tile, file[tile.offset..end], row, col, rows, cols, -9999.0, mut out)?
+    for r in 0..rows {
+        for c in 0..cols {
+            let gr = row + r
+            let gc = col + c
+            let inside = gr >= 1 && gr <= 3 && gc >= 4 && gc <= 6
+            if inside {
+                assert out[r * cols + c] == full[gr * t.width + gc]
+            } else {
+                assert out[r * cols + c] == -555.0
+            }
+        }
+    }
+    let outside: Vec<f32> = Vec.filled(12, -555.0f32)
+    t.decode_tile(tile, file[tile.offset..end], 4, 0, 3, 4, -9999.0, mut outside)?
+    for v in outside { assert v == -555.0 }
+}
+
+test "sparse tiles and strips are listed without bytes and fill nodata" {
+    let file = make_tiff(12, 10, 4, 4, true, false, 32, 3, 310, true)
+    let t = geotiff.Tiff.open(file)?
+    let full: Vec<f32> = Vec.filled(t.width * t.height, 0.0f32)
+    t.read(file, -9999.0, mut full)?
+    check_windows(file, t, full, -9999.0)?
+    let all = t.window_tiles(file, 0, 0, 10, 12)?
+    assert all.len() == 9
+    let sparse_count: u64 = 0
+    for tile in all { if tile.sparse { sparse_count += 1 } }
+    assert sparse_count == 5
+    let tiles = t.window_tiles(file, 4, 4, 2, 2)?
+    assert tiles.len() == 1
+    let tile = tiles[0]
+    assert tile.tx == 1 && tile.ty == 1 && tile.sparse && tile.offset == 0 && tile.length == 0
+    let out: Vec<f32> = Vec.filled(4, 0.0f32)
+    t.decode_tile(tile, [], 4, 4, 2, 2, -9999.0, mut out)?
+    for v in out { assert v == -9999.0 }
+    let partial: Vec<f32> = Vec.filled(9, -555.0f32)
+    t.decode_tile(tile, [], 3, 3, 3, 3, -9999.0, mut partial)?
+    for r in 0..3 {
+        for c in 0..3 {
+            let inside = r >= 1 && c >= 1
+            if inside { assert partial[r * 3 + c] == -9999.0 } else { assert partial[r * 3 + c] == -555.0 }
+        }
+    }
+    let strips = make_tiff(9, 7, 9, 3, false, true, 16, 1, 2, true)
+    let ts = geotiff.Tiff.open(strips)?
+    let full_s: Vec<f32> = Vec.filled(ts.width * ts.height, 0.0f32)
+    ts.read(strips, -1234.0, mut full_s)?
+    check_windows(strips, ts, full_s, -1234.0)?
+    let st = ts.window_tiles(strips, 3, 0, 3, 9)?
+    assert st.len() == 1 && st[0].sparse && st[0].tx == 0 && st[0].ty == 1
+    let sout: Vec<f32> = Vec.filled(27, 0.0f32)
+    ts.decode_tile(st[0], [], 3, 0, 3, 9, -1234.0, mut sout)?
+    for v in sout { assert v == -1234.0 }
+}
+
+test "images wider and taller than 8192 cells are accepted" {
+    let huge = make_tiff(9000, 8500, 2048, 2048, true, false, 8, 1, (1u64 << 25) - 1, true)
+    let t = geotiff.Tiff.open(huge)?
+    assert t.width == 9000 && t.height == 8500
+    match try { geotiff.Tiff.open_prefix(huge)? } {
+        .Ok(.Ready(tp)) => assert tp.width == 9000 && tp.height == 8500,
+        .Ok(.NeedMore { .. }) => assert false,
+        .Err(_) => assert false,
+    }
+    let tiles = t.window_tiles(huge, 8200, 8300, 100, 100)?
+    assert tiles.len() == 1
+    assert tiles[0].tx == 4 && tiles[0].ty == 4 && tiles[0].sparse
+    let out: Vec<f32> = Vec.filled(10000, 0.0f32)
+    t.decode_tile(tiles[0], [], 8200, 8300, 100, 100, -9999.0, mut out)?
+    for v in out { assert v == -9999.0 }
+    let crossing = t.window_tiles(huge, 8100, 8100, 200, 200)?
+    assert crossing.len() == 4
+    let wide = make_tiff(9000, 2, 4096, 2, true, false, 8, 1, 0, true)
+    let tw = geotiff.Tiff.open(wide)?
+    let full_w: Vec<f32> = Vec.filled(tw.width * tw.height, 0.0f32)
+    tw.read(wide, -9999.0, mut full_w)?
+    check_windows(wide, tw, full_w, -9999.0)?
+    let tall = make_tiff(2, 9000, 2, 4096, true, true, 16, 1, 0, true)
+    let tt = geotiff.Tiff.open(tall)?
+    let full_t: Vec<f32> = Vec.filled(tt.width * tt.height, 0.0f32)
+    tt.read(tall, -9999.0, mut full_t)?
+    check_windows(tall, tt, full_t, -9999.0)?
+}
+
+test "malformed synthetic files never trap in the window path" {
+    let file = make_tiff(9, 7, 4, 4, true, false, 8, 1, 0, true)
+    check_byte_flips(file)
 }
