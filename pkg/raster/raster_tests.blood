@@ -227,14 +227,29 @@ test "edt with no zero cell writes +inf and NONE as documented" {
 test "gaussian_filter skips tiny sigmas and accepts empty grids" {
     let z: Vec<f64> = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
     let out: Vec<f64> = Vec.filled(6, 0.0f64)
-    raster.gaussian_filter(z, 2, 3, 0.0, 0.0, mut out)?
-    assert out == z
-    raster.gaussian_filter(z, 2, 3, 1.0e-16, 0.0, mut out)?
-    assert out == z
     let empty: Vec<f64> = []
     let eout: Vec<f64> = []
-    for shape in [(0u64, 0u64), (0, 4), (3, 0)] {
-        raster.gaussian_filter(empty, shape.0, shape.1, 1.0, 2.0, mut eout)?
+    for border in [raster.Border.Reflect, raster.Border.Nearest] {
+        raster.gaussian_filter(z, 2, 3, 0.0, 0.0, border, mut out)?
+        assert out == z
+        raster.gaussian_filter(z, 2, 3, 1.0e-16, 0.0, border, mut out)?
+        assert out == z
+        for shape in [(0u64, 0u64), (0, 4), (3, 0)] {
+            raster.gaussian_filter(empty, shape.0, shape.1, 1.0, 2.0, border, mut eout)?
+        }
+    }
+}
+
+test "gaussian_filter keeps constants with both borders and wide kernels" {
+    for border in [raster.Border.Reflect, raster.Border.Nearest] {
+        let z: Vec<f64> = Vec.filled(6, 3.5f64)
+        let out: Vec<f64> = Vec.filled(6, 0.0f64)
+        raster.gaussian_filter(z, 2, 3, 3.0, 3.0, border, mut out)?
+        for v in out { assert (v - 3.5).abs() <= 1e-12 }
+        let one: Vec<f64> = [7.5]
+        let one_out: Vec<f64> = [0.0]
+        raster.gaussian_filter(one, 1, 1, 2.5, 2.5, border, mut one_out)?
+        assert (one_out[0] - 7.5).abs() <= 1e-12
     }
 }
 
@@ -242,7 +257,7 @@ test "gaussian_filter propagates NaN within the kernel window" {
     let z: Vec<f64> = Vec.filled(25, 1.0f64)
     z[12] = std.f64.NAN
     let out: Vec<f64> = Vec.filled(25, 0.0f64)
-    raster.gaussian_filter(z, 5, 5, 0.2, 0.2, mut out)?
+    raster.gaussian_filter(z, 5, 5, 0.2, 0.2, raster.Border.Nearest, mut out)?
     for r in 0..5 {
         for c in 0..5 {
             let dr: u64 = if r > 2 { r - 2 } else { 2 - r }
@@ -261,7 +276,7 @@ test "gaussian_filter refuses bad buffers, sigmas and huge kernels" {
     let out: Vec<f64> = Vec.filled(6, 0.0f64)
     let short: Vec<f64> = Vec.filled(5, 1.0f64)
     let bad = try {
-        raster.gaussian_filter(short, 2, 3, 1.0, 1.0, mut out)?
+        raster.gaussian_filter(short, 2, 3, 1.0, 1.0, raster.Border.Nearest, mut out)?
         false
     } catch {
         raster.BadShape.Length { buffer, got, want } => buffer == "z" && got == 5 && want == 6,
@@ -270,7 +285,7 @@ test "gaussian_filter refuses bad buffers, sigmas and huge kernels" {
     assert bad
     let short_out: Vec<f64> = Vec.filled(5, 0.0f64)
     let bad = try {
-        raster.gaussian_filter(z, 2, 3, 1.0, 1.0, mut short_out)?
+        raster.gaussian_filter(z, 2, 3, 1.0, 1.0, raster.Border.Nearest, mut short_out)?
         false
     } catch {
         raster.BadShape.Length { buffer, got, want } => buffer == "out" && got == 5 && want == 6,
@@ -280,7 +295,7 @@ test "gaussian_filter refuses bad buffers, sigmas and huge kernels" {
     let one: Vec<f64> = [1.0]
     let one_out: Vec<f64> = [0.0]
     let bad = try {
-        raster.gaussian_filter(one, 1, 1, -0.1, 1.0, mut one_out)?
+        raster.gaussian_filter(one, 1, 1, -0.1, 1.0, raster.Border.Nearest, mut one_out)?
         false
     } catch {
         raster.BadShape.SigmaInvalid { axis, sigma } => axis == "sigma_y" && sigma == -0.1,
@@ -288,7 +303,7 @@ test "gaussian_filter refuses bad buffers, sigmas and huge kernels" {
     }
     assert bad
     let bad = try {
-        raster.gaussian_filter(one, 1, 1, 1.0, std.f64.NAN, mut one_out)?
+        raster.gaussian_filter(one, 1, 1, 1.0, std.f64.NAN, raster.Border.Nearest, mut one_out)?
         false
     } catch {
         raster.BadShape.SigmaInvalid { axis, sigma } => axis == "sigma_x" && sigma.is_nan(),
@@ -296,7 +311,7 @@ test "gaussian_filter refuses bad buffers, sigmas and huge kernels" {
     }
     assert bad
     let bad = try {
-        raster.gaussian_filter(one, 1, 1, std.f64.INFINITY, 1.0, mut one_out)?
+        raster.gaussian_filter(one, 1, 1, std.f64.INFINITY, 1.0, raster.Border.Nearest, mut one_out)?
         false
     } catch {
         raster.BadShape.SigmaInvalid { axis, sigma } => axis == "sigma_y" && sigma == std.f64.INFINITY,
@@ -304,7 +319,7 @@ test "gaussian_filter refuses bad buffers, sigmas and huge kernels" {
     }
     assert bad
     let bad = try {
-        raster.gaussian_filter(one, 1, 1, std.f64.MAX, 1.0, mut one_out)?
+        raster.gaussian_filter(one, 1, 1, std.f64.MAX, 1.0, raster.Border.Nearest, mut one_out)?
         false
     } catch {
         raster.BadShape.FilterTooLarge => true,
@@ -314,7 +329,7 @@ test "gaussian_filter refuses bad buffers, sigmas and huge kernels" {
     let empty_z: Vec<f64> = []
     let empty_out: Vec<f64> = []
     let bad = try {
-        raster.gaussian_filter(empty_z, std.u64.MAX, 2, 1.0, 1.0, mut empty_out)?
+        raster.gaussian_filter(empty_z, std.u64.MAX, 2, 1.0, 1.0, raster.Border.Nearest, mut empty_out)?
         false
     } catch {
         raster.BadShape.GridOverflow => true,
@@ -322,7 +337,7 @@ test "gaussian_filter refuses bad buffers, sigmas and huge kernels" {
     }
     assert bad
     let bad = try {
-        raster.gaussian_filter(empty_z, 4294967296u64, 1, 1.0, 1.0, mut empty_out)?
+        raster.gaussian_filter(empty_z, 4294967296u64, 1, 1.0, 1.0, raster.Border.Nearest, mut empty_out)?
         false
     } catch {
         raster.BadShape.GridTooLarge => true,

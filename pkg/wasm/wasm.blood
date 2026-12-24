@@ -28,10 +28,13 @@ pub fn x_uniform(z: [f64], rows: u32, cols: u32, size_y: u32, size_x: u32, mut o
     }
 }
 
+/// Gaussian blur. `border` is 0 for reflect and 1 for nearest; any other value returns 1.
+/// Returns 0 on success and 1 when the shape, sigma, border or buffers are invalid.
 @export("geo_gaussian")
-pub fn x_gaussian(z: [f64], rows: u32, cols: u32, sigma_y: f64, sigma_x: f64, mut out: [f64]) -> u32 {
+pub fn x_gaussian(z: [f64], rows: u32, cols: u32, sigma_y: f64, sigma_x: f64, border: u32, mut out: [f64]) -> u32 {
+    let b = if border == 0 { raster.Border.Reflect } else if border == 1 { raster.Border.Nearest } else { return 1u32 }
     try {
-        raster.gaussian_filter(z, rows.to_u64(), cols.to_u64(), sigma_y, sigma_x, mut out)?
+        raster.gaussian_filter(z, rows.to_u64(), cols.to_u64(), sigma_y, sigma_x, b, mut out)?
         0u32
     } catch {
         raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => 1u32
@@ -393,7 +396,7 @@ pub fn root(flag: u32) -> u32 {
         let _ = x_edt(b, 1, 1, 1.0, 1.0, mut z, mut u)
         let _ = x_label8(b, 1, 1, mut s)
         let _ = x_uniform(z, 1, 1, 1, 1, mut o)
-        let _ = x_gaussian(z, 1, 1, 1.0, 1.0, mut o)
+        let _ = x_gaussian(z, 1, 1, 1.0, 1.0, 0, mut o)
         let _ = x_bilinear(z, 1, 1, 0.0, 0.0, mut o)
         let _ = x_percentiles(z, z, mut o)
         let _ = x_path(z, 1, 1, 1.0, 1.0, 0, 0, mut u)
