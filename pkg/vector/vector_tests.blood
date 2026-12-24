@@ -228,7 +228,11 @@ test "Lines.nearest matches nearest_line on random lines" {
     for l in 0..80u64 {
         starts.push(coords.len() / 2)
         state = step(state)
-        let nv: u64 = 2 + (state >> 8) % 9
+        let nv: u64 = if state % 4 == 0 {
+            25 + (state >> 8) % 36
+        } else {
+            2 + (state >> 8) % 9
+        }
         for v in 0..nv {
             state = step(state)
             let x = -500.0 + frac(state) * 1000.0
@@ -310,6 +314,77 @@ test "Lines.nearest breaks ties by first line and segment" {
     assert hit.x == 5.0 && hit.y == 1.0
 }
 
+test "Lines.nearest keeps earliest tie across multiple runs of one line" {
+    let coords: Vec<f64> = []
+    coords.push(10.0)
+    coords.push(1.0)
+    coords.push(11.0)
+    coords.push(1.0)
+    for i in 2..18u64 {
+        if i % 2 == 0 {
+            coords.push(1000.0)
+            coords.push(1000.0)
+        } else {
+            coords.push(-1000.0)
+            coords.push(1000.0)
+        }
+    }
+    coords.push(-1000.0)
+    coords.push(-1000.0)
+    coords.push(10.0)
+    coords.push(-1.0)
+    coords.push(11.0)
+    coords.push(-1.0)
+    let one: Vec<u64> = [0u64]
+    let index = vector.Lines.build(coords, one)?
+    let hit = index.nearest(10.5, 0.0)
+    assert hit.line == 0
+    assert (hit.distance - 1.0).abs() <= 1e-12
+    assert (hit.x - 10.5).abs() <= 1e-12 && (hit.y - 1.0).abs() <= 1e-12
+    let out: Vec<f64> = Vec.filled(2, 0.0f64)
+    let want = vector.nearest_line(10.5, 0.0, coords, one, mut out)?
+    assert want.1 == 0
+    assert (want.0 - hit.distance).abs() <= 1e-12
+    assert (out[0] - hit.x).abs() <= 1e-12 && (out[1] - hit.y).abs() <= 1e-12
+}
+
+test "Lines.nearest keeps tiny distances at huge and tiny scales" {
+    let huge: Vec<f64> = [
+        1.0e200, 100.0, 1.0e200, 101.0,
+        1.0e200, 1.0, 1.0e200, 2.0,
+    ]
+    let starts: Vec<u64> = [0u64, 2]
+    let huge_index = vector.Lines.build(huge, starts)?
+    let hit = huge_index.nearest(1.0e200, 0.0)
+    assert hit.line == 1
+    assert (hit.distance - 1.0).abs() <= 1e-12
+    assert hit.x == 1.0e200 && (hit.y - 1.0).abs() <= 1e-12
+    let mid = huge_index.nearest(1.0e200, 1.5)
+    assert mid.line == 1 && mid.distance.abs() <= 1e-12
+    assert (mid.x - 1.0e200).abs() <= 1.0e188 && (mid.y - 1.5).abs() <= 1e-12
+    let out: Vec<f64> = Vec.filled(2, 0.0f64)
+    let want_huge = vector.nearest_line(1.0e200, 0.0, huge, starts, mut out)?
+    assert want_huge.1 == 1
+    assert (want_huge.0 - 1.0).abs() <= 1e-12
+    assert (out[1] - 1.0).abs() <= 1e-12
+    let tiny: Vec<f64> = [
+        1.0, 1.0e-200, 2.0, 1.0e-200,
+        1.0, 0.0, 2.0, 0.0,
+    ]
+    let tiny_index = vector.Lines.build(tiny, starts)?
+    let at_zero = tiny_index.nearest(1.0, 0.0)
+    assert at_zero.line == 1 && at_zero.distance == 0.0
+    assert at_zero.x == 1.0 && at_zero.y == 0.0
+    let close = tiny_index.nearest(1.5, 2.0e-200)
+    assert close.line == 0
+    assert (close.distance - 1.0e-200).abs() <= 1.0e-210
+    assert (close.x - 1.5).abs() <= 1e-12 && (close.y - 1.0e-200).abs() <= 1.0e-210
+    let want_tiny = vector.nearest_line(1.5, 2.0e-200, tiny, starts, mut out)?
+    assert want_tiny.1 == 0
+    assert (want_tiny.0 - close.distance).abs() <= 1.0e-210
+    assert (out[1] - 1.0e-200).abs() <= 1.0e-210
+}
+
 test "Lines.build rejects bad input once" {
     let odd = try { vector.Lines.build([0.0, 0.0, 1.0], [0u64])?; 0u32 } catch {
         vector.BadInput.OddCoordinates { got } => got.to_u32(), _ => ?
@@ -357,6 +432,13 @@ test "Lines.nearest keeps extreme and mixed-scale queries finite" {
     assert hit.x.abs() <= 1.0e-200 && hit.y.abs() <= 1.0e-200
     let want_huge = vector.nearest_line(0.0, 1.0e308, huge, one, mut out)?
     assert (hit.distance - want_huge.0).abs() <= 1.0e298
+    let span: Vec<f64> = [-1.0e308, 0.0, 1.0e308, 0.0]
+    let span_index = vector.Lines.build(span, one)?
+    let span_hit = span_index.nearest(0.0, 1.0e308)
+    assert span_hit.line == 0
+    assert span_hit.distance.is_finite()
+    assert (span_hit.distance - 1.0e308).abs() <= 1.0e298
+    assert span_hit.x.abs() <= 1.0e292 && span_hit.y.abs() <= 1.0e292
     let tiny: Vec<f64> = [0.0, 0.0, 1.0e-200, 0.0]
     let tiny_index = vector.Lines.build(tiny, one)?
     let th = tiny_index.nearest(0.5e-200, 1.0e-200)

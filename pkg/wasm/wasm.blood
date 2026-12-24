@@ -331,7 +331,7 @@ pub fn x_nearest_line(px: f64, py: f64, coords: [f64], starts: [u64], mut out: [
     }
 }
 
-/// Batch nearest-line queries: many flat `[x, y]` points against one set of lines. Visibility
+/// Batch nearest-line queries: many flat `[x, y]` points against one set of lines. Validation
 /// and index construction happen once. Returns 0 on success and writes `dist[i]`, `idx[i]` and
 /// `near[2*i..2*i+2]` for each point; returns `0xffff_ffff` for malformed lines/starts, odd or
 /// non-finite points, or output buffers shorter than the point count.
