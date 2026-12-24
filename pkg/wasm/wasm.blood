@@ -46,7 +46,23 @@ pub fn x_geojson_mask(src: [u8], west: f64, south: f64, east: f64, north: f64, r
 }
 
 @export("geo_utm")
-pub fn x_utm(zone: u32, mut xy: [f64]) -> u32 { utm.utm_forward(zone, mut xy); 0 }
+pub fn x_utm(zone: u32, south: u32, mut xy: [f64]) -> u32 {
+    try { utm.utm_forward(zone, south != 0, mut xy)?; 0u32 } catch {
+        utm.BadUtm.Zone { .. } => 1,
+        utm.BadUtm.OddLength { .. } => 2,
+    }
+}
+
+@export("geo_utm_inverse")
+pub fn x_utm_inverse(zone: u32, south: u32, mut xy: [f64]) -> u32 {
+    try { utm.utm_inverse(zone, south != 0, mut xy)?; 0u32 } catch {
+        utm.BadUtm.Zone { .. } => 1,
+        utm.BadUtm.OddLength { .. } => 2,
+    }
+}
+
+@export("geo_zone_for")
+pub fn x_zone_for(lon: f64, lat: f64) -> u32 { utm.zone_for(lon, lat) }
 
 @export("geo_draw")
 pub fn x_draw(ops: [i32], pts: [i32], rows: u32, cols: u32, mut out: [u8]) -> u32 { draw.draw(ops, pts, rows, cols, mut out); 0 }
@@ -69,7 +85,9 @@ pub fn root(flag: u32) -> u32 {
         let _ = x_tiff_read(b, 0.0, mut f)
         let bb: [u8; 1] = [0u8]
         let _ = x_geojson_mask(b, 0.0, 0.0, 1.0, 1.0, 1, 1, mut bb)
-        let _ = x_utm(15, mut d)
+        let _ = x_utm(15, 0, mut d)
+        let _ = x_utm_inverse(15, 0, mut d)
+        let _ = x_zone_for(0.0, 0.0)
         let _ = x_draw(s, s, 1, 1, mut bb)
     }
     flag
