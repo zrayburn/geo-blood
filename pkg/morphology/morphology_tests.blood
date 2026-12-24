@@ -18,7 +18,7 @@ test "nonzero binary inputs are normalised and iterations=0 runs to convergence"
 }
 
 test "binary opening and closing match their erosion and dilation compositions" {
-    let mask: Vec<u8> = [0u8, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 1, 0, 1, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0]
+    let mask: Vec<u8> = [0u8, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 1, 1, 1, 1, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0]
     let tmp: Vec<u8> = Vec.filled(25, 0u8)
     let want: Vec<u8> = Vec.filled(25, 0u8)
     let got: Vec<u8> = Vec.filled(25, 0u8)
@@ -26,11 +26,17 @@ test "binary opening and closing match their erosion and dilation compositions" 
     morphology.dilate(tmp, 5, 5, 8, 1, mut want)?
     morphology.open(mask, 5, 5, 8, 1, mut got)?
     assert got == want
+    let opened = 0
+    for v in want { opened += v.to_u64() }
+    assert opened > 0
 
     morphology.dilate(mask, 5, 5, 4, 2, mut tmp)?
     morphology.erode(tmp, 5, 5, 4, 2, mut want)?
     morphology.close(mask, 5, 5, 4, 2, mut got)?
     assert got == want
+    let closed = 0
+    for v in want { closed += v.to_u64() }
+    assert closed > 0
 }
 
 test "fill_holes uses the default four-connected background" {

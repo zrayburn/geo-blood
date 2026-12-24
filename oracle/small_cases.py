@@ -611,6 +611,21 @@ for scipy_name, blood_name, conn, it in [
         f"morphology.{blood_name}(mask, 6, 8, {conn}, {it}, mut out)?",
         "assert out == want"])
 
+dmask = np.zeros((8, 8), np.uint8)
+dmask[1:7, 1:7] = 1
+dmask[1, 1] = 0
+for scipy_name, blood_name in [("binary_erosion", "erode"), ("binary_opening", "open")]:
+    for conn in [4, 8]:
+        structure = np.ones((3, 3), bool) if conn == 8 else None
+        for it in [1, 2]:
+            want = getattr(ndimage, scipy_name)(dmask, structure=structure, iterations=it).astype(np.uint8)
+            case("morphology", f"{blood_name} {conn}-connected iterations {it} matches scipy on a dense mask", [
+                f"let mask: Vec<u8> = {lit(dmask, 'u8')}",
+                f"let want: Vec<u8> = {lit(want, 'u8')}",
+                f"let out: Vec<u8> = Vec.filled({dmask.size}, 0u8)",
+                f"morphology.{blood_name}(mask, 8, 8, {conn}, {it}, mut out)?",
+                "assert out == want"])
+
 hmask = (mrng.random((7, 9)) < 0.52).astype(np.uint8)
 hwant = ndimage.binary_fill_holes(hmask).astype(np.uint8)
 case("morphology", "fill_holes matches scipy on a random mask", [
