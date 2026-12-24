@@ -91,9 +91,19 @@ fn tiff_code(e: geotiff.BadTiff) -> u32 {
     }
 }
 
+fn position_code(p: geotiff.Position) -> f64 {
+    match p {
+        geotiff.Position.Missing => 0.0,
+        geotiff.Position.NorthUp => 1.0,
+        geotiff.Position.NotNorthUp => 2.0,
+    }
+}
+
 /// Opens a TIFF from a prefix. Returns 0 and fills info with width, height, bits, west, north,
-/// scale_x, scale_y when ready; returns 16 and sets info[0] to the bytes needed when more input is
-/// required; otherwise a BadTiff code. Returns 17 if info has fewer than 7 entries.
+/// scale_x, scale_y when ready; if info has at least 8 entries, info[7] receives the placement
+/// state (0 missing, 1 north-up, 2 rotated/sheared/non-north-up). Returns 16 and sets info[0] to
+/// the bytes needed when more input is required; otherwise a BadTiff code. Returns 17 if info has
+/// fewer than 7 entries.
 @export("geo_tiff_open_prefix")
 pub fn x_tiff_open_prefix(d: [u8], mut info: [f64]) -> u32 {
     if info.len() < 7 { return 17 }
@@ -102,6 +112,7 @@ pub fn x_tiff_open_prefix(d: [u8], mut info: [f64]) -> u32 {
             .Ready(t) => {
                 info[0] = t.width.to_f64(); info[1] = t.height.to_f64(); info[2] = t.bits.to_f64()
                 info[3] = t.west; info[4] = t.north; info[5] = t.scale_x; info[6] = t.scale_y
+                if info.len() >= 8 { info[7] = position_code(t.position) }
                 0u32
             }
             .NeedMore { bytes } => {
@@ -168,12 +179,19 @@ pub fn x_tiff_decode_tile(
     } catch { e => tiff_code(e) }
 }
 
+/// Reads metadata and placement into info: width, height, bits, west, north, scale_x, scale_y keep
+/// their meanings (west/north/scales are 0 unless placement is north-up), and an 8th entry, when
+/// info has at least 8 entries, receives the placement state (0 missing, 1 north-up, 2
+/// rotated/sheared/non-north-up). Returns 0 on success, 17 if info has fewer than 7 entries, or a
+/// BadTiff code.
 @export("geo_tiff_info")
 pub fn x_tiff_info(d: [u8], mut info: [f64]) -> u32 {
+    if info.len() < 7 { return 17 }
     try {
         let t = geotiff.Tiff.open(d)?
         info[0] = t.width.to_f64(); info[1] = t.height.to_f64(); info[2] = t.bits.to_f64()
         info[3] = t.west; info[4] = t.north; info[5] = t.scale_x; info[6] = t.scale_y
+        if info.len() >= 8 { info[7] = position_code(t.position) }
         0u32
     } catch { e => tiff_code(e) }
 }

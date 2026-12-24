@@ -392,6 +392,67 @@ case("geotiff", "fills sparse float32 tiles with NoData as tifffile wrote them",
     "geotiff.tests.check_truncations(file)",
     "geotiff.tests.check_byte_flips(file)"])
 
+
+def matrix_reference_case(title, byteorder, matrix):
+    pixels = np.array([[10, 20, 30], [40, 50, 60]], dtype=np.uint8)
+    f = io.BytesIO()
+    tifffile.imwrite(f, pixels, photometric="minisblack", metadata=None, software=False,
+        byteorder=byteorder, extratags=[(34264, 12, 16, matrix, True)])
+    raw = f.getvalue()
+    with tifffile.TiffFile(io.BytesIO(raw)) as tf:
+        m = tf.pages[0].tags[34264].value
+    west, north, scale_x, scale_y = m[3], m[7], m[0], -m[5]
+    case("geotiff", title, [
+        f"let file: Vec<u8> = {lit(np.frombuffer(raw, np.uint8), 'u8')}",
+        f"let want: Vec<f32> = {lit(pixels, 'f32')}",
+        "let t = geotiff.Tiff.open(file)?",
+        "assert t.position == geotiff.Position.NorthUp",
+        f"assert (t.west - ({float(west)!r})).abs() <= 1e-12",
+        f"assert (t.north - ({float(north)!r})).abs() <= 1e-12",
+        f"assert (t.scale_x - ({float(scale_x)!r})).abs() <= 1e-12",
+        f"assert (t.scale_y - ({float(scale_y)!r})).abs() <= 1e-12",
+        "let out: Vec<f32> = Vec.filled(6, 0.0f32)",
+        "t.read(file, 0.0, mut out)?",
+        "assert out == want",
+        "geotiff.tests.check_truncations(file)",
+        "geotiff.tests.check_byte_flips(file)"])
+
+
+def tiepoint_reference_case(title, byteorder, scale, tie):
+    pixels = np.array([[10, 20, 30], [40, 50, 60]], dtype=np.uint8)
+    f = io.BytesIO()
+    tifffile.imwrite(f, pixels, photometric="minisblack", metadata=None, software=False,
+        byteorder=byteorder, extratags=[(33550, 12, 3, scale, True), (33922, 12, 6, tie, True)])
+    raw = f.getvalue()
+    with tifffile.TiffFile(io.BytesIO(raw)) as tf:
+        s = tf.pages[0].tags[33550].value
+        tp = tf.pages[0].tags[33922].value
+    west = tp[3] - tp[0] * s[0]
+    north = tp[4] + tp[1] * s[1]
+    case("geotiff", title, [
+        f"let file: Vec<u8> = {lit(np.frombuffer(raw, np.uint8), 'u8')}",
+        f"let want: Vec<f32> = {lit(pixels, 'f32')}",
+        "let t = geotiff.Tiff.open(file)?",
+        "assert t.position == geotiff.Position.NorthUp",
+        f"assert (t.west - ({float(west)!r})).abs() <= 1e-12",
+        f"assert (t.north - ({float(north)!r})).abs() <= 1e-12",
+        f"assert (t.scale_x - ({float(s[0])!r})).abs() <= 1e-12",
+        f"assert (t.scale_y - ({float(s[1])!r})).abs() <= 1e-12",
+        "let out: Vec<f32> = Vec.filled(6, 0.0f32)",
+        "t.read(file, 0.0, mut out)?",
+        "assert out == want",
+        "geotiff.tests.check_truncations(file)",
+        "geotiff.tests.check_byte_flips(file)"])
+
+
+for title, byteorder in [("reads a north-up ModelTransformation as tifffile wrote it", "<"),
+                         ("reads a north-up ModelTransformation in big-endian byte order", ">")]:
+    matrix_reference_case(title, byteorder,
+        (30.0, 0.0, 0.0, -91.5, 0.0, -20.0, 0.0, 32.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0))
+for title, byteorder in [("applies a nonzero tiepoint as tifffile wrote it", "<"),
+                         ("applies a nonzero tiepoint in big-endian byte order", ">")]:
+    tiepoint_reference_case(title, byteorder, (30.0, 20.0, 0.0), (2.0, 3.0, 0.0, -91.5, 32.5, 0.0))
+
 for title, (r, c), (sy, sx) in [
     ("gaussian_filter matches scipy on 6x8 with sigma 1.3 by 2.2", (6, 8), (1.3, 2.2)),
     ("gaussian_filter matches scipy with a zero sigma axis", (5, 7), (0.0, 1.7)),
