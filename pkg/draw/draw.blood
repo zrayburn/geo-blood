@@ -1,3 +1,7 @@
+// Portions derived from Pillow 13.0.0 (`src/libImaging/Draw.c`): polygon, line and
+// point rasterisation rules. Copyright (c) 1997-2011 Secret Labs AB,
+// 1995-2011 Fredrik Lundh and contributors, 2010 Jeffrey 'Alex' Clark and
+// contributors. MIT-CMU licence. See THIRD-PARTY-NOTICES.md for the licence.
 /// Integer-pixel polygon and line fill with Pillow's exact rules.
 namespace draw
 

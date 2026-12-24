@@ -15,6 +15,10 @@ A Blood workspace of small geospatial packages, one folder per package in `pkg/`
 - **Document every public item:** what it computes, units, ties, and what happens with NaN or an empty grid.
 - **Prove claims.** "Matches SciPy" needs recorded cases. `oracle/small_cases.py` writes `reference_tests.blood` from the
   library versions in `oracle/requirements.txt`; change the generator, not its output.
+- **No copying without a compatible licence and a notice.** Do not copy code, tables or constants from another
+  project unless its licence is compatible with MIT. Record the project, version, what was derived and the full
+  licence text in `THIRD-PARTY-NOTICES.md`, and add a short notice to the source file of the affected package.
+  Reimplementing a published formula or matching another library's results is not copying.
 
 ## Commands
 

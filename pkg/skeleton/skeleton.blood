@@ -1,3 +1,9 @@
+// Portions derived from scikit-image 0.26.0
+// (`skimage/morphology/_skeletonize_various_cy.pyx`, `_fast_skeletonize` and
+// `_skeletonize_loop`): the 256-entry neighbour lookup table and padded two-pass
+// thinning loop. Copyright (c) 2009-2022 the scikit-image team; Copyright (c)
+// 2003-2009 Massachusetts Institute of Technology, 2009-2011 Broad Institute,
+// 2003 Lee Kamentsky. BSD-3-Clause; see THIRD-PARTY-NOTICES.md for the licence.
 /// Binary-mask thinning to one-cell-wide skeletons, matching scikit-image's `skeletonize`.
 namespace skeleton
 
