@@ -1,0 +1,390 @@
+/// Vector geometry over flat coordinate slices: nearest line, Douglas-Peucker simplification and
+/// the minimum-area rotated rectangle. Coordinates are x, y pairs in caller units.
+namespace vector
+
+/// Why a vector operation refused its input.
+@derive(Copy, Eq, Show)
+pub enum BadInput {
+    /// The coordinate slice or point list was empty.
+    Empty,
+    /// A coordinate slice had an odd length `got`, so it could not be read as x, y pairs.
+    OddCoordinates { got: u64 },
+    /// No lines were given to `nearest_line`.
+    NoLines,
+    /// `line` had an out-of-range start, did not start at 0, or did not increase.
+    BadStarts { line: u64 },
+    /// `line` had fewer than two vertices (one segment needs two vertices).
+    TooFewVertices { line: u64 },
+    /// The destination slice was too small; it needs at least `need` values but got `got`.
+    BufferTooSmall { need: u64, got: u64 },
+    /// The simplification tolerance was negative, NaN or infinite.
+    BadTolerance,
+    /// An input coordinate or query point was NaN or infinite.
+    NonFinite,
+}
+
+@derive(Copy, Eq, Ord)
+priv struct Pt { x: f64, y: f64 }
+
+/// A power-of-two divisor near `m` so dividing finite coordinates by it keeps products safe
+/// without changing mantissas.
+@inline
+priv fn exponent_scale(m: f64) -> f64 {
+    let exp = (std.f64.to_bits(m) >> 52) & 0x7ffu64
+    let bits = if exp == 0 { 1u64 << 52 } else { exp << 52 }
+    std.f64.from_bits(bits)
+}
+
+@inline
+priv fn max_abs6(a: f64, b: f64, c: f64, d: f64, e: f64, f: f64) -> f64 {
+    let m = a.abs()
+    if b.abs() > m { m = b.abs() }
+    if c.abs() > m { m = c.abs() }
+    if d.abs() > m { m = d.abs() }
+    if e.abs() > m { m = e.abs() }
+    if f.abs() > m { m = f.abs() }
+    m
+}
+
+/// Distance between two points, scaling both by a common power of two first.
+@inline
+priv fn point_dist(px: f64, py: f64, qx: f64, qy: f64) -> f64 {
+    let s = exponent_scale(max_abs6(px, py, qx, qy, 0.0, 0.0))
+    std.f64.hypot(px / s - qx / s, py / s - qy / s) * s
+}
+
+/// Nearest point on segment a-b to (px, py). The segment direction is scaled from the segment
+/// alone, so a distant query point cannot collapse its length to zero.
+@inline
+priv fn seg_project(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64) -> (f64, f64) {
+    let ss = exponent_scale(max_abs6(ax, ay, bx, by, 0.0, 0.0))
+    let x0 = ax / ss
+    let y0 = ay / ss
+    let x1 = bx / ss
+    let y1 = by / ss
+    let dx = x1 - x0
+    let dy = y1 - y0
+    let len2 = dx * dx + dy * dy
+    if len2 == 0.0 { return (ax, ay) }
+    let qs = exponent_scale(max_abs6(px, py, ax, ay, bx, by))
+    let qx = px / qs - ax / qs
+    let qy = py / qs - ay / qs
+    let num = qx * dx + qy * dy
+    if num <= 0.0 { return (ax, ay) }
+    let threshold = len2 * (ss / qs)
+    if num >= threshold { return (bx, by) }
+    let t = std.num.clamp(num / threshold, 0.0, 1.0)
+    ((x0 + t * dx) * ss, (y0 + t * dy) * ss)
+}
+
+/// Distance from (px, py) to segment a-b, with t clamped to the segment.
+@inline
+priv fn seg_dist(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
+    let p = seg_project(px, py, ax, ay, bx, by)
+    point_dist(px, py, p.0, p.1)
+}
+
+/// Nearest point on segment a-b to (px, py), written as x, y to `out`.
+@inline
+priv fn seg_nearest(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64, mut out: [f64]) {
+    let p = seg_project(px, py, ax, ay, bx, by)
+    out[0] = p.0
+    out[1] = p.1
+}
+
+@inline
+priv fn cross(o: Pt, a: Pt, b: Pt) -> f64 {
+    (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x)
+}
+
+@inline
+priv fn dot(e: Pt, p: Pt) -> f64 { e.x * p.x + e.y * p.y }
+
+@inline
+priv fn perp(e: Pt, p: Pt) -> f64 { e.x * p.y - e.y * p.x }
+
+@inline
+priv fn next_index(i: u64, n: u64) -> u64 { if i + 1 == n { 0 } else { i + 1 } }
+
+/// Distance from (px, py) to the nearest of many lines, with the nearest point and line index.
+///
+/// `coords` is flat `[x0, y0, x1, y1, ...]` in caller units and `starts` gives the first vertex
+/// index of each line: line `i` runs from vertex `starts[i]` to `starts[i + 1]` (the last line
+/// ends at `coords.len() / 2`). Each line needs at least two vertices; repeated vertices and
+/// repeated equal endpoints are zero-length segments and behave as a point. Writes the nearest
+/// point as `[x, y]` to `out[0], out[1]` and returns `(distance, line_index)`. Ties break to the
+/// lowest line index, and within a line to the earliest segment along it. NaN and infinite
+/// coordinates are rejected with `BadInput.NonFinite`. Matches Shapely 2.2.0 within 1e-9 in the
+/// recorded oracle cases.
+pub fn nearest_line(px: f64, py: f64, coords: [f64], starts: [u64], mut out: [f64]) -> (f64, u64) fails { BadInput } {
+    if !px.is_finite() || !py.is_finite() { fail .NonFinite }
+    if coords.len() % 2 != 0 { fail .OddCoordinates { got: coords.len() } }
+    if starts.len() == 0 { fail .NoLines }
+    if out.len() < 2 { fail .BufferTooSmall { need: 2, got: out.len() } }
+    for i in 0..coords.len() {
+        if !coords[i].is_finite() { fail .NonFinite }
+    }
+    let vertices = coords.len() / 2
+    for i in 0..starts.len() {
+        let s = starts[i]
+        if i == 0 {
+            if s != 0 { fail .BadStarts { line: i } }
+        } else if s <= starts[i - 1] { fail .BadStarts { line: i } }
+        if s >= vertices { fail .BadStarts { line: i } }
+    }
+    for i in 0..starts.len() {
+        let s = starts[i]
+        let e = if i + 1 < starts.len() { starts[i + 1] } else { vertices }
+        if e - s < 2 { fail .TooFewVertices { line: i } }
+    }
+    let best_d = std.f64.INFINITY
+    let best_line: u64 = 0
+    for i in 0..starts.len() {
+        let s = starts[i]
+        let e = if i + 1 < starts.len() { starts[i + 1] } else { vertices }
+        for j in s..e - 1 {
+            let ax = coords[j * 2]
+            let ay = coords[j * 2 + 1]
+            let bx = coords[j * 2 + 2]
+            let by = coords[j * 2 + 3]
+            let d = seg_dist(px, py, ax, ay, bx, by)
+            if d < best_d {
+                best_d = d
+                best_line = i
+                seg_nearest(px, py, ax, ay, bx, by, mut out)
+            }
+        }
+    }
+    (best_d, best_line)
+}
+
+/// Douglas-Peucker simplification of one polyline, matching Shapely's
+/// `simplify(tolerance, preserve_topology=False)`.
+///
+/// `line` is flat `[x0, y0, x1, y1, ...]` in caller units, `tolerance` is in those same units
+/// (must be finite and non-negative), and `out` receives at most `line.len()` coordinates.
+/// Returns the number of output vertices; the first `2 * n` values of `out` are the result.
+/// Endpoints are always kept, and a point is dropped when its distance to the current segment
+/// is `<= tolerance`, so tolerance 0 drops duplicate and collinear interior points. A one-point
+/// line returns one point; repeated points keep the first and last (two vertices, even when
+/// equal); all-collinear input returns its two endpoints. NaN or infinite input is rejected.
+/// Matches Shapely 2.2.0 within 1e-12 in the recorded oracle cases.
+pub fn simplify(line: [f64], tolerance: f64, mut out: [f64]) -> u64 fails { BadInput } {
+    if line.len() % 2 != 0 { fail .OddCoordinates { got: line.len() } }
+    if line.len() == 0 { fail .Empty }
+    if !tolerance.is_finite() || tolerance < 0.0 { fail .BadTolerance }
+    if out.len() < line.len() { fail .BufferTooSmall { need: line.len(), got: out.len() } }
+    for i in 0..line.len() {
+        if !line[i].is_finite() { fail .NonFinite }
+    }
+    let n = line.len() / 2
+    if n == 1 {
+        out[0] = line[0]
+        out[1] = line[1]
+        return 1
+    }
+    let keep: Vec<u8> = Vec.filled(n, 0u8)
+    keep[0] = 1
+    keep[n - 1] = 1
+    let stack: Vec<u64> = Vec.with_capacity(64)
+    stack.push(0)
+    stack.push(n - 1)
+    while stack.len() > 0 {
+        let last = stack.pop() ?? 0u64
+        let first = stack.pop() ?? 0u64
+        if last <= first + 1 { continue }
+        let ax = line[first * 2]
+        let ay = line[first * 2 + 1]
+        let bx = line[last * 2]
+        let by = line[last * 2 + 1]
+        let max_d: f64 = -1.0
+        let max_i: u64 = first
+        for i in first + 1..last {
+            let d = seg_dist(line[i * 2], line[i * 2 + 1], ax, ay, bx, by)
+            if d > max_d {
+                max_d = d
+                max_i = i
+            }
+        }
+        if max_d > tolerance {
+            keep[max_i] = 1
+            stack.push(first)
+            stack.push(max_i)
+            stack.push(max_i)
+            stack.push(last)
+        }
+    }
+    let count: u64 = 0
+    for i in 0..n {
+        if keep[i] == 1 {
+            out[count * 2] = line[i * 2]
+            out[count * 2 + 1] = line[i * 2 + 1]
+            count += 1
+        }
+    }
+    count
+}
+
+/// Minimum-area rotated rectangle around a set of points, matching Shapely's
+/// `MultiPoint(points).minimum_rotated_rectangle`.
+///
+/// `points` is flat `[x0, y0, x1, y1, ...]` in caller units and `out` needs at least 8 values.
+/// Writes the result corners as `x, y` pairs at the start of `out` and returns the corner count:
+/// 1 for a single unique point (repeated points included), 2 for points on one line (the two
+/// extreme endpoints, lexicographically ascending), and 4 for a proper rectangle, in
+/// counterclockwise order starting at the lexicographically smallest corner (smallest x, then y).
+/// Equal computed areas keep the earlier convex-hull edge, whose hull walk starts at the
+/// lexicographically smallest input point. NaN or infinite coordinates are rejected. Coordinates
+/// are translated through the first input point and scaled by a power of two before projection,
+/// then translated back, so UTM-sized coordinates keep precision. Shapely itself can lose up to
+/// about 1e-5 of the area at such coordinates, so the recorded oracle cases stay near the origin
+/// and the 1e-9 corner tolerance is not loosened. Ties may choose another equal-area orientation.
+pub fn min_rotated_rect(points: [f64], mut out: [f64]) -> u64 fails { BadInput } {
+    if points.len() % 2 != 0 { fail .OddCoordinates { got: points.len() } }
+    if points.len() == 0 { fail .Empty }
+    if out.len() < 8 { fail .BufferTooSmall { need: 8, got: out.len() } }
+    for i in 0..points.len() {
+        if !points[i].is_finite() { fail .NonFinite }
+    }
+    let n = points.len() / 2
+    let origin_x = points[0]
+    let origin_y = points[1]
+    let max_abs: f64 = 0.0
+    for i in 0..points.len() {
+        if points[i].abs() > max_abs { max_abs = points[i].abs() }
+    }
+    let base_scale = exponent_scale(max_abs)
+    let ox = origin_x / base_scale
+    let oy = origin_y / base_scale
+    let rel_max: f64 = 0.0
+    for i in 0..n {
+        let rx = points[i * 2] / base_scale - ox
+        let ry = points[i * 2 + 1] / base_scale - oy
+        if rx.abs() > rel_max { rel_max = rx.abs() }
+        if ry.abs() > rel_max { rel_max = ry.abs() }
+    }
+    let local_scale = exponent_scale(rel_max)
+    let sorted: Vec<Pt> = Vec.with_capacity(n)
+    for i in 0..n {
+        let rx = points[i * 2] / base_scale - ox
+        let ry = points[i * 2 + 1] / base_scale - oy
+        sorted.push(Pt { x: rx / local_scale, y: ry / local_scale })
+    }
+    sorted.sort()
+    sorted.dedup()
+    let m = sorted.len()
+    if m == 1 {
+        out[0] = origin_x + (sorted[0].x * local_scale) * base_scale
+        out[1] = origin_y + (sorted[0].y * local_scale) * base_scale
+        return 1
+    }
+    let lower: Vec<Pt> = Vec.with_capacity(m)
+    for i in 0..m {
+        let p = sorted[i]
+        while lower.len() >= 2 && cross(lower[lower.len() - 2], lower[lower.len() - 1], p) <= 0.0 {
+            lower.truncate(lower.len() - 1)
+        }
+        lower.push(p)
+    }
+    let upper: Vec<Pt> = Vec.with_capacity(m)
+    for k in 0..m {
+        let p = sorted[m - 1 - k]
+        while upper.len() >= 2 && cross(upper[upper.len() - 2], upper[upper.len() - 1], p) <= 0.0 {
+            upper.truncate(upper.len() - 1)
+        }
+        upper.push(p)
+    }
+    let hull: Vec<Pt> = Vec.with_capacity(lower.len() + upper.len())
+    for i in 0..lower.len() - 1 { hull.push(lower[i]) }
+    for i in 0..upper.len() - 1 { hull.push(upper[i]) }
+    let k = hull.len()
+    if k == 2 {
+        let a = hull[0]
+        let b = hull[1]
+        let lo = if a.x < b.x || (a.x == b.x && a.y <= b.y) { a } else { b }
+        let hi = if a.x < b.x || (a.x == b.x && a.y <= b.y) { b } else { a }
+        out[0] = origin_x + (lo.x * local_scale) * base_scale
+        out[1] = origin_y + (lo.y * local_scale) * base_scale
+        out[2] = origin_x + (hi.x * local_scale) * base_scale
+        out[3] = origin_y + (hi.y * local_scale) * base_scale
+        return 2
+    }
+    let best_area = std.f64.INFINITY
+    let best_i: u64 = 0
+    let l: u64 = 0
+    let r: u64 = 0
+    let s: u64 = 0
+    for i in 0..k {
+        let a = hull[i]
+        let b = hull[next_index(i, k)]
+        let e = Pt { x: b.x - a.x, y: b.y - a.y }
+        if i == 0 {
+            for j in 1..k {
+                if perp(e, hull[j]) > perp(e, hull[l]) { l = j }
+                if dot(e, hull[j]) > dot(e, hull[r]) { r = j }
+                if dot(e, hull[j]) < dot(e, hull[s]) { s = j }
+            }
+        } else {
+            let steps: u64 = 0
+            while steps < k {
+                let j = next_index(l, k)
+                if perp(e, hull[j]) > perp(e, hull[l]) { l = j; steps += 1 } else { break }
+            }
+            steps = 0
+            while steps < k {
+                let j = next_index(r, k)
+                if dot(e, hull[j]) > dot(e, hull[r]) { r = j; steps += 1 } else { break }
+            }
+            steps = 0
+            while steps < k {
+                let j = next_index(s, k)
+                if dot(e, hull[j]) < dot(e, hull[s]) { s = j; steps += 1 } else { break }
+            }
+        }
+        let len2 = e.x * e.x + e.y * e.y
+        let max_n = perp(e, hull[l]) - perp(e, a)
+        let width = dot(e, hull[r]) - dot(e, hull[s])
+        let area = if max_n > 0.0 { width * max_n / len2 } else { 0.0 }
+        if area < best_area {
+            best_area = area
+            best_i = i
+        }
+    }
+    // Recompute the winning rectangle with a straight pass so its corners are exact.
+    let a = hull[best_i]
+    let b = hull[next_index(best_i, k)]
+    let e = Pt { x: b.x - a.x, y: b.y - a.y }
+    let len2 = e.x * e.x + e.y * e.y
+    let min_t = std.f64.INFINITY
+    let max_t = -std.f64.INFINITY
+    let max_n: f64 = 0.0
+    for i in 0..k {
+        let p = hull[i]
+        let tx = p.x - a.x
+        let ty = p.y - a.y
+        let t = tx * e.x + ty * e.y
+        let h = e.x * ty - e.y * tx
+        if t < min_t { min_t = t }
+        if t > max_t { max_t = t }
+        if h > max_n { max_n = h }
+    }
+    let corners: Vec<Pt> = Vec.with_capacity(4)
+    let nx = -e.y
+    let ny = e.x
+    corners.push(Pt { x: a.x + (min_t * e.x) / len2, y: a.y + (min_t * e.y) / len2 })
+    corners.push(Pt { x: a.x + (max_t * e.x) / len2, y: a.y + (max_t * e.y) / len2 })
+    corners.push(Pt { x: a.x + (max_t * e.x + max_n * nx) / len2, y: a.y + (max_t * e.y + max_n * ny) / len2 })
+    corners.push(Pt { x: a.x + (min_t * e.x + max_n * nx) / len2, y: a.y + (min_t * e.y + max_n * ny) / len2 })
+    let start: u64 = 0
+    for i in 1..4 {
+        let c = corners[i]
+        let b0 = corners[start]
+        if c.x < b0.x || (c.x == b0.x && c.y < b0.y) { start = i }
+    }
+    for i in 0..4 {
+        let c = corners[(start + i) % 4]
+        out[i * 2] = origin_x + (c.x * local_scale) * base_scale
+        out[i * 2 + 1] = origin_y + (c.y * local_scale) * base_scale
+    }
+    4
+}

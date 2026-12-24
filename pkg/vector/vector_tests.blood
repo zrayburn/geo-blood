@@ -1,0 +1,214 @@
+namespace vector.tests
+
+/// How far is a point from a polyline network? Index, point and distance come back together.
+test "nearest_line picks the nearest polyline and point on it" {
+    let coords: Vec<f64> = [0.0, 0.0, 0.0, 10.0, 10.0, 0.0, 20.0, 0.0, 20.0, 0.0, 20.0, 10.0]
+    let starts: Vec<u64> = [0u64, 2, 4]
+    let out: Vec<f64> = Vec.filled(2, 0.0f64)
+    let hit = vector.nearest_line(22.0, 3.0, coords, starts, mut out)?
+    assert hit.1 == 2
+    assert (hit.0 - 2.0).abs() <= 1e-12
+    assert (out[0] - 20.0).abs() <= 1e-12
+    assert (out[1] - 3.0).abs() <= 1e-12
+}
+
+/// Equal distances go to the earlier line, and an earlier segment within a line wins.
+test "nearest_line breaks ties by line and segment order" {
+    let coords: Vec<f64> = [0.0, 1.0, 10.0, 1.0, 0.0, -1.0, 10.0, -1.0]
+    let starts: Vec<u64> = [0u64, 2]
+    let out: Vec<f64> = Vec.filled(2, 0.0f64)
+    let hit = vector.nearest_line(5.0, 0.0, coords, starts, mut out)?
+    assert hit.1 == 0
+    assert (hit.0 - 1.0).abs() <= 1e-12
+    assert out[0] == 5.0 && out[1] == 1.0
+    let bent: Vec<f64> = [0.0, 1.0, 10.0, 1.0, 10.0, 3.0]
+    let one: Vec<u64> = [0u64]
+    let hit2 = vector.nearest_line(5.0, 0.0, bent, one, mut out)?
+    assert hit2.1 == 0 && out[0] == 5.0 && out[1] == 1.0
+}
+
+/// A line with repeated endpoints is a point, not a divide by zero.
+test "nearest_line handles zero-length segments and repeated points" {
+    let coords: Vec<f64> = [3.0, 4.0, 3.0, 4.0, 6.0, 8.0, 9.0, 12.0]
+    let starts: Vec<u64> = [0u64, 2]
+    let out: Vec<f64> = Vec.filled(2, 0.0f64)
+    let hit = vector.nearest_line(0.0, 0.0, coords, starts, mut out)?
+    assert hit.1 == 0
+    assert (hit.0 - 5.0).abs() <= 1e-12
+    assert out[0] == 3.0 && out[1] == 4.0
+}
+
+/// A single point stays one point; repeated points collapse to a point and a line to two endpoints.
+test "simplify handles one point, repeats and collinear input" {
+    let one: Vec<f64> = [3.0, -2.0]
+    let out: Vec<f64> = Vec.filled(8, 0.0f64)
+    assert vector.simplify(one, 0.5, mut out)? == 1
+    assert out[0] == 3.0 && out[1] == -2.0
+    let repeated: Vec<f64> = [3.0, -2.0, 3.0, -2.0, 3.0, -2.0]
+    assert vector.simplify(repeated, 0.0, mut out)? == 2
+    assert out[0] == 3.0 && out[1] == -2.0 && out[2] == 3.0 && out[3] == -2.0
+    let line: Vec<f64> = [0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 4.0, 4.0]
+    assert vector.simplify(line, 0.0, mut out)? == 2
+    assert out[0] == 0.0 && out[1] == 0.0 && out[2] == 4.0 && out[3] == 4.0
+}
+
+/// Douglas-Peucker uses distance to the segment, drops at exactly tolerance, and keeps endpoints.
+test "simplify matches Douglas-Peucker thresholds" {
+    let bend: Vec<f64> = [0.0, 0.0, -1.0, 1.0, 1.0, 0.0]
+    let out: Vec<f64> = Vec.filled(16, 0.0f64)
+    assert vector.simplify(bend, 1.0, mut out)? == 3
+    assert vector.simplify(bend, 1.5, mut out)? == 2
+    let line: Vec<f64> = [0.0, 0.0, 1.0, 2.0, 2.0, 0.0, 3.0, 2.0, 4.0, 0.0]
+    assert vector.simplify(line, 2.0, mut out)? == 2
+    assert out[0] == 0.0 && out[1] == 0.0 && out[2] == 4.0 && out[3] == 0.0
+}
+
+/// A single point or repeated points produce one corner; collinear points produce two endpoints.
+test "min_rotated_rect defines degenerate hulls" {
+    let out: Vec<f64> = Vec.filled(8, 0.0f64)
+    let one: Vec<f64> = [5.0, 5.0]
+    assert vector.min_rotated_rect(one, mut out)? == 1
+    assert out[0] == 5.0 && out[1] == 5.0
+    let repeated: Vec<f64> = [5.0, 5.0, 5.0, 5.0, 5.0, 5.0]
+    assert vector.min_rotated_rect(repeated, mut out)? == 1
+    assert out[0] == 5.0 && out[1] == 5.0
+    let collinear: Vec<f64> = [3.0, 1.0, 1.0, 1.0, 2.0, 1.0]
+    assert vector.min_rotated_rect(collinear, mut out)? == 2
+    assert out[0] == 1.0 && out[1] == 1.0 && out[2] == 3.0 && out[3] == 1.0
+}
+
+/// The rectangle is counterclockwise from the lexicographically smallest corner and encloses all points.
+test "min_rotated_rect rotates to the minimum area and orders corners" {
+    let pts: Vec<f64> = [0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0]
+    let out: Vec<f64> = Vec.filled(8, 0.0f64)
+    assert vector.min_rotated_rect(pts, mut out)? == 4
+    let want: Vec<f64> = [0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0]
+    for i in 0..8 { assert (out[i] - want[i]).abs() <= 1e-12 }
+    let diamond: Vec<f64> = [0.0, 0.0, 2.0, 1.0, 1.0, 3.0, -1.0, 1.0]
+    assert vector.min_rotated_rect(diamond, mut out)? == 4
+    let area: f64 = 0.0
+    for i in 0..4 {
+        let j = (i + 1) % 4
+        area += out[i * 2] * out[j * 2 + 1] - out[j * 2] * out[i * 2 + 1]
+    }
+    assert (area * 0.5 - 6.0).abs() <= 1e-12
+}
+
+/// Bad shapes, buffers, tolerances and non-finite numbers fail with typed errors, never traps.
+test "bad input returns BadInput variants" {
+    let out: Vec<f64> = Vec.filled(2, 0.0f64)
+    let odd = try { vector.nearest_line(0.0, 0.0, [0.0, 0.0, 1.0], [0u64], mut out)?; 0u32 } catch { vector.BadInput.OddCoordinates { got } => got.to_u32(), _ => ? }
+    assert odd == 3
+    let none = try { vector.nearest_line(0.0, 0.0, [0.0, 0.0], [], mut out)?; 0u32 } catch { vector.BadInput.NoLines {} => 1u32, _ => ? }
+    assert none == 1
+    let small = try { vector.nearest_line(0.0, 0.0, [0.0, 0.0], [0u64], mut out)?; 0u32 } catch { vector.BadInput.TooFewVertices { line } => line.to_u32() + 10, _ => ? }
+    assert small == 10
+    let starts: Vec<u64> = [1u64]
+    let bad_start = try { vector.nearest_line(0.0, 0.0, [0.0, 0.0, 1.0, 1.0], starts, mut out)?; 0u32 } catch { vector.BadInput.BadStarts { line } => line.to_u32() + 20, _ => ? }
+    assert bad_start == 20
+    let tiny: Vec<f64> = Vec.filled(1, 0.0f64)
+    let short = try { vector.nearest_line(0.0, 0.0, [0.0, 0.0, 1.0, 1.0], [0u64], mut tiny)?; 0u32 } catch { vector.BadInput.BufferTooSmall { need, got } => need.to_u32() + got.to_u32(), _ => ? }
+    assert short == 3
+    let nan = try { vector.nearest_line(std.f64.NAN, 0.0, [0.0, 0.0, 1.0, 1.0], [0u64], mut out)?; false } catch { vector.BadInput.NonFinite {} => true, _ => ? }
+    assert nan
+    let empty = try { vector.simplify([], 1.0, mut out)?; false } catch { vector.BadInput.Empty {} => true, _ => ? }
+    assert empty
+    let neg = try { vector.simplify([0.0, 0.0, 1.0, 1.0], -1.0, mut out)?; false } catch { vector.BadInput.BadTolerance {} => true, _ => ? }
+    assert neg
+    let inf = try { vector.simplify([0.0, 0.0, 1.0, 1.0], std.f64.INFINITY, mut out)?; false } catch { vector.BadInput.BadTolerance {} => true, _ => ? }
+    assert inf
+    let out8: Vec<f64> = Vec.filled(8, 0.0f64)
+    let no_pts = try { vector.min_rotated_rect([], mut out8)?; false } catch { vector.BadInput.Empty {} => true, _ => ? }
+    assert no_pts
+    let odd_pts = try { vector.min_rotated_rect([0.0, 0.0, 1.0], mut out8)?; false } catch { vector.BadInput.OddCoordinates { got } => got == 3, _ => ? }
+    assert odd_pts
+    let rect_small = try { vector.min_rotated_rect([0.0, 0.0], mut out)?; false } catch { vector.BadInput.BufferTooSmall { need, got } => need == 8 && got == 2, _ => ? }
+    assert rect_small
+    let rect_nan = try { vector.min_rotated_rect([0.0, std.f64.NAN], mut out8)?; false } catch { vector.BadInput.NonFinite {} => true, _ => ? }
+    assert rect_nan
+    let six: Vec<f64> = [0.0, 0.0, 1.0, 0.0, 2.0, 1.0, 3.0, 0.0, 4.0, 1.0, 5.0, 0.0]
+    let decreasing: Vec<u64> = [0u64, 3, 1]
+    let bad_dec = try { vector.nearest_line(0.0, 0.0, six, decreasing, mut out)?; 0u32 } catch { vector.BadInput.BadStarts { line } => line.to_u32(), _ => ? }
+    assert bad_dec == 2
+    let duplicate: Vec<u64> = [0u64, 0]
+    let bad_dup = try { vector.nearest_line(0.0, 0.0, [0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0], duplicate, mut out)?; 0u32 } catch { vector.BadInput.BadStarts { line } => line.to_u32(), _ => ? }
+    assert bad_dup == 1
+}
+
+/// Extreme but finite magnitudes keep segment distances and rectangle corners finite and accurate.
+test "extreme finite coordinates do not overflow or underflow" {
+    let out: Vec<f64> = Vec.filled(2, 0.0f64)
+    let starts: Vec<u64> = [0u64]
+    let huge = try { vector.nearest_line(1.0e308, 0.0, [0.0, 0.0, 1.0e308, 0.0], starts, mut out)? } catch { _ => ? }
+    assert huge.1 == 0
+    assert huge.0.abs() <= 1.0e300
+    assert out[0] == 1.0e308 && out[1] == 0.0
+    let tiny = try { vector.nearest_line(0.5e-200, 1.0e-200, [0.0, 0.0, 1.0e-200, 0.0], starts, mut out)? } catch { _ => ? }
+    assert tiny.1 == 0
+    assert (tiny.0 - 1.0e-200).abs() <= 1.0e-210
+    assert (out[0] - 0.5e-200).abs() <= 1.0e-210
+    assert out[1].abs() <= 1.0e-210
+    let out8: Vec<f64> = Vec.filled(8, 0.0f64)
+    let big_rect: Vec<f64> = [0.0, 0.0, 1.0e200, 0.0, 1.0e200, 1.0e200, 0.0, 1.0e200]
+    assert vector.min_rotated_rect(big_rect, mut out8)? == 4
+    for i in 0..8 { assert out8[i].is_finite() }
+    assert out8[0].abs() <= 1.0e190 && out8[1].abs() <= 1.0e190
+    assert (out8[2] - 1.0e200).abs() <= 1.0e190
+    assert (out8[3]).abs() <= 1.0e190
+    assert (out8[4] - 1.0e200).abs() <= 1.0e190
+    assert (out8[5] - 1.0e200).abs() <= 1.0e190
+    assert out8[6].abs() <= 1.0e190
+    assert (out8[7] - 1.0e200).abs() <= 1.0e190
+    let tiny_rect: Vec<f64> = [0.0, 0.0, 1.0e-200, 0.0, 1.0e-200, 1.0e-200, 0.0, 1.0e-200]
+    assert vector.min_rotated_rect(tiny_rect, mut out8)? == 4
+    for i in 0..8 { assert out8[i].is_finite() }
+    assert (out8[2] - 1.0e-200).abs() <= 1.0e-210
+    assert (out8[5] - 1.0e-200).abs() <= 1.0e-210
+}
+
+/// A distant query keeps the segment's own direction when choosing the nearest point.
+test "nearest_line projects distant queries without collapsing the segment" {
+    let out: Vec<f64> = Vec.filled(2, 0.0f64)
+    let starts: Vec<u64> = [0u64]
+    let right = try { vector.nearest_line(1.0e200, 0.0, [0.0, 0.0, 1.0, 0.0], starts, mut out)? } catch { _ => ? }
+    assert right.1 == 0
+    assert (right.0 - 1.0e200).abs() <= 1.0e190
+    assert out[0] == 1.0 && out[1] == 0.0
+    let left = try { vector.nearest_line(-1.0e200, 0.0, [0.0, 0.0, 1.0, 0.0], starts, mut out)? } catch { _ => ? }
+    assert (left.0 - 1.0e200).abs() <= 1.0e190
+    assert out[0] == 0.0 && out[1] == 0.0
+    let above = try { vector.nearest_line(0.5, 1.0e200, [0.0, 0.0, 1.0, 0.0], starts, mut out)? } catch { _ => ? }
+    assert (above.0 - 1.0e200).abs() <= 1.0e190
+    assert (out[0] - 0.5).abs() <= 1.0e-9 && out[1] == 0.0
+}
+
+/// Translating through a local point keeps a small shape's rectangle accurate at UTM coordinates.
+test "min_rotated_rect keeps precision at UTM-sized coordinates" {
+    let base: Vec<f64> = [0.0, 0.0, 4.0, 1.0, 3.0, 5.0, -1.0, 4.5, 1.5, 2.0]
+    let utm: Vec<f64> = [
+        500000.0, 5000000.0, 500004.0, 5000001.0, 500003.0, 5000005.0,
+        499999.0, 5000004.5, 500001.5, 5000002.0,
+    ]
+    let at0: Vec<f64> = Vec.filled(8, 0.0f64)
+    let at_utm: Vec<f64> = Vec.filled(8, 0.0f64)
+    assert vector.min_rotated_rect(base, mut at0)? == 4
+    assert vector.min_rotated_rect(utm, mut at_utm)? == 4
+    for i in 0..4 {
+        let sx = at_utm[i * 2] - 500000.0
+        let sy = at_utm[i * 2 + 1] - 5000000.0
+        assert (sx - at0[i * 2]).abs() <= 1.0e-8
+        assert (sy - at0[i * 2 + 1]).abs() <= 1.0e-8
+    }
+    let area0: f64 = 0.0
+    let area1: f64 = 0.0
+    for i in 0..4 {
+        let j = (i + 1) % 4
+        area0 += at0[i * 2] * at0[j * 2 + 1] - at0[j * 2] * at0[i * 2 + 1]
+        let ax = at_utm[i * 2] - 500000.0
+        let ay = at_utm[i * 2 + 1] - 5000000.0
+        let bx = at_utm[j * 2] - 500000.0
+        let by = at_utm[j * 2 + 1] - 5000000.0
+        area1 += ax * by - bx * ay
+    }
+    assert (area0 - area1).abs() <= 1.0e-7
+}

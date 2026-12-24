@@ -16,7 +16,8 @@ import shapely
 import tifffile
 from PIL import Image, ImageDraw
 from scipy import ndimage
-from shapely.geometry import MultiPolygon, Polygon, mapping
+from shapely.geometry import LineString, MultiPoint, MultiPolygon, Point, Polygon, mapping
+from shapely.ops import nearest_points
 from skimage.graph import MCP_Geometric
 from skimage.morphology import skeletonize
 
@@ -738,6 +739,134 @@ for title, shape, density in (("random mask 1", (9, 11), 0.55),
                               ("random mask 2", (12, 8), 0.4),
                               ("random mask 3", (10, 10), 0.7)):
     skeleton_case(title, (srng.random(shape) < density).astype(np.uint8))
+
+# Vector cases use their own RNG so the earlier packages' recorded values do not move.
+vrng = np.random.default_rng(20261224)
+
+
+def flat(pts):
+    return [float(v) for p in pts for v in p]
+
+
+def record_nearest(title, px, py, lines):
+    coords = flat([p for line in lines for p in line])
+    starts = []
+    total = 0
+    for line in lines:
+        starts.append(total)
+        total += len(line)
+    point = Point(px, py)
+    best_i, best_d = 0, float("inf")
+    for i, line in enumerate(lines):
+        d = LineString(line).distance(point)
+        if d < best_d:
+            best_i, best_d = i, d
+    near = nearest_points(point, LineString(lines[best_i]))[1]
+    case("vector", title, [
+        f"let coords: Vec<f64> = {lit(coords, 'f64')}",
+        f"let starts: Vec<u64> = {lit(starts, 'u64')}",
+        "let out: Vec<f64> = Vec.filled(2, 0.0f64)",
+        f"let hit = vector.nearest_line({float(px)!r}, {float(py)!r}, coords, starts, mut out)?",
+        f"assert hit.1 == {best_i}u64",
+        f"assert (hit.0 - {best_d!r}).abs() <= 1e-9",
+        f"assert (out[0] - {near.x!r}).abs() <= 1e-9",
+        f"assert (out[1] - {near.y!r}).abs() <= 1e-9",
+    ])
+
+
+def random_lines(count, seed):
+    r = np.random.default_rng(seed)
+    lines = []
+    for _ in range(count):
+        n = int(r.integers(2, 6))
+        lines.append([(round(float(x), 3), round(float(y), 3)) for x, y in r.uniform(0, 100, (n, 2))])
+    return lines
+
+
+record_nearest("nearest_line matches Shapely on polylines", 43.25, 61.5, random_lines(4, 101))
+record_nearest("nearest_line matches Shapely on segments and zero-length lines", 5.0, 5.0, [
+    [(20.0, 10.0), (30.0, 15.0)],
+    [(14.0, 8.0), (14.0, 8.0)],
+    [(0.0, 9.0), (12.0, 9.0), (12.0, 2.0)],
+])
+record_nearest("nearest_line matches Shapely for a point on a line", 12.0, 4.0, [
+    [(0.0, 0.0), (12.0, 0.0), (12.0, 10.0)],
+    [(30.0, 0.0), (30.0, 10.0)],
+])
+
+
+def record_simplify(title, coords, tol):
+    line = LineString(coords)
+    simp = line.simplify(tol, preserve_topology=False)
+    want = flat(simp.coords)
+    src = flat(coords)
+    case("vector", title, [
+        f"let line: Vec<f64> = {lit(src, 'f64')}",
+        f"let want: Vec<f64> = {lit(want, 'f64')}",
+        f"let out: Vec<f64> = Vec.filled({len(src)}, 0.0f64)",
+        f"let n = vector.simplify(line, {float(tol)!r}, mut out)?",
+        f"assert n == {len(simp.coords)}u64",
+        "for i in 0..want.len() { assert (out[i] - want[i]).abs() <= 1e-12 }",
+    ])
+
+
+walk = [(0.0, 0.0)]
+for _ in range(17):
+    x, y = walk[-1]
+    walk.append((round(x + float(vrng.uniform(-1.5, 3.0)), 3), round(y + float(vrng.uniform(-2.0, 2.0)), 3)))
+record_simplify("simplify matches Shapely Douglas-Peucker at tolerance 0.75", walk, 0.75)
+record_simplify("simplify matches Shapely Douglas-Peucker at tolerance 2.5", walk, 2.5)
+record_simplify("simplify matches Shapely Douglas-Peucker at tolerance 0", walk, 0.0)
+record_simplify("simplify matches Shapely on repeated and collinear points",
+                [(0.0, 0.0), (0.0, 0.0), (1.0, 1.0), (2.0, 2.0), (2.0, 2.0), (4.0, 4.0)], 0.25)
+record_simplify("simplify matches Shapely when every point repeats",
+                [(3.5, -2.25), (3.5, -2.25), (3.5, -2.25), (3.5, -2.25)], 0.5)
+
+
+def canonical_mrr(geom):
+    if geom.geom_type == "Point":
+        return [float(geom.x), float(geom.y)], 1
+    if geom.geom_type == "LineString":
+        pts = sorted((float(x), float(y)) for x, y in geom.coords)
+        a, b = pts[0], pts[-1]
+        return [a[0], a[1], b[0], b[1]], 2
+    if geom.geom_type == "Polygon":
+        ring = [(float(x), float(y)) for x, y in geom.exterior.coords[:-1]]
+        n = len(ring)
+        area2 = sum(ring[i][0] * ring[(i + 1) % n][1] - ring[(i + 1) % n][0] * ring[i][1] for i in range(n))
+        if area2 < 0:
+            ring.reverse()
+        start = min(range(len(ring)), key=lambda i: (ring[i][0], ring[i][1]))
+        ring = ring[start:] + ring[:start]
+        return [v for p in ring for v in p], len(ring)
+    raise ValueError(f"unexpected minimum_rotated_rectangle type {geom.geom_type}")
+
+
+def record_mrr(title, pts):
+    geom = MultiPoint(pts).minimum_rotated_rectangle
+    want, n_want = canonical_mrr(geom)
+    src = flat(pts)
+    case("vector", title, [
+        f"let pts: Vec<f64> = {lit(src, 'f64')}",
+        f"let want: Vec<f64> = {lit(want, 'f64')}",
+        "let out: Vec<f64> = Vec.filled(8, 0.0f64)",
+        f"assert vector.min_rotated_rect(pts, mut out)? == {n_want}u64",
+        "for i in 0..want.len() { assert (out[i] - want[i]).abs() <= 1e-9 }",
+    ])
+
+
+vmrng = np.random.default_rng(20261225)
+random_pts = [(round(float(x), 3), round(float(y), 3)) for x, y in vmrng.uniform(0, 100, (12, 2))]
+record_mrr("min_rotated_rect matches Shapely on scattered points", random_pts)
+record_mrr("min_rotated_rect matches Shapely with repeated points",
+           random_pts + random_pts[:4] + [random_pts[3]])
+record_mrr("min_rotated_rect matches Shapely on one repeated point",
+           [(3.5, -2.25), (3.5, -2.25), (3.5, -2.25), (3.5, -2.25)])
+record_mrr("min_rotated_rect matches Shapely on two points", [(7.0, -1.5), (2.0, 4.5)])
+record_mrr("min_rotated_rect matches Shapely on collinear points",
+           [(-4.0, 6.0), (-2.0, 9.0), (0.0, 12.0), (3.0, 16.5), (6.0, 21.0)])
+record_mrr("min_rotated_rect matches Shapely on an axis-aligned square",
+           [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)])
 
 out = Path(sys.argv[1])
 for pkg, cases in files.items():

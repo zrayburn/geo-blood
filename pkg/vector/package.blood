@@ -1,0 +1,9 @@
+Package {
+    name: "vector"
+    caps: []
+    test_caps: []
+    batches: [
+        Batch { name: "vector", include: ["pkg/vector/*.blood"], exclude: ["pkg/vector/*_tests.blood"] }
+        Batch { name: "vector_tests", marks: [.Test, .Leaf], include: ["pkg/vector/*_tests.blood"] }
+    ]
+}
