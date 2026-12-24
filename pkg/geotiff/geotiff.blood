@@ -48,7 +48,7 @@ pub enum BadTiff {
 @derive(Copy, Eq)
 pub enum Position {
     /// Neither ModelTransformation nor a complete, finite PixelScale+Tiepoint pair gives a
-    /// north-up placement. Missing or too-short placement tags are ignored.
+    /// north-up placement. Missing, too-short or non-DOUBLE placement tags are ignored.
     Missing,
     /// A finite north-up placement was found; `west`, `north`, `scale_x` and `scale_y` hold it.
     NorthUp,
@@ -61,10 +61,12 @@ pub enum Position {
 /// engine talks to. Anything else is refused with a `BadTiff` case instead of guessed at.
 ///
 /// GeoTIFF placement is read from ModelTransformation (34264), which wins when both forms are
-/// present, or else from ModelPixelScale (33550) together with ModelTiepoint (33922). When
-/// `position` is `.NorthUp`, `west` and `north` are the model coordinates (degrees or metres, as
-/// the file declares) of the top-left corner of pixel column 0, row 0, and `scale_x` and `scale_y`
-/// are the cell sizes in model units; otherwise those four numbers are `0.0`. A tiepoint's own
+/// present, or else from ModelPixelScale (33550) together with ModelTiepoint (33922). Placement
+/// tags whose field type is not DOUBLE (12) are ignored as missing, and a repeated tag uses its
+/// last occurrence. When `position` is `.NorthUp`, `west` and `north` are the model coordinates
+/// (degrees or metres, as the file declares) of the top-left corner of pixel column 0, row 0, and
+/// `scale_x` and `scale_y` are the cell sizes in model units; otherwise those four numbers are
+/// `0.0`. A tiepoint's own
 /// raster column and row are applied (`west = x - col * scale_x`, `north = y + row * scale_y`).
 /// ModelTransformation is treated as north-up when `x = a*col + b*row + d`,
 /// `y = e*col + f*row + h` has finite values, `|b| <= 1e-12`, `|e| <= 1e-12`, `a > 0` and `f < 0`;
@@ -243,6 +245,7 @@ priv fn scan(d: [u8]) -> Scan fails { BadTiff } {
     let need: u64 = 0
     let first_bad: BadTiff = .TooShort
     let has_matrix = false
+    let matrix_at: u64 = 0
     let has_scale = false
     let scale_x: f64 = 0.0
     let scale_y: f64 = 0.0
@@ -292,7 +295,7 @@ priv fn scan(d: [u8]) -> Scan fails { BadTiff } {
                 }
             }
         }
-        let geo = (tag == 33550 && count >= 2) || (tag == 33922 && count >= 6) || (tag == 34264 && count >= 16)
+        let geo = kind == 12 && ((tag == 33550 && count >= 2) || (tag == 33922 && count >= 6) || (tag == 34264 && count >= 16))
         if geo {
             let bytes = mul(count, 8, .BadTagData)?
             let end = add(long, bytes, .BadTagData)?
@@ -302,7 +305,7 @@ priv fn scan(d: [u8]) -> Scan fails { BadTiff } {
             } else {
                 if tag == 34264 {
                     has_matrix = true
-                    apply_matrix(mut t, d, long, big)?
+                    matrix_at = long
                 }
                 if tag == 33550 {
                     has_scale = true
@@ -322,6 +325,9 @@ priv fn scan(d: [u8]) -> Scan fails { BadTiff } {
     if t.compression != 1 { fail .UnsupportedCompression }
     if t.bits != 8 && t.bits != 16 && t.bits != 32 { fail .UnsupportedBits }
     if need != 0 { return .More { bytes: need, why: first_bad } }
+    if has_matrix {
+        apply_matrix(mut t, d, matrix_at, big)?
+    }
     if !has_matrix && has_scale && has_tiepoint {
         let valid_scale = scale_x.is_finite() && scale_y.is_finite() && scale_x > 0.0 && scale_y > 0.0
         let valid_tie = tie_col.is_finite() && tie_row.is_finite() && tie_x.is_finite() && tie_y.is_finite()
