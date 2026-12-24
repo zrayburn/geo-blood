@@ -77,3 +77,49 @@ test "zone_for matches hand-worked UTM boundaries and exceptions" {
     ]
     for i in 0..want.len() { assert utm.zone_for(pts[i * 2], pts[i * 2 + 1]) == want[i] }
 }
+
+test "utm_forward and utm_inverse round trip across every zone and hemisphere" {
+    let offsets: [f64; 3] = [-3.0, 0.0, 3.0]
+    let lats: [f64; 7] = [-89.99999, -80.0, -45.0, 0.0, 45.0, 84.0, 89.99999]
+    for z in 0..60 {
+        let zone = (z + 1).to_u32()
+        let central = zone.to_f64() * 6.0 - 183.0
+        for s in 0..2 {
+            let south = s == 1
+            let xy: Vec<f64> = []
+            let want_lon: Vec<f64> = []
+            let want_lat: Vec<f64> = []
+            for dl in offsets {
+                for lat in lats {
+                    let lon = central + dl
+                    xy.push(lon)
+                    xy.push(lat)
+                    want_lon.push(lon)
+                    want_lat.push(lat)
+                }
+            }
+            utm.utm_forward(zone, south, mut xy)?
+            utm.utm_inverse(zone, south, mut xy)?
+            for i in 0..want_lon.len() {
+                let tol = if want_lat[i].abs() <= 84.0 { 1e-9 } else { 1e-7 }
+                assert (xy[i * 2] - want_lon[i]).abs() <= tol
+                assert (xy[i * 2 + 1] - want_lat[i]).abs() <= tol
+            }
+        }
+    }
+}
+
+test "utm_forward at both poles stays finite and inverts to the pole latitude" {
+    let north: Vec<f64> = [-93.0, 90.0]
+    let south: Vec<f64> = [-93.0, -90.0]
+    utm.utm_forward(15, false, mut north)?
+    utm.utm_forward(15, true, mut south)?
+    assert north[0].is_finite() && north[1].is_finite()
+    assert south[0].is_finite() && south[1].is_finite()
+    assert (north[0] - 500000.0).abs() <= 1e-6
+    assert (south[1] + north[1] - 10000000.0).abs() <= 1e-6
+    utm.utm_inverse(15, false, mut north)?
+    utm.utm_inverse(15, true, mut south)?
+    assert (north[1] - 90.0).abs() <= 1e-9
+    assert (south[1] + 90.0).abs() <= 1e-9
+}
