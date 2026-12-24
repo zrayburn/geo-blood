@@ -26,30 +26,61 @@ pub enum BadInput {
 @derive(Copy, Eq, Ord)
 priv struct Pt { x: f64, y: f64 }
 
+/// A power-of-two divisor near `m` so dividing finite coordinates by it keeps products safe
+/// without changing mantissas.
 @inline
-priv fn sq(a: f64) -> f64 { a * a }
+priv fn exponent_scale(m: f64) -> f64 {
+    let exp = (std.f64.to_bits(m) >> 52) & 0x7ffu64
+    let bits = if exp == 0 { 1u64 << 52 } else { exp << 52 }
+    std.f64.from_bits(bits)
+}
 
-/// Squared distance from (px, py) to segment a-b, with t clamped to the segment.
 @inline
-priv fn seg_dist2(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
-    let dx = bx - ax
-    let dy = by - ay
+priv fn max_abs6(a: f64, b: f64, c: f64, d: f64, e: f64, f: f64) -> f64 {
+    let m = a.abs()
+    if b.abs() > m { m = b.abs() }
+    if c.abs() > m { m = c.abs() }
+    if d.abs() > m { m = d.abs() }
+    if e.abs() > m { m = e.abs() }
+    if f.abs() > m { m = f.abs() }
+    m
+}
+
+/// Distance from (px, py) to segment a-b, with t clamped to the segment.
+@inline
+priv fn seg_dist(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
+    let s = exponent_scale(max_abs6(px, py, ax, ay, bx, by))
+    let qx = px / s
+    let qy = py / s
+    let x0 = ax / s
+    let y0 = ay / s
+    let x1 = bx / s
+    let y1 = by / s
+    let dx = x1 - x0
+    let dy = y1 - y0
     let len2 = dx * dx + dy * dy
-    let t = if len2 > 0.0 { ((px - ax) * dx + (py - ay) * dy) / len2 } else { 0.0 }
+    let t = if len2 > 0.0 { ((qx - x0) * dx + (qy - y0) * dy) / len2 } else { 0.0 }
     let u = std.num.clamp(t, 0.0, 1.0)
-    sq(px - (ax + u * dx)) + sq(py - (ay + u * dy))
+    std.f64.hypot(qx - (x0 + u * dx), qy - (y0 + u * dy)) * s
 }
 
 /// Nearest point on segment a-b to (px, py), written as x, y to `out`.
 @inline
 priv fn seg_nearest(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64, mut out: [f64]) {
-    let dx = bx - ax
-    let dy = by - ay
+    let s = exponent_scale(max_abs6(px, py, ax, ay, bx, by))
+    let qx = px / s
+    let qy = py / s
+    let x0 = ax / s
+    let y0 = ay / s
+    let x1 = bx / s
+    let y1 = by / s
+    let dx = x1 - x0
+    let dy = y1 - y0
     let len2 = dx * dx + dy * dy
-    let t = if len2 > 0.0 { ((px - ax) * dx + (py - ay) * dy) / len2 } else { 0.0 }
+    let t = if len2 > 0.0 { ((qx - x0) * dx + (qy - y0) * dy) / len2 } else { 0.0 }
     let u = std.num.clamp(t, 0.0, 1.0)
-    out[0] = ax + u * dx
-    out[1] = ay + u * dy
+    out[0] = (x0 + u * dx) * s
+    out[1] = (y0 + u * dy) * s
 }
 
 @inline
@@ -91,10 +122,13 @@ pub fn nearest_line(px: f64, py: f64, coords: [f64], starts: [u64], mut out: [f6
             if s != 0 { fail .BadStarts { line: i } }
         } else if s <= starts[i - 1] { fail .BadStarts { line: i } }
         if s >= vertices { fail .BadStarts { line: i } }
+    }
+    for i in 0..starts.len() {
+        let s = starts[i]
         let e = if i + 1 < starts.len() { starts[i + 1] } else { vertices }
         if e - s < 2 { fail .TooFewVertices { line: i } }
     }
-    let best_d2 = std.f64.INFINITY
+    let best_d = std.f64.INFINITY
     let best_line: u64 = 0
     for i in 0..starts.len() {
         let s = starts[i]
@@ -104,15 +138,15 @@ pub fn nearest_line(px: f64, py: f64, coords: [f64], starts: [u64], mut out: [f6
             let ay = coords[j * 2 + 1]
             let bx = coords[j * 2 + 2]
             let by = coords[j * 2 + 3]
-            let d2 = seg_dist2(px, py, ax, ay, bx, by)
-            if d2 < best_d2 {
-                best_d2 = d2
+            let d = seg_dist(px, py, ax, ay, bx, by)
+            if d < best_d {
+                best_d = d
                 best_line = i
                 seg_nearest(px, py, ax, ay, bx, by, mut out)
             }
         }
     }
-    (best_d2.sqrt(), best_line)
+    (best_d, best_line)
 }
 
 /// Douglas-Peucker simplification of one polyline, matching Shapely's
@@ -157,7 +191,7 @@ pub fn simplify(line: [f64], tolerance: f64, mut out: [f64]) -> u64 fails { BadI
         let max_d: f64 = -1.0
         let max_i: u64 = first
         for i in first + 1..last {
-            let d = seg_dist2(line[i * 2], line[i * 2 + 1], ax, ay, bx, by).sqrt()
+            let d = seg_dist(line[i * 2], line[i * 2 + 1], ax, ay, bx, by)
             if d > max_d {
                 max_d = d
                 max_i = i
@@ -202,16 +236,21 @@ pub fn min_rotated_rect(points: [f64], mut out: [f64]) -> u64 fails { BadInput }
         if !points[i].is_finite() { fail .NonFinite }
     }
     let n = points.len() / 2
+    let max_abs: f64 = 0.0
+    for i in 0..points.len() {
+        if points[i].abs() > max_abs { max_abs = points[i].abs() }
+    }
+    let scale = exponent_scale(max_abs)
     let sorted: Vec<Pt> = Vec.with_capacity(n)
     for i in 0..n {
-        sorted.push(Pt { x: points[i * 2], y: points[i * 2 + 1] })
+        sorted.push(Pt { x: points[i * 2] / scale, y: points[i * 2 + 1] / scale })
     }
     sorted.sort()
     sorted.dedup()
     let m = sorted.len()
     if m == 1 {
-        out[0] = sorted[0].x
-        out[1] = sorted[0].y
+        out[0] = sorted[0].x * scale
+        out[1] = sorted[0].y * scale
         return 1
     }
     let lower: Vec<Pt> = Vec.with_capacity(m)
@@ -239,10 +278,10 @@ pub fn min_rotated_rect(points: [f64], mut out: [f64]) -> u64 fails { BadInput }
         let b = hull[1]
         let lo = if a.x < b.x || (a.x == b.x && a.y <= b.y) { a } else { b }
         let hi = if a.x < b.x || (a.x == b.x && a.y <= b.y) { b } else { a }
-        out[0] = lo.x
-        out[1] = lo.y
-        out[2] = hi.x
-        out[3] = hi.y
+        out[0] = lo.x * scale
+        out[1] = lo.y * scale
+        out[2] = hi.x * scale
+        out[3] = hi.y * scale
         return 2
     }
     let best_area = std.f64.INFINITY
@@ -319,8 +358,8 @@ pub fn min_rotated_rect(points: [f64], mut out: [f64]) -> u64 fails { BadInput }
     }
     for i in 0..4 {
         let c = corners[(start + i) % 4]
-        out[i * 2] = c.x
-        out[i * 2 + 1] = c.y
+        out[i * 2] = c.x * scale
+        out[i * 2 + 1] = c.y * scale
     }
     4
 }

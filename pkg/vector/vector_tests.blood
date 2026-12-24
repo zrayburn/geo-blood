@@ -126,4 +126,42 @@ test "bad input returns BadInput variants" {
     assert rect_small
     let rect_nan = try { vector.min_rotated_rect([0.0, std.f64.NAN], mut out8)?; false } catch { vector.BadInput.NonFinite {} => true, _ => ? }
     assert rect_nan
+    let six: Vec<f64> = [0.0, 0.0, 1.0, 0.0, 2.0, 1.0, 3.0, 0.0, 4.0, 1.0, 5.0, 0.0]
+    let decreasing: Vec<u64> = [0u64, 3, 1]
+    let bad_dec = try { vector.nearest_line(0.0, 0.0, six, decreasing, mut out)?; 0u32 } catch { vector.BadInput.BadStarts { line } => line.to_u32(), _ => ? }
+    assert bad_dec == 2
+    let duplicate: Vec<u64> = [0u64, 0]
+    let bad_dup = try { vector.nearest_line(0.0, 0.0, [0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0], duplicate, mut out)?; 0u32 } catch { vector.BadInput.BadStarts { line } => line.to_u32(), _ => ? }
+    assert bad_dup == 1
+}
+
+/// Extreme but finite magnitudes keep segment distances and rectangle corners finite and accurate.
+test "extreme finite coordinates do not overflow or underflow" {
+    let out: Vec<f64> = Vec.filled(2, 0.0f64)
+    let starts: Vec<u64> = [0u64]
+    let huge = try { vector.nearest_line(1.0e308, 0.0, [0.0, 0.0, 1.0e308, 0.0], starts, mut out)? } catch { _ => ? }
+    assert huge.1 == 0
+    assert huge.0.abs() <= 1.0e300
+    assert out[0] == 1.0e308 && out[1] == 0.0
+    let tiny = try { vector.nearest_line(0.5e-200, 1.0e-200, [0.0, 0.0, 1.0e-200, 0.0], starts, mut out)? } catch { _ => ? }
+    assert tiny.1 == 0
+    assert (tiny.0 - 1.0e-200).abs() <= 1.0e-210
+    assert (out[0] - 0.5e-200).abs() <= 1.0e-210
+    assert out[1].abs() <= 1.0e-210
+    let out8: Vec<f64> = Vec.filled(8, 0.0f64)
+    let big_rect: Vec<f64> = [0.0, 0.0, 1.0e200, 0.0, 1.0e200, 1.0e200, 0.0, 1.0e200]
+    assert vector.min_rotated_rect(big_rect, mut out8)? == 4
+    for i in 0..8 { assert out8[i].is_finite() }
+    assert out8[0].abs() <= 1.0e190 && out8[1].abs() <= 1.0e190
+    assert (out8[2] - 1.0e200).abs() <= 1.0e190
+    assert (out8[3]).abs() <= 1.0e190
+    assert (out8[4] - 1.0e200).abs() <= 1.0e190
+    assert (out8[5] - 1.0e200).abs() <= 1.0e190
+    assert out8[6].abs() <= 1.0e190
+    assert (out8[7] - 1.0e200).abs() <= 1.0e190
+    let tiny_rect: Vec<f64> = [0.0, 0.0, 1.0e-200, 0.0, 1.0e-200, 1.0e-200, 0.0, 1.0e-200]
+    assert vector.min_rotated_rect(tiny_rect, mut out8)? == 4
+    for i in 0..8 { assert out8[i].is_finite() }
+    assert (out8[2] - 1.0e-200).abs() <= 1.0e-210
+    assert (out8[5] - 1.0e-200).abs() <= 1.0e-210
 }
