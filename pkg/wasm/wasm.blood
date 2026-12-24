@@ -209,8 +209,16 @@ pub fn x_utm_inverse(zone: u32, south: u32, mut xy: [f64]) -> u32 {
 @export("geo_zone_for")
 pub fn x_zone_for(lon: f64, lat: f64) -> u32 { utm.zone_for(lon, lat) }
 
+/// Returns 0 on success and 1 when `draw` refuses the ops, points, dimensions or output size.
 @export("geo_draw")
-pub fn x_draw(ops: [i32], pts: [i32], rows: u32, cols: u32, mut out: [u8]) -> u32 { draw.draw(ops, pts, rows, cols, mut out); 0 }
+pub fn x_draw(ops: [i32], pts: [i32], rows: u32, cols: u32, mut out: [u8]) -> u32 {
+    try {
+        draw.draw(ops, pts, rows, cols, mut out)?
+        0u32
+    } catch {
+        draw.Error.OpsLength { .. } | draw.Error.CanvasTooLarge { .. } | draw.Error.OutputTooSmall { .. } | draw.Error.UnknownKind { .. } | draw.Error.BadInk { .. } | draw.Error.NegativePointCount { .. } | draw.Error.PointsOutOfRange { .. } => 1u32
+    }
+}
 
 /// Keep-alive anchor: a cdylib only keeps what its root reaches.
 @export("geo_root")

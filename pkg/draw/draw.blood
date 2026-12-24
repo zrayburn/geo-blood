@@ -1,11 +1,31 @@
 /// Integer-pixel polygon and line fill with Pillow's exact rules.
 namespace draw
 
+/// Why `draw` refused its ops, points, canvas or output buffer.
+@derive(Copy, Eq)
+pub enum Error {
+    /// `ops.len()` is not a multiple of three (kind, ink, point-count triples).
+    OpsLength { len: u64 },
+    /// `rows` or `cols` is larger than an `i32` canvas coordinate can hold.
+    CanvasTooLarge { rows: u32, cols: u32 },
+    /// `out.len()` is smaller than `rows * cols`.
+    OutputTooSmall { got: u64, want: u64 },
+    /// The op at index `op` has kind `kind`, not 0 (polygon), 1 (polyline) or 2 (point).
+    UnknownKind { op: u64, kind: i32 },
+    /// The op at index `op` has ink `ink`, outside 0..=255.
+    BadInk { op: u64, ink: i32 },
+    /// The op at index `op` has negative point count `count`.
+    NegativePointCount { op: u64, count: i32 },
+    /// The op at index `op` needs `need` coordinates, but only `have` remain in `pts`.
+    PointsOutOfRange { op: u64, need: u64, have: u64 },
+}
+
 /// Integer-pixel polygon/line fill with Pillow 13.0.0's exact rules (libImaging/Draw.c), so that a mask
 /// drawn here is the same as one drawn with Pillow.
 @derive(Copy)
 struct Edge { xmin: i32, xmax: i32, ymin: i32, ymax: i32, x0: i32, y0: i32, dx: f32 }
 
+/// A pixel grid with `rows` north-to-south and `cols` west-to-east.
 pub struct Canvas { rows: i32, cols: i32 }
 
 @overflow(wrap)
@@ -134,9 +154,42 @@ fn Canvas.polygon(g: Canvas, mut out: [u8], xy: [i32], ink: u8, mut all: Vec<Edg
     }
 }
 
-/// `ops` is [kind, ink, points] triples (0 polygon ring, 1 polyline, 2 point) over shared `pts`.
+/// Validates every op before drawing anything, so a failure leaves `out` untouched.
 @overflow(wrap)
-pub fn draw(ops: [i32], pts: [i32], rows: u32, cols: u32, mut out: [u8]) {
+fn validate(ops: [i32], pts: [i32], rows: u32, cols: u32, out_len: u64) fails { Error } {
+    if ops.len() % 3 != 0 { fail .OpsLength { len: ops.len() } }
+    if rows > std.i32.MAX.to_u32() || cols > std.i32.MAX.to_u32() { fail .CanvasTooLarge { rows, cols } }
+    let cells = rows.to_u64() * cols.to_u64()
+    if out_len < cells { fail .OutputTooSmall { got: out_len, want: cells } }
+    let at: u64 = 0
+    for i in 0..ops.len() / 3 {
+        let kind = ops[i * 3]
+        if kind != 0 && kind != 1 && kind != 2 { fail .UnknownKind { op: i, kind } }
+        let ink = ops[i * 3 + 1]
+        if ink < 0 || ink > 255 { fail .BadInk { op: i, ink } }
+        let count = ops[i * 3 + 2]
+        if count < 0 { fail .NegativePointCount { op: i, count } }
+        let need = count.to_u64() * 2
+        let have = pts.len() - at
+        if need > have { fail .PointsOutOfRange { op: i, need, have } }
+        at += need
+    }
+}
+
+/// Draws `ops` onto a `rows` by `cols` grid of bytes, north row first.
+///
+/// `ops` is [kind, ink, point count] triples over the shared `pts` coordinate array (x, y pairs):
+/// kind 0 is a polygon ring, 1 a polyline and 2 a point. `ink` is a byte 0..=255 written over the
+/// zero-based starting contents; `out` must have at least `rows * cols` bytes and only those bytes
+/// are drawn. Coordinates are pixel centres, negative or past-edge coordinates are clipped (shapes
+/// fully outside draw nothing), and a zero-area polygon or a one-point polyline follows Pillow's
+/// rules (a one-point polyline draws nothing, two identical points draw one pixel). All `ops` are
+/// validated before drawing: a bad ops length, canvas too large for `i32`, short `out`, unknown
+/// kind, ink outside 0..=255, negative point count or op asking for more coordinates than remain in
+/// `pts` fails with `Error` and leaves `out` unchanged.
+@overflow(wrap)
+pub fn draw(ops: [i32], pts: [i32], rows: u32, cols: u32, mut out: [u8]) fails { Error } {
+    validate(ops, pts, rows, cols, out.len())?
     let g = Canvas { rows: rows.to_i32(), cols: cols.to_i32() }
     let all: Vec<Edge> = []
     let live: Vec<Edge> = []
@@ -150,8 +203,8 @@ pub fn draw(ops: [i32], pts: [i32], rows: u32, cols: u32, mut out: [u8]) {
         else if ops[i * 3] == 1 {
             let k: u64 = 0
             while k + 3 < n { g.line(mut out, xy[k], xy[k + 1], xy[k + 2], xy[k + 3], ink); k += 2 }
-            g.dot(mut out, xy[n - 2], xy[n - 1], ink)
-        } else { g.dot(mut out, xy[0], xy[1], ink) }
+            if n >= 4 { g.dot(mut out, xy[n - 2], xy[n - 1], ink) }
+        } else { if n >= 2 { g.dot(mut out, xy[0], xy[1], ink) } }
         at += n
     }
 }

@@ -110,8 +110,63 @@ case("draw", "polygon, hole and line match Pillow", [
     f"let pts: Vec<i32> = {lit(star + hole + line, 'i32')}",
     f"let want: Vec<u8> = {lit(np.asarray(im), 'u8')}",
     "let out: Vec<u8> = Vec.filled(154, 0u8)",
-    "draw.draw(ops, pts, 11, 14, mut out)",
+    "draw.draw(ops, pts, 11, 14, mut out)?",
     "assert out == want"])
+
+
+def draw_record(title, rows, cols, shapes):
+    im = Image.new("L", (cols, rows), 0)
+    d = ImageDraw.Draw(im)
+    ops, pts = [], []
+    for kind, ink, xy in shapes:
+        if kind == 0:
+            d.polygon(xy, fill=ink, outline=ink)
+        elif kind == 1:
+            d.line(xy, fill=ink, width=1)
+        else:
+            d.point(xy[0], fill=ink)
+        ops.extend([kind, ink, len(xy)])
+        for x, y in xy:
+            pts.extend([x, y])
+    case("draw", title, [
+        f"let ops: Vec<i32> = {lit(ops, 'i32')}",
+        f"let pts: Vec<i32> = {lit(pts, 'i32')}",
+        f"let want: Vec<u8> = {lit(np.asarray(im), 'u8')}",
+        f"let out: Vec<u8> = Vec.filled({rows * cols}, 0u8)",
+        f"draw.draw(ops, pts, {rows}, {cols}, mut out)?",
+        "assert out == want"])
+
+
+draw_record("shapes partly outside the canvas match Pillow", 9, 11, [
+    (0, 1, [(-3, -2), (6, -2), (6, 5), (-3, 5)]),
+    (0, 2, [(5, 4), (14, 4), (14, 11), (5, 11)]),
+    (1, 3, [(-4, 3), (14, 7)]),
+    (1, 4, [(2, -3), (8, 12)]),
+])
+draw_record("shapes fully outside the canvas match Pillow", 6, 8, [
+    (0, 1, [(-10, -10), (-2, -10), (-2, -2), (-10, -2)]),
+    (0, 2, [(20, 20), (30, 20), (30, 30), (20, 30)]),
+    (0, 3, [(2, -9), (7, -9), (7, -1), (2, -1)]),
+    (0, 4, [(2, 8), (7, 8), (7, 15), (2, 15)]),
+    (1, 5, [(-5, 1), (-1, 6)]),
+    (1, 6, [(9, 1), (15, 4)]),
+    (1, 7, [(-5, -5), (-1, -1)]),
+    (1, 8, [(10, 10), (15, 15)]),
+    (2, 9, [(-1, -1)]),
+])
+draw_record("zero-area polygons match Pillow", 10, 12, [
+    (0, 1, [(2, 2), (9, 2), (5, 2), (2, 2)]),
+    (0, 2, [(1, 4), (1, 9), (1, 6), (1, 4)]),
+    (0, 3, [(2, 5), (6, 9), (4, 7), (2, 5)]),
+    (0, 4, [(10, 2), (10, 2), (10, 2)]),
+    (0, 5, [(8, 5), (8, 5)]),
+])
+draw_record("single-point and zero-length lines match Pillow", 7, 9, [
+    (1, 1, [(2, 2)]),
+    (1, 255, [(8, 6)]),
+    (1, 7, [(-2, 3)]),
+    (1, 9, [(4, 5), (4, 5)]),
+])
 
 ll = [(-91.13, 32.41), (-93.0, 31.0), (-89.95, 35.5), (-92.2, -12.75)]
 en = pyproj.Transformer.from_crs(4326, 32615, always_xy=True).transform(*zip(*ll))
