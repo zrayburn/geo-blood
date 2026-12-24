@@ -9,7 +9,7 @@ pub enum BadInput {
     Empty,
     /// A coordinate slice had an odd length `got`, so it could not be read as x, y pairs.
     OddCoordinates { got: u64 },
-    /// No lines were given to `nearest_line`.
+    /// No lines were given to `Lines.build` or `nearest_line`.
     NoLines,
     /// `line` had an out-of-range start, did not start at 0, or did not increase.
     BadStarts { line: u64 },
@@ -26,13 +26,25 @@ pub enum BadInput {
 @derive(Copy, Eq, Ord)
 priv struct Pt { x: f64, y: f64 }
 
+/// Power-of-two exponent of the divisor near `m`.
+@inline
+priv fn scale_exp(m: f64) -> i64 {
+    let exp = (std.f64.to_bits(m) >> 52) & 0x7ffu64
+    if exp == 0 { -1022 } else { exp.to_i64() - 1023 }
+}
+
+/// Power of two at `exp`, for `-1022 <= exp <= 1023`.
+@inline
+priv fn pow2_scale(exp: i64) -> f64 {
+    let biased = if exp < -1022 { 1 } else { exp + 1023 }
+    std.f64.from_bits(biased.to_u64() << 52)
+}
+
 /// A power-of-two divisor near `m` so dividing finite coordinates by it keeps products safe
 /// without changing mantissas.
 @inline
 priv fn exponent_scale(m: f64) -> f64 {
-    let exp = (std.f64.to_bits(m) >> 52) & 0x7ffu64
-    let bits = if exp == 0 { 1u64 << 52 } else { exp << 52 }
-    std.f64.from_bits(bits)
+    pow2_scale(scale_exp(m))
 }
 
 @inline
@@ -84,12 +96,238 @@ priv fn seg_dist(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
     point_dist(px, py, p.0, p.1)
 }
 
-/// Nearest point on segment a-b to (px, py), written as x, y to `out`.
+/// Squared distance with an exact power-of-two exponent, normalized so comparisons never
+/// overflow or underflow: the real squared distance is `m * 2^e`, with `m` in `[1, 2)`.
+/// Zero uses `m = 0`, and `std.f64.INFINITY` is a sentinel larger than any finite value.
+@derive(Copy)
+priv struct Sq { m: f64, e: i64 }
+
+/// Squared distance from `(qx, qy)` to `(px, py)` scaled by a common power of two, with that
+/// scale's exponent.
 @inline
-priv fn seg_nearest(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64, mut out: [f64]) {
-    let p = seg_project(px, py, ax, ay, bx, by)
-    out[0] = p.0
-    out[1] = p.1
+priv fn sq_scaled(px: f64, py: f64, qx: f64, qy: f64) -> (f64, i64) {
+    let se = scale_exp(max_abs6(px, py, qx, qy, 0.0, 0.0))
+    let s = pow2_scale(se)
+    let dx = px / s - qx / s
+    let dy = py / s - qy / s
+    (dx * dx + dy * dy, se)
+}
+
+/// Normalize a non-negative scaled square into an exact exponent pair.
+@inline
+priv fn sq_from(d2: f64, scale_e: i64) -> Sq {
+    if d2 == 0.0 { return Sq { m: 0.0, e: 0 } }
+    let bits = std.f64.to_bits(d2)
+    let raw = ((bits >> 52) & 0x7ffu64).to_i64()
+    if raw == 0 {
+        let scaled = d2 * 4503599627370496.0
+        let sb = std.f64.to_bits(scaled)
+        let sraw = ((sb >> 52) & 0x7ffu64).to_i64()
+        let m = std.f64.from_bits((sb & 0x000f_ffff_ffff_ffffu64) | 0x3ff0_0000_0000_0000u64)
+        Sq { m: m, e: sraw - 1023 - 52 + scale_e * 2 }
+    } else {
+        let m = std.f64.from_bits((bits & 0x000f_ffff_ffff_ffffu64) | 0x3ff0_0000_0000_0000u64)
+        Sq { m: m, e: raw - 1023 + scale_e * 2 }
+    }
+}
+
+/// Strictly closer comparison between two squared distances, keeping earlier ties.
+@inline
+priv fn sq_less(a: Sq, b: Sq) -> bool {
+    if a.m == 0.0 { return b.m != 0.0 }
+    if b.m == 0.0 { return false }
+    if a.m == std.f64.INFINITY { return false }
+    if b.m == std.f64.INFINITY { return true }
+    if a.e != b.e { return a.e < b.e }
+    a.m < b.m
+}
+
+/// True when `a` is greater than `b` by enough that bounding-box rounding cannot make a
+/// segment inside the box beat `b`.
+@inline
+priv fn sq_clearly_greater(a: Sq, b: Sq) -> bool {
+    if b.m == std.f64.INFINITY { return false }
+    if a.m == std.f64.INFINITY { return true }
+    if b.m == 0.0 { return a.m != 0.0 }
+    if a.m == 0.0 { return false }
+    let de = a.e - b.e
+    if de >= 2 { return true }
+    if de == 1 { return a.m * 2.0 > b.m * (1.0 + 1.0e-9) }
+    if de == 0 { return a.m > b.m * (1.0 + 1.0e-9) }
+    false
+}
+
+/// Squared distance from a query to an axis-aligned bounding box, normalized for comparison.
+@inline
+priv fn box_sq(px: f64, py: f64, minx: f64, miny: f64, maxx: f64, maxy: f64) -> Sq {
+    let se = scale_exp(max_abs6(px, py, minx, miny, maxx, maxy))
+    let s = pow2_scale(se)
+    let x = px / s
+    let y = py / s
+    let lx = minx / s
+    let ly = miny / s
+    let hx = maxx / s
+    let hy = maxy / s
+    let dx = if x < lx { lx - x } else if x > hx { x - hx } else { 0.0 }
+    let dy = if y < ly { ly - y } else if y > hy { y - hy } else { 0.0 }
+    sq_from(dx * dx + dy * dy, se)
+}
+
+/// Result of a nearest-line query, in the coordinate units given to `Lines.build`.
+@derive(Copy)
+pub struct Nearest {
+    /// Euclidean distance from the query point to the winning line, in caller units.
+    pub distance: f64,
+    /// Zero-based index of the winning line in the original `starts` slice.
+    pub line: u64,
+    /// X coordinate of the nearest point on the winning line, in caller units.
+    pub x: f64,
+    /// Y coordinate of the nearest point on the winning line, in caller units.
+    pub y: f64,
+}
+
+/// A reusable nearest-line index over flat coordinate slices.
+///
+/// Built once from `coords` and `starts` with `Lines.build`, the index groups each line's
+/// segments into runs of at most 16 with one axis-aligned bounding box per run. Queries skip a
+/// run when its box is no nearer than the best segment distance found so far. Distances are
+/// compared as exact power-of-two scaled squares and a single square root is taken per query.
+/// Runs are visited in line order and segments in order within a line, so ties break to the
+/// lowest line index and then the earliest segment along that line, matching `nearest_line`.
+pub struct Lines {
+    priv coords: view [f64],
+    priv boxes: Vec<f64>,
+    priv run_line: Vec<u64>,
+    priv run_first: Vec<u64>,
+    priv run_count: Vec<u64>,
+}
+
+priv const RUN: u64 = 16
+
+/// Builds a reusable index for `nearest_line`-style queries.
+///
+/// `coords` is flat `[x0, y0, x1, y1, ...]` in caller units and `starts` gives the first vertex
+/// index of each line: line `i` runs from vertex `starts[i]` to `starts[i + 1]` (the last line
+/// ends at `coords.len() / 2`). Each line needs at least two vertices; repeated vertices and
+/// repeated equal endpoints are zero-length segments and behave as a point. Validation happens
+/// here only: odd coordinates fail with `OddCoordinates`, an empty `starts` with `NoLines`, bad
+/// or non-increasing starts with `BadStarts`, a line with fewer than two vertices with
+/// `TooFewVertices`, and NaN or infinite coordinates with `NonFinite`. The index borrows `coords`
+/// for its lifetime and does no further validation during queries.
+pub fn Lines.build(coords: [f64], starts: [u64]) -> Lines fails { BadInput } {
+    if coords.len() % 2 != 0 { fail .OddCoordinates { got: coords.len() } }
+    if starts.len() == 0 { fail .NoLines }
+    for i in 0..coords.len() {
+        if !coords[i].is_finite() { fail .NonFinite }
+    }
+    let vertices = coords.len() / 2
+    for i in 0..starts.len() {
+        let s = starts[i]
+        if i == 0 {
+            if s != 0 { fail .BadStarts { line: i } }
+        } else if s <= starts[i - 1] { fail .BadStarts { line: i } }
+        if s >= vertices { fail .BadStarts { line: i } }
+    }
+    for i in 0..starts.len() {
+        let s = starts[i]
+        let e = if i + 1 < starts.len() { starts[i + 1] } else { vertices }
+        if e - s < 2 { fail .TooFewVertices { line: i } }
+    }
+    let boxes: Vec<f64> = Vec.with_capacity(starts.len() * 4)
+    let run_line: Vec<u64> = Vec.with_capacity(starts.len())
+    let run_first: Vec<u64> = Vec.with_capacity(starts.len())
+    let run_count: Vec<u64> = Vec.with_capacity(starts.len())
+    for i in 0..starts.len() {
+        let s = starts[i]
+        let e = if i + 1 < starts.len() { starts[i + 1] } else { vertices }
+        let segs = e - s - 1
+        let offset: u64 = 0
+        while offset < segs {
+            let left = segs - offset
+            let count = if left < RUN { left } else { RUN }
+            let first = s + offset
+            let minx = coords[first * 2]
+            let miny = coords[first * 2 + 1]
+            let maxx = minx
+            let maxy = miny
+            for j in 0..count {
+                let v = first + j
+                let ax = coords[v * 2]
+                let ay = coords[v * 2 + 1]
+                let bx = coords[v * 2 + 2]
+                let by = coords[v * 2 + 3]
+                if ax < minx { minx = ax }
+                if ax > maxx { maxx = ax }
+                if ay < miny { miny = ay }
+                if ay > maxy { maxy = ay }
+                if bx < minx { minx = bx }
+                if bx > maxx { maxx = bx }
+                if by < miny { miny = by }
+                if by > maxy { maxy = by }
+            }
+            run_line.push(i)
+            run_first.push(first)
+            run_count.push(count)
+            boxes.push(minx)
+            boxes.push(miny)
+            boxes.push(maxx)
+            boxes.push(maxy)
+            offset += count
+        }
+    }
+    Lines { coords: coords, boxes: boxes, run_line: run_line, run_first: run_first, run_count: run_count }
+}
+
+/// Finds the nearest point on the indexed lines to `(px, py)`.
+///
+/// Returns the Euclidean distance in the coordinate units passed to `Lines.build`, the
+/// zero-based winning line index, and the nearest point on it. Ties go to the lowest line index
+/// and then the earliest segment along that line. A NaN or infinite query returns distance
+/// `NaN`, line 0 and nearest point `(NaN, NaN)` without scanning. An index built from valid
+/// lines always has at least one segment, so the empty case is rejected in the build.
+pub fn Lines.nearest(l: Lines, px: f64, py: f64) -> Nearest {
+    if !px.is_finite() || !py.is_finite() {
+        return Nearest { distance: std.f64.NAN, line: 0, x: std.f64.NAN, y: std.f64.NAN }
+    }
+    let best_sq = Sq { m: std.f64.INFINITY, e: 0 }
+    let best_d2: f64 = 0.0
+    let best_se: i64 = 0
+    let best_line: u64 = 0
+    let best_x: f64 = 0.0
+    let best_y: f64 = 0.0
+    let runs = l.run_line.len()
+    for r in 0..runs {
+        let b = r * 4
+        let box = box_sq(px, py, l.boxes[b], l.boxes[b + 1], l.boxes[b + 2], l.boxes[b + 3])
+        if sq_clearly_greater(box, best_sq) { continue }
+        let line = l.run_line[r]
+        let first = l.run_first[r]
+        let count = l.run_count[r]
+        for j in 0..count {
+            let v = first + j
+            let ax = l.coords[v * 2]
+            let ay = l.coords[v * 2 + 1]
+            let bx = l.coords[v * 2 + 2]
+            let by = l.coords[v * 2 + 3]
+            let p = seg_project(px, py, ax, ay, bx, by)
+            let raw = sq_scaled(px, py, p.0, p.1)
+            let cand = sq_from(raw.0, raw.1)
+            if sq_less(cand, best_sq) {
+                best_sq = cand
+                best_d2 = raw.0
+                best_se = raw.1
+                best_line = line
+                best_x = p.0
+                best_y = p.1
+            }
+        }
+    }
+    let distance = if best_sq.m == std.f64.INFINITY {
+        std.f64.INFINITY
+    } else {
+        std.f64.sqrt(best_d2) * pow2_scale(best_se)
+    }
+    Nearest { distance: distance, line: best_line, x: best_x, y: best_y }
 }
 
 @inline
@@ -137,8 +375,12 @@ pub fn nearest_line(px: f64, py: f64, coords: [f64], starts: [u64], mut out: [f6
         let e = if i + 1 < starts.len() { starts[i + 1] } else { vertices }
         if e - s < 2 { fail .TooFewVertices { line: i } }
     }
-    let best_d = std.f64.INFINITY
+    let best_sq = Sq { m: std.f64.INFINITY, e: 0 }
+    let best_d2: f64 = 0.0
+    let best_se: i64 = 0
     let best_line: u64 = 0
+    let best_x: f64 = 0.0
+    let best_y: f64 = 0.0
     for i in 0..starts.len() {
         let s = starts[i]
         let e = if i + 1 < starts.len() { starts[i + 1] } else { vertices }
@@ -147,15 +389,27 @@ pub fn nearest_line(px: f64, py: f64, coords: [f64], starts: [u64], mut out: [f6
             let ay = coords[j * 2 + 1]
             let bx = coords[j * 2 + 2]
             let by = coords[j * 2 + 3]
-            let d = seg_dist(px, py, ax, ay, bx, by)
-            if d < best_d {
-                best_d = d
+            let p = seg_project(px, py, ax, ay, bx, by)
+            let raw = sq_scaled(px, py, p.0, p.1)
+            let cand = sq_from(raw.0, raw.1)
+            if sq_less(cand, best_sq) {
+                best_sq = cand
+                best_d2 = raw.0
+                best_se = raw.1
                 best_line = i
-                seg_nearest(px, py, ax, ay, bx, by, mut out)
+                best_x = p.0
+                best_y = p.1
             }
         }
     }
-    (best_d, best_line)
+    out[0] = best_x
+    out[1] = best_y
+    let distance = if best_sq.m == std.f64.INFINITY {
+        std.f64.INFINITY
+    } else {
+        std.f64.sqrt(best_d2) * pow2_scale(best_se)
+    }
+    (distance, best_line)
 }
 
 /// Douglas-Peucker simplification of one polyline, matching Shapely's
