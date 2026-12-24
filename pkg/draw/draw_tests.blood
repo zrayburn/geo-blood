@@ -1,0 +1,158 @@
+namespace draw.tests
+
+fn error_of(ops: [i32], pts: [i32], rows: u32, cols: u32, out_len: u64) -> Option<draw.Error> {
+    let out: Vec<u8> = Vec.filled(out_len, 0u8)
+    match try { draw.draw(ops, pts, rows, cols, mut out)? } {
+        .Ok(_) => .None,
+        .Err(e) => .Some(e),
+    }
+}
+
+test "ops length must be a multiple of three" {
+    let empty: Vec<i32> = []
+    let pts: Vec<i32> = [1i32, 1]
+    assert error_of(empty, pts, 1, 1, 1) == .None
+    let two: Vec<i32> = [0i32, 1]
+    assert error_of(two, pts, 1, 1, 1) == .Some(draw.Error.OpsLength { len: 2 })
+    let four: Vec<i32> = [0i32, 1, 0, 1]
+    assert error_of(four, pts, 1, 1, 1) == .Some(draw.Error.OpsLength { len: 4 })
+}
+
+test "unknown op kinds are refused" {
+    let pts: Vec<i32> = [0i32, 0]
+    let kind3: Vec<i32> = [3i32, 1, 1]
+    assert error_of(kind3, pts, 2, 2, 4) == .Some(draw.Error.UnknownKind { op: 0, kind: 3 })
+    let kind_neg: Vec<i32> = [-1i32, 1, 1]
+    assert error_of(kind_neg, pts, 2, 2, 4) == .Some(draw.Error.UnknownKind { op: 0, kind: -1 })
+    let second: Vec<i32> = [2i32, 1, 1, 4, 1, 1]
+    assert error_of(second, pts, 2, 2, 4) == .Some(draw.Error.UnknownKind { op: 1, kind: 4 })
+}
+
+test "ink must be in 0..=255" {
+    let pts: Vec<i32> = [1i32, 1]
+    let low: Vec<i32> = [2i32, -1, 1]
+    assert error_of(low, pts, 2, 2, 4) == .Some(draw.Error.BadInk { op: 0, ink: -1 })
+    let high: Vec<i32> = [2i32, 256, 1]
+    assert error_of(high, pts, 2, 2, 4) == .Some(draw.Error.BadInk { op: 0, ink: 256 })
+    let edge: Vec<i32> = [2i32, 255, 1]
+    let out: Vec<u8> = Vec.filled(4, 9u8)
+    draw.draw(edge, pts, 2, 2, mut out)?
+    assert out[3] == 255
+    let zero: Vec<i32> = [2i32, 0, 1]
+    draw.draw(zero, pts, 2, 2, mut out)?
+    assert out[3] == 0
+}
+
+test "negative point counts are refused" {
+    let pts: Vec<i32> = [1i32, 1]
+    let first: Vec<i32> = [0i32, 1, -1]
+    assert error_of(first, pts, 2, 2, 4) == .Some(draw.Error.NegativePointCount { op: 0, count: -1 })
+    let second: Vec<i32> = [2i32, 1, 1, 1, 1, -2]
+    assert error_of(second, pts, 2, 2, 4) == .Some(draw.Error.NegativePointCount { op: 1, count: -2 })
+}
+
+test "ops may not ask for more points than pts holds" {
+    let four: Vec<i32> = [1i32, 2, 3, 4]
+    let polygon: Vec<i32> = [0i32, 1, 3]
+    assert error_of(polygon, four, 2, 2, 4) == .Some(draw.Error.PointsOutOfRange { op: 0, need: 6, have: 4 })
+    let three: Vec<i32> = [1i32, 2, 3]
+    let two_ops: Vec<i32> = [2i32, 1, 1, 2, 1, 1]
+    assert error_of(two_ops, three, 2, 2, 4) == .Some(draw.Error.PointsOutOfRange { op: 1, need: 2, have: 1 })
+    let extra: Vec<i32> = [1i32, 1, 8, 9]
+    let point: Vec<i32> = [2i32, 5, 1]
+    let out: Vec<u8> = Vec.filled(4, 0u8)
+    draw.draw(point, extra, 2, 2, mut out)?
+    assert out[0] == 0 && out[3] == 5
+}
+
+test "out must cover the canvas, and extra bytes are left alone" {
+    let ops: Vec<i32> = [2i32, 7, 1]
+    let pts: Vec<i32> = [1i32, 1]
+    assert error_of(ops, pts, 2, 3, 5) == .Some(draw.Error.OutputTooSmall { got: 5, want: 6 })
+    let out: Vec<u8> = Vec.filled(8, 9u8)
+    draw.draw(ops, pts, 2, 3, mut out)?
+    assert out[4] == 7
+    assert out[6] == 9 && out[7] == 9
+    let none: Vec<i32> = []
+    let empty: Vec<u8> = []
+    draw.draw(none, none, 0, 0, mut empty)?
+}
+
+test "canvas dimensions must fit i32 coordinates" {
+    let ops: Vec<i32> = []
+    let pts: Vec<i32> = []
+    let big = std.i32.MAX.to_u32() + 1
+    assert error_of(ops, pts, big, 1, 0) == .Some(draw.Error.CanvasTooLarge { rows: big, cols: 1 })
+    assert error_of(ops, pts, 1, big, 0) == .Some(draw.Error.CanvasTooLarge { rows: 1, cols: big })
+    // i32::MAX itself is accepted; this empty-width case only exercises that early return, while
+    // normal scanline iteration is covered by the Pillow bottom-row polygon case.
+    let poly: Vec<i32> = [0i32, 1, 2]
+    let xy: Vec<i32> = [0i32, 0, 0, std.i32.MAX]
+    assert error_of(poly, xy, std.i32.MAX.to_u32(), 0, 0) == .None
+}
+
+test "extreme polygon vertices are clipped without overflow" {
+    let ops: Vec<i32> = [0i32, 3, 4]
+    let pts: Vec<i32> = [0i32, std.i32.MIN, 5, 5, 10, 5, 0, 5]
+    let out: Vec<u8> = Vec.filled(100, 0u8)
+    draw.draw(ops, pts, 10, 10, mut out)?
+    let on: u64 = 0
+    for v in out { if v != 0 { on += 1 } }
+    assert on > 0
+    let rect_ops: Vec<i32> = [0i32, 7, 4]
+    let min = std.i32.MIN
+    let max = std.i32.MAX
+    let rect: Vec<i32> = [min, min, max, min, max, max, min, max]
+    let full: Vec<u8> = Vec.filled(6, 0u8)
+    draw.draw(rect_ops, rect, 2, 3, mut full)?
+    for v in full { assert v == 7 }
+}
+
+test "far-away and extreme lines are clipped without long loops" {
+    let far_ops: Vec<i32> = [1i32, 1, 2]
+    let far_pts: Vec<i32> = [10i32, 10, 1_000_000_000, 1_000_000_000]
+    let blank: Vec<u8> = Vec.filled(4, 0u8)
+    draw.draw(far_ops, far_pts, 2, 2, mut blank)?
+    for v in blank { assert v == 0 }
+
+    let min = std.i32.MIN
+    let max = std.i32.MAX
+    let diag_ops: Vec<i32> = [1i32, 2, 2]
+    let diag_pts: Vec<i32> = [min, min, max, max]
+    let diag: Vec<u8> = Vec.filled(16, 0u8)
+    draw.draw(diag_ops, diag_pts, 4, 4, mut diag)?
+    for i in 0..4 { assert diag[i * 4 + i] == 2 }
+
+    let col_ops: Vec<i32> = [1i32, 3, 2]
+    let col_pts: Vec<i32> = [1i32, min, 1, max]
+    let col: Vec<u8> = Vec.filled(15, 0u8)
+    draw.draw(col_ops, col_pts, 5, 3, mut col)?
+    for r in 0..5 { assert col[r * 3 + 1] == 3 }
+}
+
+test "a bad op leaves out unchanged" {
+    let ops: Vec<i32> = [2i32, 5, 1, 0, 300, 1]
+    let pts: Vec<i32> = [0i32, 0, 1, 1]
+    let out: Vec<u8> = Vec.filled(4, 9u8)
+    let bad_ink = try {
+        draw.draw(ops, pts, 2, 2, mut out)?
+        false
+    } catch {
+        draw.Error.BadInk { op, ink } => op == 1 && ink == 300,
+        draw.Error.OpsLength { .. } | draw.Error.CanvasTooLarge { .. } | draw.Error.OutputTooSmall { .. } | draw.Error.UnknownKind { .. } | draw.Error.NegativePointCount { .. } | draw.Error.PointsOutOfRange { .. } => false,
+    }
+    assert bad_ink
+    for v in out { assert v == 9 }
+
+    let short_ops: Vec<i32> = [2i32, 5, 1, 2, 5, 1]
+    let one_point: Vec<i32> = [0i32, 0]
+    let bad_points = try {
+        draw.draw(short_ops, one_point, 2, 2, mut out)?
+        false
+    } catch {
+        draw.Error.PointsOutOfRange { op, need, have } => op == 1 && need == 2 && have == 0,
+        draw.Error.OpsLength { .. } | draw.Error.CanvasTooLarge { .. } | draw.Error.OutputTooSmall { .. } | draw.Error.UnknownKind { .. } | draw.Error.BadInk { .. } | draw.Error.NegativePointCount { .. } => false,
+    }
+    assert bad_points
+    for v in out { assert v == 9 }
+}

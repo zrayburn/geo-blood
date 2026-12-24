@@ -1,11 +1,31 @@
 /// Integer-pixel polygon and line fill with Pillow's exact rules.
 namespace draw
 
+/// Why `draw` refused its ops, points, canvas or output buffer.
+@derive(Copy, Eq)
+pub enum Error {
+    /// `ops.len()` is not a multiple of three (kind, ink, point-count triples).
+    OpsLength { len: u64 },
+    /// `rows` or `cols` is larger than an `i32` canvas coordinate can hold.
+    CanvasTooLarge { rows: u32, cols: u32 },
+    /// `out.len()` is smaller than `rows * cols`.
+    OutputTooSmall { got: u64, want: u64 },
+    /// The op at index `op` has kind `kind`, not 0 (polygon), 1 (polyline) or 2 (point).
+    UnknownKind { op: u64, kind: i32 },
+    /// The op at index `op` has ink `ink`, outside 0..=255.
+    BadInk { op: u64, ink: i32 },
+    /// The op at index `op` has negative point count `count`.
+    NegativePointCount { op: u64, count: i32 },
+    /// The op at index `op` needs `need` coordinates, but only `have` remain in `pts`.
+    PointsOutOfRange { op: u64, need: u64, have: u64 },
+}
+
 /// Integer-pixel polygon/line fill with Pillow 13.0.0's exact rules (libImaging/Draw.c), so that a mask
 /// drawn here is the same as one drawn with Pillow.
 @derive(Copy)
 struct Edge { xmin: i32, xmax: i32, ymin: i32, ymax: i32, x0: i32, y0: i32, dx: f32 }
 
+/// A pixel grid with `rows` north-to-south and `cols` west-to-east.
 pub struct Canvas { rows: i32, cols: i32 }
 
 @overflow(wrap)
@@ -19,33 +39,111 @@ fn Canvas.hline(g: Canvas, mut out: [u8], a: i32, y: i32, b: i32, ink: u8) {
 }
 
 @overflow(wrap)
-fn Canvas.dot(g: Canvas, mut out: [u8], x: i32, y: i32, ink: u8) {
-    if x >= 0 && x < g.cols && y >= 0 && y < g.rows { out[(y.to_i64() * g.cols.to_i64() + x.to_i64()).to_u64()] = ink }
+fn Canvas.dot(g: Canvas, mut out: [u8], x: i64, y: i64, ink: u8) {
+    if x >= 0 && x < g.cols.to_i64() && y >= 0 && y < g.rows.to_i64() {
+        out[(y * g.cols.to_i64() + x).to_u64()] = ink
+    }
+}
+
+/// Minor-axis steps taken before Bresenham iteration `i` for spans `d <= m`.
+@inline @overflow(wrap)
+fn minor_steps(d: u64, m: u64, i: u64) -> u64 {
+    let t = d * i
+    let r = t % m
+    t / m + if r * 2 >= m { 1u64 } else { 0u64 }
+}
+
+/// Bresenham error term before iteration `i`, matching `Canvas.line`'s recurrence exactly.
+@inline @overflow(wrap)
+fn error_at(d: u64, m: u64, i: u64) -> i64 {
+    let r = (d * i) % m
+    let rem = if r * 2 >= m { 2 * r - m } else { 2 * r + m }
+    rem.to_i64() + 2 * d.to_i64() - 2 * m.to_i64()
+}
+
+/// First index in `lo..hi` whose minor-step count is at least `target` (`hi` when none is).
+@overflow(wrap)
+fn lower_k(lo: u64, hi: u64, d: u64, m: u64, target: u64) -> u64 {
+    let l = lo
+    let r = hi
+    while l < r {
+        let mid = l + (r - l) / 2
+        if minor_steps(d, m, mid) >= target { r = mid } else { l = mid + 1 }
+    }
+    l
 }
 
 @overflow(wrap)
 fn Canvas.line(g: Canvas, mut out: [u8], ax: i32, ay: i32, bx: i32, by: i32, ink: u8) {
-    let x = ax
-    let y = ay
-    let dy = by - ay
-    let ys: i32 = if dy < 0 { -1 } else { 1 }
+    let dy = by.to_i64() - ay.to_i64()
     if dy == 0 {
         if bx > ax { g.hline(mut out, ax, ay, bx - 1, ink) } else if ax > bx { g.hline(mut out, bx + 1, ay, ax, ink) }
         return
     }
-    if dy < 0 { dy = -dy }
-    let dx = bx - ax
-    let xs: i32 = if dx < 0 { -1 } else { 1 }
-    if dx < 0 { dx = -dx }
-    let steep = dx <= dy
-    let n = if steep { dy } else { dx }
-    let small = 2 * (if steep { dx } else { dy })
-    let e = small - n
-    for _ in 0..n {
+    let ys: i64 = if dy < 0 { -1 } else { 1 }
+    let ady = if dy < 0 { -dy } else { dy }
+    let dx = bx.to_i64() - ax.to_i64()
+    let xs: i64 = if dx < 0 { -1 } else { 1 }
+    let adx = if dx < 0 { -dx } else { dx }
+    let steep = adx <= ady
+    let minor = if steep { adx } else { ady }
+    let major = if steep { ady } else { adx }
+    let d = minor.to_u64()
+    let m = major.to_u64()
+    let major0 = if steep { ay.to_i64() } else { ax.to_i64() }
+    let major_sign = if steep { ys } else { xs }
+    let major_limit = if steep { g.rows.to_i64() } else { g.cols.to_i64() }
+    let minor0 = if steep { ax.to_i64() } else { ay.to_i64() }
+    let minor_sign = if steep { xs } else { ys }
+    let minor_limit = if steep { g.cols.to_i64() } else { g.rows.to_i64() }
+    let m_i = major
+    // Keep only iterations whose major coordinate lies inside the canvas.
+    let lo_i: i64 = if major_sign > 0 {
+        let bound = -major0
+        if bound < 0 { 0 } else { bound }
+    } else {
+        let bound = major0 - major_limit + 1
+        if bound < 0 { 0 } else { bound }
+    }
+    let hi_i: i64 = if major_sign > 0 {
+        let bound = major_limit - major0
+        if bound < m_i { bound } else { m_i }
+    } else {
+        let bound = major0 + 1
+        if bound < m_i { bound } else { m_i }
+    }
+    if lo_i >= hi_i || lo_i >= m_i { return }
+    let lo0 = lo_i.to_u64()
+    let hi0 = hi_i.to_u64()
+    // Minor coordinate is minor0 + minor_sign * k(i); clip its allowed k range too.
+    let d_i = minor
+    let k_lo_i: i64 = if minor_sign > 0 {
+        let bound = -minor0
+        if bound < 0 { 0 } else { bound }
+    } else {
+        let bound = minor0 - minor_limit + 1
+        if bound < 0 { 0 } else { bound }
+    }
+    let k_hi_i: i64 = if minor_sign > 0 { minor_limit - 1 - minor0 } else { minor0 }
+    if k_hi_i < 0 || k_lo_i > d_i { return }
+    let k_lo = k_lo_i.to_u64()
+    let k_hi = if k_hi_i > d_i { d } else { k_hi_i.to_u64() }
+    let lo = lower_k(lo0, hi0, d, m, k_lo)
+    let hi = if k_hi >= d { hi0 } else { lower_k(lo, hi0, d, m, k_hi + 1) }
+    if lo >= hi { return }
+    let k0 = minor_steps(d, m, lo)
+    let x = if steep { ax.to_i64() + xs * k0.to_i64() } else { ax.to_i64() + xs * lo.to_i64() }
+    let y = if steep { ay.to_i64() + ys * lo.to_i64() } else { ay.to_i64() + ys * k0.to_i64() }
+    let e = error_at(d, m, lo)
+    let small = 2 * minor
+    let twice_major = 2 * major
+    let idx = lo
+    while idx < hi {
         g.dot(mut out, x, y, ink)
-        if dx != 0 && e >= 0 { if steep { x += xs } else { y += ys }; e -= 2 * n }
+        if minor != 0 && e >= 0 { if steep { x += xs } else { y += ys }; e -= twice_major }
         e += small
         if steep { y += ys } else { x += xs }
+        idx += 1
     }
 }
 
@@ -54,15 +152,20 @@ fn half_up(f: f32) -> i32 { if f >= 0.0 { (f + 0.5).floor().to_i32() } else { (-
 @inline
 fn half_down(f: f32) -> i32 { if f >= 0.0 { (f - 0.5).ceil().to_i32() } else { (-(f.to_f64().abs() - 0.5).ceil()).to_i32() } }
 
-@inline
-fn Edge.at(e: Edge, y: i32) -> f32 { (y - e.y0).to_f32() * e.dx + e.x0.to_f32() }
+@inline @overflow(wrap)
+fn Edge.at(e: Edge, y: i32) -> f32 {
+    (y.to_i64() - e.y0.to_i64()).to_f32() * e.dx + e.x0.to_f32()
+}
 
 @overflow(wrap)
 fn edge(x0: i32, y0: i32, x1: i32, y1: i32) -> Edge {
     Edge {
         xmin: if x0 <= x1 { x0 } else { x1 }, xmax: if x0 <= x1 { x1 } else { x0 },
         ymin: if y0 <= y1 { y0 } else { y1 }, ymax: if y0 <= y1 { y1 } else { y0 },
-        x0, y0, dx: if y0 == y1 { 0.0 } else { (x1 - x0).to_f32() / (y1 - y0).to_f32() },
+        x0, y0,
+        dx: if y0 == y1 { 0.0 } else {
+            (x1.to_i64() - x0.to_i64()).to_f32() / (y1.to_i64() - y0.to_i64()).to_f32()
+        },
     }
 }
 
@@ -96,8 +199,10 @@ fn Canvas.polygon(g: Canvas, mut out: [u8], xy: [i32], ink: u8, mut all: Vec<Edg
     }
     if ymin < 0 { ymin = 0 }
     if ymax > g.rows { ymax = g.rows }
+    let y_stop = if ymax >= g.rows { g.rows - 1 } else { ymax }
+    if ymin > y_stop { return }
     let y = ymin
-    while y <= ymax {
+    while y <= y_stop {
         xx.clear()
         for i in 0..live.len() {
             let cur = live[i]
@@ -130,13 +235,48 @@ fn Canvas.polygon(g: Canvas, mut out: [u8], xy: [i32], ink: u8, mut all: Vec<Edg
         }
         let i: u64 = 1
         while i < xx.len() { g.hline(mut out, half_up(xx[i - 1]), y, half_down(xx[i]), ink); i += 2 }
+        if y == y_stop { break }
         y += 1
     }
 }
 
-/// `ops` is [kind, ink, points] triples (0 polygon ring, 1 polyline, 2 point) over shared `pts`.
+/// Validates every op before drawing anything, so a failure leaves `out` untouched.
 @overflow(wrap)
-pub fn draw(ops: [i32], pts: [i32], rows: u32, cols: u32, mut out: [u8]) {
+fn validate(ops: [i32], pts: [i32], rows: u32, cols: u32, out_len: u64) fails { Error } {
+    if ops.len() % 3 != 0 { fail .OpsLength { len: ops.len() } }
+    if rows > std.i32.MAX.to_u32() || cols > std.i32.MAX.to_u32() { fail .CanvasTooLarge { rows, cols } }
+    let cells = rows.to_u64() * cols.to_u64()
+    if out_len < cells { fail .OutputTooSmall { got: out_len, want: cells } }
+    let at: u64 = 0
+    for i in 0..ops.len() / 3 {
+        let kind = ops[i * 3]
+        if kind != 0 && kind != 1 && kind != 2 { fail .UnknownKind { op: i, kind } }
+        let ink = ops[i * 3 + 1]
+        if ink < 0 || ink > 255 { fail .BadInk { op: i, ink } }
+        let count = ops[i * 3 + 2]
+        if count < 0 { fail .NegativePointCount { op: i, count } }
+        let need = count.to_u64() * 2
+        let have = pts.len() - at
+        if need > have { fail .PointsOutOfRange { op: i, need, have } }
+        at += need
+    }
+}
+
+/// Draws `ops` onto a `rows` by `cols` grid of bytes, north row first.
+///
+/// `ops` is [kind, ink, point count] triples over the shared `pts` coordinate array (x, y pairs):
+/// kind 0 is a polygon ring, 1 a polyline and 2 a point. `ink` is a byte 0..=255 written over the
+/// zero-based starting contents; `out` must have at least `rows * cols` bytes and only those bytes
+/// are drawn. Coordinates are pixel centres, negative or past-edge coordinates are clipped (shapes
+/// fully outside draw nothing), and a zero-area polygon or a one-point polyline follows Pillow's
+/// rules (a one-point polyline draws nothing, two identical points draw one pixel). All `ops` are
+/// validated before drawing: a bad ops length, canvas too large for `i32`, short `out`, unknown
+/// kind, ink outside 0..=255, negative point count or op asking for more coordinates than remain in
+/// `pts` fails with `Error` and leaves `out` unchanged.
+@overflow(wrap)
+pub fn draw(ops: [i32], pts: [i32], rows: u32, cols: u32, mut out: [u8]) fails { Error } {
+    validate(ops, pts, rows, cols, out.len())?
+    if rows == 0 || cols == 0 { return }
     let g = Canvas { rows: rows.to_i32(), cols: cols.to_i32() }
     let all: Vec<Edge> = []
     let live: Vec<Edge> = []
@@ -150,8 +290,8 @@ pub fn draw(ops: [i32], pts: [i32], rows: u32, cols: u32, mut out: [u8]) {
         else if ops[i * 3] == 1 {
             let k: u64 = 0
             while k + 3 < n { g.line(mut out, xy[k], xy[k + 1], xy[k + 2], xy[k + 3], ink); k += 2 }
-            g.dot(mut out, xy[n - 2], xy[n - 1], ink)
-        } else { g.dot(mut out, xy[0], xy[1], ink) }
+            if n >= 4 { g.dot(mut out, xy[n - 2].to_i64(), xy[n - 1].to_i64(), ink) }
+        } else { if n >= 2 { g.dot(mut out, xy[0].to_i64(), xy[1].to_i64(), ink) } }
         at += n
     }
 }

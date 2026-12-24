@@ -6,8 +6,9 @@ masks and UTM. Pure Blood, no capabilities, no C. They also build to one WebAsse
 **Early.** Blood is pre-alpha, and the interfaces here will change before 1.0. The compiler is pinned to 0.0.21.
 
 **Known problems.** Raster kernels reject bad shapes, buffer lengths and scalar parameters with `raster.BadShape`,
-and accept empty grids (except an empty percentile sample); other packages still have unhandled bad input: malformed
-TIFFs and out-of-range indices can trap. Fixing that comes before `v0.1.0`; see the
+and accept empty grids (except an empty percentile sample); `draw` rejects malformed ops, points, output buffers and
+ink with `draw.Error`; other packages still have unhandled bad input: malformed TIFFs and out-of-range indices can
+trap. Fixing that comes before `v0.1.0`; see the
 [issues](https://github.com/zrayburn/geo-blood/issues).
 
 | Package | What it does | Checked against |
