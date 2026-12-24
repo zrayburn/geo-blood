@@ -54,3 +54,21 @@ test "geojson mask matches shapely on a polygon partly outside a corner" {
     assert geojson.geojson_mask(src, g, mut out)? == 10
     assert out == want
 }
+
+test "geojson mask matches shapely on a decimal-aligned slanted edge" {
+    let src = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[0.0,0.0],[0.2,1.4],[0.2,0.0],[0.0,0.0]]]}}]}"#
+    let g = geojson.Grid { west: 0.0, south: 0.0, east: 1.0, north: 1.0, rows: 5, cols: 5 }
+    let out: Vec<u8> = Vec.filled(25, 0u8)
+    let want: Vec<u8> = [0u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0]
+    assert geojson.geojson_mask(src, g, mut out)? == 4
+    assert out == want
+}
+
+test "geojson mask matches shapely on a decimal-aligned slanted triangle" {
+    let src = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[0.2,0.2],[7.2,0.2],[0.2,7.2],[0.2,0.2]]]}}]}"#
+    let g = geojson.Grid { west: -0.3, south: -0.3, east: 7.7, north: 7.7, rows: 8, cols: 8 }
+    let out: Vec<u8> = Vec.filled(64, 0u8)
+    let want: Vec<u8> = [0u8, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1, 1, 0, 0, 0, 1, 1, 1, 1, 1, 1, 0]
+    assert geojson.geojson_mask(src, g, mut out)? == 4
+    assert out == want
+}

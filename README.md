@@ -74,7 +74,7 @@ match opened {
 }
 ```
 
-`geojson.geojson_mask` requires a FeatureCollection, burns only Polygon and MultiPolygon features (other geometry types are skipped), treats a cell centre exactly on a ring edge or vertex as outside, and implicitly closes unclosed rings. It fails with `geojson.Error` when `out` does not match the grid, grid bounds are non-finite or not increasing west-to-east and south-to-north, a ring has fewer than three positions, the root is not a FeatureCollection, or `rows * cols` overflows; malformed JSON still fails `std.json.Bad`.
+`geojson.geojson_mask` requires a FeatureCollection, burns only Polygon and MultiPolygon features (other geometry types are skipped), treats a cell centre exactly on a ring edge or vertex as outside, and implicitly closes unclosed rings. It fails with `geojson.Error` when `out` does not match the grid, grid bounds or spans are non-finite or not increasing west-to-east and south-to-north, a ring has fewer than three positions, the root is not a FeatureCollection, or `rows * cols` overflows; malformed JSON still fails `std.json.Bad`.
 
 ## Develop
 

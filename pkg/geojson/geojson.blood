@@ -4,8 +4,8 @@ namespace geojson
 /// Why `geojson_mask` refused its arguments or input.
 @derive(Copy, Eq)
 pub enum Error {
-    /// `g.west`, `g.south`, `g.east` or `g.north` is not finite, or the bounds do not satisfy
-    /// `west < east` and `south < north`.
+    /// `g.west`, `g.south`, `g.east` or `g.north` or either span is not finite, or the bounds do
+    /// not satisfy `west < east` and `south < north`.
     BadGrid,
     /// `g.rows * g.cols` does not fit in a `u64`.
     GridOverflow,
@@ -19,9 +19,9 @@ pub enum Error {
 
 /// A north-up grid of `rows` by `cols` cells. Bounds `west`/`south`/`east`/`north` are in the
 /// same coordinate units as the GeoJSON (normally degrees, longitude east and latitude north);
-/// they must be finite with `west < east` and `south < north`, otherwise `geojson_mask` fails
-/// `Error.BadGrid`. Row 0 is the northernmost row; column 0 is the westernmost column; cell
-/// centres sit half a cell in from the edges.
+/// they must be finite with finite spans and `west < east` and `south < north`, otherwise
+/// `geojson_mask` fails `Error.BadGrid`. Row 0 is the northernmost row; column 0 is the
+/// westernmost column; cell centres sit half a cell in from the edges.
 @derive(Copy)
 pub struct Grid { west: f64, south: f64, east: f64, north: f64, rows: u64, cols: u64 }
 
@@ -92,8 +92,8 @@ fn two_sum(a: f64, b: f64) -> (f64, f64) {
     (s, err)
 }
 
-/// Exact zero test for the sum of twelve finite f64 terms via a non-overlapping expansion.
-fn exact_sum_zero(terms: [f64; 12]) -> bool {
+/// Exact sign (-1, 0 or 1) of the sum of twelve finite f64 terms via a non-overlapping expansion.
+fn exact_sum_sign(terms: [f64; 12]) -> i32 {
     let e: [f64; 12] = [0.0f64; 12]
     let n: u64 = 0
     for term in terms {
@@ -108,10 +108,13 @@ fn exact_sum_zero(terms: [f64; 12]) -> bool {
         e[n] = q
         n += 1
     }
-    for i in 0..n {
-        if e[i] != 0.0 { return false }
+    let i = n
+    while i > 0 {
+        i -= 1
+        if e[i] > 0.0 { return 1 }
+        if e[i] < 0.0 { return -1 }
     }
-    true
+    0
 }
 
 /// Splits `a * b` into the rounded product and its exact rounding error.
@@ -121,33 +124,39 @@ fn product_parts(a: f64, b: f64) -> (f64, f64) {
     (p, std.f64.fma(a, b, -p))
 }
 
-/// Whether P lies exactly on the closed segment AB, using an error bound followed by exact
-/// expansion arithmetic on the original coordinates for robustness on slanted edges.
-fn point_on_edge(ax: f64, ay: f64, bx: f64, by: f64, px: f64, py: f64) -> bool {
-    if !std.f64.is_finite(ax) || !std.f64.is_finite(ay) || !std.f64.is_finite(bx) ||
-       !std.f64.is_finite(by) || !std.f64.is_finite(px) || !std.f64.is_finite(py) { return false }
-    let minx = if ax < bx { ax } else { bx }
-    let maxx = if ax < bx { bx } else { ax }
-    if px < minx || px > maxx { return false }
-    let miny = if ay < by { ay } else { by }
-    let maxy = if ay < by { by } else { ay }
-    if py < miny || py > maxy { return false }
+/// Exact orientation sign of P against the directed line AB: positive for left, negative for
+/// right, zero when the three points are exactly collinear. The fast error bound avoids expansion
+/// arithmetic away from the edge; near-edge and on-edge points use exact expansion arithmetic.
+fn orient(ax: f64, ay: f64, bx: f64, by: f64, px: f64, py: f64) -> i32 {
     let left = (bx - ax) * (py - ay)
     let right = (by - ay) * (px - ax)
     let det = left - right
     let sum = std.f64.abs(left) + std.f64.abs(right)
-    if std.f64.abs(det) > 8.0 * std.f64.EPSILON * sum { return false }
+    if std.f64.abs(det) > 8.0 * std.f64.EPSILON * sum {
+        if det > 0.0 { return 1 }
+        return -1
+    }
     let (p1, e1) = product_parts(bx, py)
     let (p2, e2) = product_parts(by, px)
     let (p3, e3) = product_parts(by, ax)
     let (p4, e4) = product_parts(bx, ay)
     let (p5, e5) = product_parts(ay, px)
     let (p6, e6) = product_parts(ax, py)
-    exact_sum_zero([p1, e1, -p2, -e2, p3, e3, -p4, -e4, p5, e5, -p6, -e6])
+    exact_sum_sign([p1, e1, -p2, -e2, p3, e3, -p4, -e4, p5, e5, -p6, -e6])
+}
+
+/// Side of P at row `py` relative to the non-horizontal edge AB, scanning west to east:
+/// 1 right of the edge, 0 on the edge, -1 left of the edge.
+fn edge_side(ax: f64, ay: f64, bx: f64, by: f64, px: f64, py: f64) -> i32 {
+    let s = orient(ax, ay, bx, by, px, py)
+    if s == 0 { return 0 }
+    let right = if ay < by { s < 0 } else { s > 0 }
+    if right { 1 } else { -1 }
 }
 
 /// Toggles the first cell right of the edge on every row centre it crosses; a prefix XOR along the
 /// row then gives even-odd containment. Cell centres exactly on the edge are marked as boundary.
+/// Which side a cell centre lies on is decided by exact orientation, not the rounded crossing x.
 /// No sorting, no geometry objects.
 @overflow(wrap)
 fn toggle_edge(g: Grid, x0: f64, y0: f64, x1: f64, y1: f64, mut flip: Vec<u8>, mut lo: u64, mut hi: u64) {
@@ -164,12 +173,11 @@ fn toggle_edge(g: Grid, x0: f64, y0: f64, x1: f64, y1: f64, mut flip: Vec<u8>, m
         let y = g.lat(r)
         let x = x0 + (y - y0) * (x1 - x0) / (y1 - y0)
         let c = g.col_after(x)
+        while c > 0 && edge_side(x0, y0, x1, y1, g.lon(c - 1), y) > 0 { c -= 1 }
+        while c < g.cols && edge_side(x0, y0, x1, y1, g.lon(c), y) <= 0 { c += 1 }
         if c < g.cols { flip[r * g.cols + c] = flip[r * g.cols + c] ^ 1 }
-        if c > 0 && point_on_edge(x0, y0, x1, y1, g.lon(c - 1), y) {
+        if c > 0 && edge_side(x0, y0, x1, y1, g.lon(c - 1), y) == 0 {
             flip[r * g.cols + c - 1] = flip[r * g.cols + c - 1] | 2
-        }
-        if c < g.cols && point_on_edge(x0, y0, x1, y1, g.lon(c), y) {
-            flip[r * g.cols + c] = flip[r * g.cols + c] | 2
         }
     }
     if last > first {
@@ -240,7 +248,7 @@ fn geometry(raw: [u8], g: Grid, mut flip: Vec<u8>, mut out: [u8]) -> u64 fails {
     if !(c.kind()? is .Object) { return 0 }
     let ty = match c.opt_field("type")? {
         .Some(t) => match t.kind()? {
-            .Str => t.as_str_raw()?,
+            .Str => t.as_str()?,
             .Null | .Bool | .Number | .Array | .Object => return 0,
         },
         .None => return 0,
@@ -287,17 +295,18 @@ fn grid_cells(g: Grid) -> u64 fails { Error } {
 /// malformed trailing fields fail `std.json.Bad` before any cell is burned. A feature collection
 /// with no polygon features returns `0` and leaves `out` unchanged.
 ///
-/// `g.west`, `g.south`, `g.east` and `g.north` must be finite with `west < east` and
-/// `south < north` (otherwise `Error.BadGrid`); bounds and geometry coordinates use the same units
-/// (normally degrees) and `g.rows`/`g.cols` must be the grid dimensions. `out.len()` must equal
-/// `g.rows * g.cols`, otherwise the call fails `Error.OutputSize` with `got` and `want` before
-/// parsing. A zero-cell grid with empty `out` is valid and burns nothing. NaN or infinite geometry
-/// coordinates are not rejected; ordinary `f64` comparisons then leave affected cells outside or
-/// partially filled.
+/// `g.west`, `g.south`, `g.east` and `g.north` must be finite with `west < east`,
+/// `south < north`, and finite spans `east - west` and `north - south` (otherwise
+/// `Error.BadGrid`); bounds and geometry coordinates use the same units (normally degrees) and
+/// `g.rows`/`g.cols` must be the grid dimensions. `out.len()` must equal `g.rows * g.cols`,
+/// otherwise the call fails `Error.OutputSize` with `got` and `want` before parsing. A zero-cell
+/// grid with empty `out` is valid and burns nothing. Non-finite or out-of-range JSON geometry
+/// numbers (NaN, Infinity, or exponents such as 1e999) fail `std.json.Bad`.
 @overflow(wrap)
 pub fn geojson_mask(src: [u8], g: Grid, mut out: [u8]) -> u64 fails { Error, std.json.Bad } {
     if !std.f64.is_finite(g.west) || !std.f64.is_finite(g.south) ||
        !std.f64.is_finite(g.east) || !std.f64.is_finite(g.north) ||
+       !std.f64.is_finite(g.east - g.west) || !std.f64.is_finite(g.north - g.south) ||
        !(g.west < g.east) || !(g.south < g.north) { fail .BadGrid }
     let cells = grid_cells(g)?
     if out.len() != cells { fail .OutputSize { got: out.len(), want: cells } }
@@ -313,14 +322,15 @@ pub fn geojson_mask(src: [u8], g: Grid, mut out: [u8]) -> u64 fails { Error, std
     let features_start: u64 = 0
     let features_end: u64 = 0
     while root.next_field_key()? is .Some(key) {
-        if key.eq("type") {
+        let key_name = std.json.key_str(key)?
+        if key_name.eq("type") {
             if root.peek_kind()? is .Str {
-                is_fc = root.read_str_raw()?.eq("FeatureCollection")
+                is_fc = root.read_str()?.eq("FeatureCollection")
             } else {
                 root.skip_value()?
                 is_fc = false
             }
-        } else if key.eq("features") {
+        } else if key_name.eq("features") {
             if root.peek_kind()? is .Array {
                 features_start = root.offset()
                 let _ = root.read_raw()?
@@ -352,7 +362,8 @@ pub fn geojson_mask(src: [u8], g: Grid, mut out: [u8]) -> u64 fails { Error, std
     while p.next_elem_kind()? is .Some(_) {
         p.enter_object()?
         while p.next_field_key()? is .Some(fk) {
-            if fk.eq("geometry") && (p.peek_kind()? is .Object) {
+            let fk_name = std.json.key_str(fk)?
+            if fk_name.eq("geometry") && (p.peek_kind()? is .Object) {
                 let geo = p.read_raw()?
                 n += geometry(geo, g, mut flip, mut out)?
             } else {

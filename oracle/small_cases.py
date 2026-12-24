@@ -584,6 +584,12 @@ assert 0 < shapely.contains_xy(poly, *np.meshgrid(
 )).sum() < 25
 geojson_record("geojson mask matches shapely on a polygon partly outside a corner", poly, -1.0, -1.0, 3.0, 3.0, 5, 5)
 
+poly = Polygon([(0.0, 0.0), (0.2, 1.4), (0.2, 0.0), (0.0, 0.0)])
+geojson_record("geojson mask matches shapely on a decimal-aligned slanted edge", poly, 0.0, 0.0, 1.0, 1.0, 5, 5)
+
+poly = Polygon([(0.2, 0.2), (7.2, 0.2), (0.2, 7.2), (0.2, 0.2)])
+geojson_record("geojson mask matches shapely on a decimal-aligned slanted triangle", poly, -0.3, -0.3, 7.7, 7.7, 8, 8)
+
 out = Path(sys.argv[1])
 for pkg, cases in files.items():
     p = out / "pkg" / pkg

@@ -159,6 +159,17 @@ test "other geometry types and null geometry burn nothing" {
     assert mixed_out[41] == 1 && mixed_out[42] == 1 && mixed_out[49] == 1 && mixed_out[50] == 1
 }
 
+test "JSON string escapes in keys and type names are decoded" {
+    let src = r#"{"t\u0079pe":"Feature\u0043ollection","featur\u0065s":[{"g\u0065ometry":{"t\u0079pe":"Poly\u0067on","coordinates":[[[1,1],[3,1],[3,3],[1,3],[1,1]]]}}]}"#
+    let g = geojson.Grid { west: 0.0, south: 0.0, east: 8.0, north: 8.0, rows: 8, cols: 8 }
+    let out: Vec<u8> = Vec.filled(64, 0u8)
+    assert geojson.geojson_mask(src, g, mut out)? == 5
+    let on: u64 = 0
+    for v in out { on += v.to_u64() }
+    assert on == 4
+    assert out[41] == 1 && out[42] == 1 && out[49] == 1 && out[50] == 1
+}
+
 test "a bare geometry or Feature is not a FeatureCollection" {
     assert is_not_feature_collection(r#"{"type":"Polygon","coordinates":[[[1,1],[7,1],[7,7],[1,7],[1,1]]]}"#)
     assert is_not_feature_collection(r#"{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[1,1],[7,1],[7,7],[1,7],[1,1]]]}}"#)
@@ -227,6 +238,8 @@ test "grid bounds must be finite and increasing" {
         geojson.Grid { west: std.f64.NAN, south: 0.0, east: 1.0, north: 1.0, rows: 2, cols: 2 },
         geojson.Grid { west: 0.0, south: 0.0, east: std.f64.INFINITY, north: 1.0, rows: 2, cols: 2 },
         geojson.Grid { west: 0.0, south: std.f64.NEG_INFINITY, east: 1.0, north: 1.0, rows: 2, cols: 2 },
+        geojson.Grid { west: -1.0e308, south: 0.0, east: 1.0e308, north: 1.0, rows: 2, cols: 2 },
+        geojson.Grid { west: 0.0, south: -1.0e308, east: 1.0, north: 1.0e308, rows: 2, cols: 2 },
     ]
     for g in grids {
         let out: Vec<u8> = Vec.filled(4, 9u8)
