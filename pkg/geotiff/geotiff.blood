@@ -117,8 +117,9 @@ fn add(a: u64, b: u64, bad: BadTiff) -> u64 fails { BadTiff } {
 /// Checked multiplication: fails with `bad` instead of trapping or wrapping on overflow.
 @inline @overflow(wrap)
 fn mul(a: u64, b: u64, bad: BadTiff) -> u64 fails { BadTiff } {
+    if a == 0 || b == 0 { return 0 }
     let product = a * b
-    if a != 0 && product / a != b { fail bad }
+    if product / a != b { fail bad }
     product
 }
 
@@ -126,7 +127,7 @@ fn mul(a: u64, b: u64, bad: BadTiff) -> u64 fails { BadTiff } {
 fn u16_at(d: [u8], at: u64, big: bool, bad: BadTiff) -> u64 fails { BadTiff } {
     if !fits(d.len(), at, 2) { fail bad }
     let a = d[at].to_u64()
-    let b = d[add(at, 1, bad)?].to_u64()
+    let b = d[at + 1].to_u64()
     if big { a << 8 | b } else { b << 8 | a }
 }
 
@@ -134,14 +135,14 @@ fn u16_at(d: [u8], at: u64, big: bool, bad: BadTiff) -> u64 fails { BadTiff } {
 fn u32_at(d: [u8], at: u64, big: bool, bad: BadTiff) -> u64 fails { BadTiff } {
     if !fits(d.len(), at, 4) { fail bad }
     let a = u16_at(d, at, big, bad)?
-    let b = u16_at(d, add(at, 2, bad)?, big, bad)?
+    let b = u16_at(d, at + 2, big, bad)?
     if big { a << 16 | b } else { b << 16 | a }
 }
 
 fn f64_at(d: [u8], at: u64, big: bool, bad: BadTiff) -> f64 fails { BadTiff } {
     if !fits(d.len(), at, 8) { fail bad }
     let a = u32_at(d, at, big, bad)?
-    let b = u32_at(d, add(at, 4, bad)?, big, bad)?
+    let b = u32_at(d, at + 4, big, bad)?
     std.f64.from_bits(if big { a << 32 | b } else { b << 32 | a })
 }
 
@@ -237,10 +238,10 @@ priv fn scan(d: [u8]) -> Scan fails { BadTiff } {
             }
         }
     }
-    if need != 0 { return .More { bytes: need, why: first_bad } }
-    if t.tile_w == 0 { t.tile_w = t.width }
     if t.compression != 1 { fail .UnsupportedCompression }
     if t.bits != 8 && t.bits != 16 && t.bits != 32 { fail .UnsupportedBits }
+    if need != 0 { return .More { bytes: need, why: first_bad } }
+    if t.tile_w == 0 { t.tile_w = t.width }
     if t.width == 0 || t.height == 0 || t.tile_w == 0 || t.tile_h == 0 { fail .BadGeometry }
     .Ready(t)
 }
@@ -398,10 +399,8 @@ priv fn decode_tile_body(
     let row_bytes = mul(w, bpp, .BadTile)?
     if !tile.sparse {
         let end = data.len()
-        for y in 0..h {
-            let at = mul(y, stride, .BadTile)?
-            if at > end || row_bytes > end - at { fail .BadTile }
-        }
+        let last_at = mul(h - 1, stride, .BadTile)?
+        if last_at > end || row_bytes > end - last_at { fail .BadTile }
     }
     let row_end = add(row, rows, .BadTile)?
     let col_end = add(col, cols, .BadTile)?
@@ -412,29 +411,61 @@ priv fn decode_tile_body(
     let c0 = if col > x0 { col } else { x0 }
     let c1 = if col_end < tile_x_end { col_end } else { tile_x_end }
     if r0 >= r1 || c0 >= c1 { return }
+    let count = c1 - c0
+    let dst_x = c0 - col
     if tile.sparse {
         for y in r0..r1 {
             let dst_row = mul(y - row, cols, .BadTile)?
-            for x in c0..c1 {
-                let dst = add(dst_row, x - col, .BadTile)?
-                out[dst] = nodata
+            let dst = add(dst_row, dst_x, .BadTile)?
+            for x in 0..count { out[dst + x] = nodata }
+        }
+        return
+    }
+    let src_x = mul(c0 - x0, bpp, .BadTile)?
+    let signed = t.format == 2
+    if bpp == 1 {
+        for y in r0..r1 {
+            let src_row = mul(y - y0, stride, .BadTile)?
+            let src = add(src_row, src_x, .BadTile)?
+            let dst_row = mul(y - row, cols, .BadTile)?
+            let dst = add(dst_row, dst_x, .BadTile)?
+            for x in 0..count { out[dst + x] = data[src + x].to_f32() }
+        }
+    } else if bpp == 2 {
+        if t.big {
+            for y in r0..r1 {
+                let src_row = mul(y - y0, stride, .BadTile)?
+                let src = add(src_row, src_x, .BadTile)?
+                let dst_row = mul(y - row, cols, .BadTile)?
+                let dst = add(dst_row, dst_x, .BadTile)?
+                for x in 0..count {
+                    let at = src + x * 2
+                    let v = u16_at(data, at, true, .BadTile)?
+                    out[dst + x] = if signed && v >= 32768 { v.to_f32() - 65536.0 } else { v.to_f32() }
+                }
+            }
+        } else {
+            for y in r0..r1 {
+                let src_row = mul(y - y0, stride, .BadTile)?
+                let src = add(src_row, src_x, .BadTile)?
+                let dst_row = mul(y - row, cols, .BadTile)?
+                let dst = add(dst_row, dst_x, .BadTile)?
+                for x in 0..count {
+                    let at = src + x * 2
+                    let v = u16_at(data, at, false, .BadTile)?
+                    out[dst + x] = if signed && v >= 32768 { v.to_f32() - 65536.0 } else { v.to_f32() }
+                }
             }
         }
     } else {
         for y in r0..r1 {
             let src_row = mul(y - y0, stride, .BadTile)?
+            let src = add(src_row, src_x, .BadTile)?
             let dst_row = mul(y - row, cols, .BadTile)?
-            for x in c0..c1 {
-                let src = add(src_row, mul(x - x0, bpp, .BadTile)?, .BadTile)?
-                let dst = add(dst_row, x - col, .BadTile)?
-                if bpp == 1 {
-                    out[dst] = data[src].to_f32()
-                } else if bpp == 2 {
-                    let v = u16_at(data, src, t.big, .BadTile)?
-                    out[dst] = if t.format == 2 && v >= 32768 { v.to_f32() - 65536.0 } else { v.to_f32() }
-                } else {
-                    out[dst] = std.f32.from_bits(u32_at(data, src, t.big, .BadTile)?.to_u32())
-                }
+            let dst = add(dst_row, dst_x, .BadTile)?
+            for x in 0..count {
+                let at = src + x * 4
+                out[dst + x] = std.f32.from_bits(u32_at(data, at, t.big, .BadTile)?.to_u32())
             }
         }
     }

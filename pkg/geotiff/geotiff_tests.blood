@@ -209,6 +209,25 @@ priv fn put_entry(mut v: Vec<u8>, tag: u32, kind: u32, count: u32, value: u32, b
     }
 }
 
+/// A complete directory whose tile tables lie past the end of the bytes, with the given
+/// compression and bit depth tags.
+priv fn unsupported_header(compression: u32, bits: u32) -> Vec<u8> {
+    let v: Vec<u8> = []
+    v.push(73u8)
+    v.push(73u8)
+    put16e(mut v, 42, false)
+    put32e(mut v, 8, false)
+    put16e(mut v, 6, false)
+    put_entry(mut v, 256, 4, 1, 9, false)
+    put_entry(mut v, 257, 4, 1, 7, false)
+    put_entry(mut v, 258, 3, 1, bits, false)
+    put_entry(mut v, 259, 3, 1, compression, false)
+    put_entry(mut v, 324, 4, 2, 200, false)
+    put_entry(mut v, 325, 4, 2, 204, false)
+    put32e(mut v, 0, false)
+    v
+}
+
 priv fn pixel_value(r: u32, c: u32, bits: u32) -> f32 {
     let n = r.to_u64() * 1009 + c.to_u64() * 9173 + 123
     if bits == 8 {
@@ -529,6 +548,27 @@ test "open_prefix reports needed bytes for header, directory, tag data and table
     match try { geotiff.Tiff.open(geo[0..100])? } {
         .Ok(_) => assert false,
         .Err(_) => {},
+    }
+}
+
+test "open_prefix fails unsupported compression and bits before asking for more bytes" {
+    let bad_compression = unsupported_header(2, 8)
+    match try { geotiff.Tiff.open_prefix(bad_compression)? } {
+        .Ok(_) => assert false,
+        .Err(e) => assert e == geotiff.BadTiff.UnsupportedCompression,
+    }
+    match try { geotiff.Tiff.open(bad_compression)? } {
+        .Ok(_) => assert false,
+        .Err(e) => assert e == geotiff.BadTiff.UnsupportedCompression,
+    }
+    let bad_bits = unsupported_header(1, 7)
+    match try { geotiff.Tiff.open_prefix(bad_bits)? } {
+        .Ok(_) => assert false,
+        .Err(e) => assert e == geotiff.BadTiff.UnsupportedBits,
+    }
+    match try { geotiff.Tiff.open(bad_bits)? } {
+        .Ok(_) => assert false,
+        .Err(e) => assert e == geotiff.BadTiff.UnsupportedBits,
     }
 }
 
