@@ -18,6 +18,7 @@ from PIL import Image, ImageDraw
 from scipy import ndimage
 from shapely.geometry import MultiPolygon, Polygon, mapping
 from skimage.graph import MCP_Geometric
+from skimage.morphology import skeletonize
 
 rng = np.random.default_rng(20261223)
 files: dict[str, list[str]] = {}
@@ -691,6 +692,52 @@ for scipy_name, blood_name, size in [
         "for i in 0..want.len() {",
         "    if want[i].is_nan() { assert out[i].is_nan() } else { assert out[i] == want[i] }",
         "}"])
+
+def skeleton_case(title, mask):
+    mask = np.asarray(mask, np.uint8)
+    r, c = mask.shape
+    want = skeletonize(mask).astype(np.uint8)
+    case("skeleton", f"skeletonize matches skimage, {title}", [
+        f"let mask: Vec<u8> = {lit(mask, 'u8')}",
+        f"let want: Vec<u8> = {lit(want, 'u8')}",
+        f"let out: Vec<u8> = Vec.filled({r * c}, 0u8)",
+        f"skeleton.skeletonize(mask, {r}, {c}, mut out)?",
+        "assert out == want"])
+
+thick = np.zeros((11, 13), np.uint8)
+thick[1:4, 1:12] = 1
+thick[5:10, 1:4] = 1
+rr, cc = np.ogrid[0:11, 0:13]
+thick[(rr >= 5) & (cc >= 5) & (np.abs((rr - 5) - (cc - 5)) <= 1)] = 1
+skeleton_case("thick lines", thick)
+
+junc = np.zeros((12, 14), np.uint8)
+junc[1:11, 5:8] = 1
+junc[4:7, 1:13] = 1
+rr, cc = np.ogrid[0:12, 0:14]
+junc[(rr >= 7) & (cc >= 8) & (np.abs((rr - 7) - (cc - 8)) <= 1)] = 1
+skeleton_case("junctions", junc)
+
+ring = np.zeros((15, 17), np.uint8)
+ring[1:8, 1:8] = 1
+ring[3:6, 3:6] = 0
+rr, cc = np.ogrid[0:15, 0:17]
+d2 = (rr - 9.5) ** 2 + (cc - 11.5) ** 2
+ring[(d2 <= 12.0) & (d2 >= 4.0)] = 1
+skeleton_case("rings", ring)
+
+blob = np.zeros((11, 13), np.uint8)
+blob[0:4, 1:5] = 1
+blob[4:8, 0:3] = 1
+blob[7:11, 8:12] = 1
+blob[2:6, 10:13] = 1
+skeleton_case("blobs touching the grid edge", blob)
+
+srng = np.random.default_rng(20261224)
+for title, shape, density in (("random mask 1", (9, 11), 0.55),
+                              ("random mask 2", (12, 8), 0.4),
+                              ("random mask 3", (10, 10), 0.7)):
+    skeleton_case(title, (srng.random(shape) < density).astype(np.uint8))
 
 out = Path(sys.argv[1])
 for pkg, cases in files.items():
