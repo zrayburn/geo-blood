@@ -154,6 +154,9 @@ draw_record("shapes fully outside the canvas match Pillow", 6, 8, [
     (1, 8, [(10, 10), (15, 15)]),
     (2, 9, [(-1, -1)]),
 ])
+draw_record("bottom-row polygon edges match Pillow", 2, 2, [
+    (0, 7, [(-1, 1), (1, 2), (1, -2)]),
+])
 draw_record("zero-area polygons match Pillow", 10, 12, [
     (0, 1, [(2, 2), (9, 2), (5, 2), (2, 2)]),
     (0, 2, [(1, 4), (1, 9), (1, 6), (1, 4)]),

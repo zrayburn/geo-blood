@@ -198,10 +198,11 @@ fn Canvas.polygon(g: Canvas, mut out: [u8], xy: [i32], ink: u8, mut all: Vec<Edg
         if e.ymin == e.ymax { g.hline(mut out, e.xmin, e.ymin, e.xmax, ink) } else { live.push(e) }
     }
     if ymin < 0 { ymin = 0 }
-    if ymax >= g.rows { ymax = g.rows - 1 }
-    if ymin > ymax { return }
+    if ymax > g.rows { ymax = g.rows }
+    let y_stop = if ymax >= g.rows { g.rows - 1 } else { ymax }
+    if ymin > y_stop { return }
     let y = ymin
-    while y <= ymax {
+    while y <= y_stop {
         xx.clear()
         for i in 0..live.len() {
             let cur = live[i]
@@ -234,7 +235,7 @@ fn Canvas.polygon(g: Canvas, mut out: [u8], xy: [i32], ink: u8, mut all: Vec<Edg
         }
         let i: u64 = 1
         while i < xx.len() { g.hline(mut out, half_up(xx[i - 1]), y, half_down(xx[i]), ink); i += 2 }
-        if y == ymax { break }
+        if y == y_stop { break }
         y += 1
     }
 }

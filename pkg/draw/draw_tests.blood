@@ -84,7 +84,8 @@ test "canvas dimensions must fit i32 coordinates" {
     let big = std.i32.MAX.to_u32() + 1
     assert error_of(ops, pts, big, 1, 0) == .Some(draw.Error.CanvasTooLarge { rows: big, cols: 1 })
     assert error_of(ops, pts, 1, big, 0) == .Some(draw.Error.CanvasTooLarge { rows: 1, cols: big })
-    // i32::MAX itself is accepted, and an empty-width canvas returns without scanning its rows.
+    // i32::MAX itself is accepted; this empty-width case only exercises that early return, while
+    // normal scanline iteration is covered by the Pillow bottom-row polygon case.
     let poly: Vec<i32> = [0i32, 1, 2]
     let xy: Vec<i32> = [0i32, 0, 0, std.i32.MAX]
     assert error_of(poly, xy, std.i32.MAX.to_u32(), 0, 0) == .None
