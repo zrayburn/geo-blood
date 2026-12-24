@@ -1,5 +1,29 @@
 namespace geojson.tests
 
+priv fn short_ring_points(src: str) -> Option<u64> {
+    let g = geojson.Grid { west: 0.0, south: 0.0, east: 8.0, north: 8.0, rows: 8, cols: 8 }
+    let out: Vec<u8> = Vec.filled(64, 0u8)
+    try {
+        let _ = geojson.geojson_mask(src, g, mut out)?
+        .None
+    } catch {
+        geojson.Error.ShortRing { points } => .Some(points),
+        geojson.Error.BadGrid | geojson.Error.GridOverflow | geojson.Error.OutputSize { .. } | geojson.Error.NotFeatureCollection | std.json.Bad { .. } => .None,
+    }
+}
+
+priv fn is_not_feature_collection(src: str) -> bool {
+    let g = geojson.Grid { west: 0.0, south: 0.0, east: 8.0, north: 8.0, rows: 8, cols: 8 }
+    let out: Vec<u8> = Vec.filled(64, 0u8)
+    try {
+        let _ = geojson.geojson_mask(src, g, mut out)?
+        false
+    } catch {
+        geojson.Error.NotFeatureCollection => true,
+        geojson.Error.BadGrid | geojson.Error.GridOverflow | geojson.Error.OutputSize { .. } | geojson.Error.ShortRing { .. } | std.json.Bad { .. } => false,
+    }
+}
+
 /// A 6 by 6 degree square with a 2 by 2 hole on an 8 by 8 grid of one-degree cells, plus a point
 /// and a null geometry, which burn nothing.
 test "a polygon with a hole burns the cells whose centres are inside" {
@@ -16,4 +40,289 @@ test "a polygon with a hole burns the cells whose centres are inside" {
     for v in out { on += v.to_u64() }
     assert on == 32
     assert out[0] == 0 && out[9] == 1 && out[27] == 0 && out[54] == 1
+}
+
+test "cell centres exactly on horizontal and vertical edges are outside" {
+    let src = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[0.5,0.5],[3.5,0.5],[3.5,3.5],[0.5,3.5],[0.5,0.5]]]}}]}"#
+    let g = geojson.Grid { west: 0.0, south: 0.0, east: 4.0, north: 4.0, rows: 4, cols: 4 }
+    let out: Vec<u8> = Vec.filled(16, 0u8)
+    let want: Vec<u8> = [0u8, 0, 0, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 0, 0, 0]
+    assert geojson.geojson_mask(src, g, mut out)? == 5
+    assert out == want
+}
+
+test "cell centres exactly on a slanted edge are outside" {
+    let src = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[0.5,0.5],[5.5,0.5],[0.5,5.5],[0.5,0.5]]]}}]}"#
+    let g = geojson.Grid { west: 0.0, south: 0.0, east: 6.0, north: 6.0, rows: 6, cols: 6 }
+    let out: Vec<u8> = Vec.filled(36, 0u8)
+    let want: Vec<u8> = [
+        0u8, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0,
+        0, 1, 0, 0, 0, 0,
+        0, 1, 1, 0, 0, 0,
+        0, 1, 1, 1, 0, 0,
+        0, 0, 0, 0, 0, 0,
+    ]
+    assert geojson.geojson_mask(src, g, mut out)? == 4
+    assert out == want
+}
+
+test "cell centres on a non-exact slanted edge are outside" {
+    let src = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[0,0],[0.2,1.4],[0.2,0],[0,0]]]}}]}"#
+    let g = geojson.Grid { west: 0.0, south: 0.0, east: 1.0, north: 1.0, rows: 5, cols: 5 }
+    let out: Vec<u8> = Vec.filled(25, 0u8)
+    let want: Vec<u8> = [
+        0u8, 0, 0, 0, 0,
+        0, 0, 0, 0, 0,
+        1, 0, 0, 0, 0,
+        1, 0, 0, 0, 0,
+        1, 0, 0, 0, 0,
+    ]
+    assert geojson.geojson_mask(src, g, mut out)? == 4
+    assert out == want
+}
+
+test "a vertex between slanted edges marks its cell as boundary" {
+    let src = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[0,0],[0,4],[4,4],[4,0],[3,0],[2.5,1.5],[1,0],[0,0]]]}}]}"#
+    let g = geojson.Grid { west: 0.0, south: 0.0, east: 4.0, north: 4.0, rows: 4, cols: 4 }
+    let out: Vec<u8> = Vec.filled(16, 0u8)
+    assert geojson.geojson_mask(src, g, mut out)? == 8
+    assert out[10] == 0
+    let want: Vec<u8> = [1u8, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 0, 0, 1]
+    assert out == want
+}
+
+test "cell centres on hole edges are outside too" {
+    let src = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[0,0],[8,0],[8,8],[0,8],[0,0]],[[2.5,2.5],[5.5,2.5],[5.5,5.5],[2.5,5.5],[2.5,2.5]]]}}]}"#
+    let g = geojson.Grid { west: 0.0, south: 0.0, east: 8.0, north: 8.0, rows: 8, cols: 8 }
+    let out: Vec<u8> = Vec.filled(64, 0u8)
+    assert geojson.geojson_mask(src, g, mut out)? == 10
+    let on: u64 = 0
+    for v in out { on += v.to_u64() }
+    assert on == 48
+    assert out[0] == 1 && out[24] == 1
+    assert out[18] == 0 && out[19] == 0 && out[20] == 0 && out[21] == 0
+    assert out[26] == 0 && out[27] == 0 && out[28] == 0 && out[29] == 0
+    assert out[34] == 0 && out[35] == 0 && out[36] == 0 && out[37] == 0
+    assert out[42] == 0 && out[43] == 0 && out[44] == 0 && out[45] == 0
+}
+
+test "unclosed rings are implicitly closed" {
+    let closed = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[1,1],[7,1],[7,7],[1,7],[1,1]]]}}]}"#
+    let open = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[1,1],[7,1],[7,7],[1,7]]]}}]}"#
+    let g = geojson.Grid { west: 0.0, south: 0.0, east: 8.0, north: 8.0, rows: 8, cols: 8 }
+    let a: Vec<u8> = Vec.filled(64, 0u8)
+    let b: Vec<u8> = Vec.filled(64, 0u8)
+    assert geojson.geojson_mask(closed, g, mut a)? == 5
+    assert geojson.geojson_mask(open, g, mut b)? == 4
+    assert a == b
+    let on: u64 = 0
+    for v in b { on += v.to_u64() }
+    assert on == 36
+
+    let triangle_open = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[1,1],[7,1],[1,7]]]}}]}"#
+    let triangle_closed = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[1,1],[7,1],[1,7],[1,1]]]}}]}"#
+    let c: Vec<u8> = Vec.filled(64, 0u8)
+    let d: Vec<u8> = Vec.filled(64, 0u8)
+    assert geojson.geojson_mask(triangle_open, g, mut c)? == 3
+    assert geojson.geojson_mask(triangle_closed, g, mut d)? == 4
+    assert c == d
+    let on: u64 = 0
+    for v in c { on += v.to_u64() }
+    assert on > 0
+}
+
+test "rings with fewer than three points are refused" {
+    let two = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[1,1],[7,1]]]}}]}"#
+    let one = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[1,1]]]}}]}"#
+    let zero = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[]]}}]}"#
+    assert short_ring_points(two) == .Some(2u64)
+    assert short_ring_points(one) == .Some(1u64)
+    assert short_ring_points(zero) == .Some(0u64)
+}
+
+test "other geometry types and null geometry burn nothing" {
+    let src = r#"{"type":"FeatureCollection","features":[
+        {"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[2,2]}},
+        {"type":"Feature","properties":{},"geometry":{"type":"MultiPoint","coordinates":[[2,2],[3,3]]}},
+        {"type":"Feature","properties":{},"geometry":{"type":"LineString","coordinates":[[1,1],[7,7]]}},
+        {"type":"Feature","properties":{},"geometry":{"type":"MultiLineString","coordinates":[[[1,1],[7,1]],[[1,7],[7,7]]]}},
+        {"type":"Feature","properties":{},"geometry":{"type":"GeometryCollection","geometries":[{"type":"Polygon","coordinates":[[[1,1],[7,1],[7,7],[1,7],[1,1]]]}]}},
+        {"type":"Feature","properties":{},"geometry":null},
+        {"type":"Feature","properties":{}}
+    ]}"#
+    let g = geojson.Grid { west: 0.0, south: 0.0, east: 8.0, north: 8.0, rows: 8, cols: 8 }
+    let out: Vec<u8> = Vec.filled(64, 0u8)
+    assert geojson.geojson_mask(src, g, mut out)? == 0
+    for v in out { assert v == 0 }
+
+    let mixed = r#"{"type":"FeatureCollection","features":[
+        {"type":"Feature","properties":{},"geometry":{"type":"LineString","coordinates":[[1,1],[7,7]]}},
+        {"type":"Feature","properties":{},"geometry":{"coordinates":[[[[1,1],[3,1],[3,3],[1,3],[1,1]]]],"type":"MultiPolygon"}},
+        {"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[7,7]}}
+    ]}"#
+    let mixed_out: Vec<u8> = Vec.filled(64, 0u8)
+    assert geojson.geojson_mask(mixed, g, mut mixed_out)? == 5
+    let on: u64 = 0
+    for v in mixed_out { on += v.to_u64() }
+    assert on == 4
+    assert mixed_out[41] == 1 && mixed_out[42] == 1 && mixed_out[49] == 1 && mixed_out[50] == 1
+}
+
+test "JSON string escapes in keys and type names are decoded" {
+    let src = r#"{"t\u0079pe":"Feature\u0043ollection","featur\u0065s":[{"g\u0065ometry":{"t\u0079pe":"Poly\u0067on","coordinates":[[[1,1],[3,1],[3,3],[1,3],[1,1]]]}}]}"#
+    let g = geojson.Grid { west: 0.0, south: 0.0, east: 8.0, north: 8.0, rows: 8, cols: 8 }
+    let out: Vec<u8> = Vec.filled(64, 0u8)
+    assert geojson.geojson_mask(src, g, mut out)? == 5
+    let on: u64 = 0
+    for v in out { on += v.to_u64() }
+    assert on == 4
+    assert out[41] == 1 && out[42] == 1 && out[49] == 1 && out[50] == 1
+}
+
+test "a bare geometry or Feature is not a FeatureCollection" {
+    assert is_not_feature_collection(r#"{"type":"Polygon","coordinates":[[[1,1],[7,1],[7,7],[1,7],[1,1]]]}"#)
+    assert is_not_feature_collection(r#"{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[1,1],[7,1],[7,7],[1,7],[1,1]]]}}"#)
+    assert is_not_feature_collection("[]")
+    assert is_not_feature_collection("null")
+    assert is_not_feature_collection(r#"{"type":"FeatureCollection"}"#)
+    assert is_not_feature_collection(r#"{"type":"FeatureCollection","features":{}}"#)
+    assert is_not_feature_collection(r#"{"features":[]}"#)
+    assert is_not_feature_collection(r#"{"type":"Feature","features":[]}"#)
+}
+
+test "out must match the grid" {
+    let src = r#"{"type":"FeatureCollection","features":[]}"#
+    let g = geojson.Grid { west: 0.0, south: 0.0, east: 4.0, north: 4.0, rows: 2, cols: 3 }
+    let short: Vec<u8> = Vec.filled(5, 9u8)
+    let bad = try {
+        let _ = geojson.geojson_mask(src, g, mut short)?
+        false
+    } catch {
+        geojson.Error.OutputSize { got, want } => got == 5 && want == 6,
+        geojson.Error.BadGrid | geojson.Error.GridOverflow | geojson.Error.NotFeatureCollection | geojson.Error.ShortRing { .. } | std.json.Bad { .. } => false,
+    }
+    assert bad
+    for v in short { assert v == 9 }
+
+    let long: Vec<u8> = Vec.filled(7, 9u8)
+    let bad = try {
+        let _ = geojson.geojson_mask(src, g, mut long)?
+        false
+    } catch {
+        geojson.Error.OutputSize { got, want } => got == 7 && want == 6,
+        geojson.Error.BadGrid | geojson.Error.GridOverflow | geojson.Error.NotFeatureCollection | geojson.Error.ShortRing { .. } | std.json.Bad { .. } => false,
+    }
+    assert bad
+    for v in long { assert v == 9 }
+
+    let none: Vec<u8> = []
+    let bad = try {
+        let _ = geojson.geojson_mask(src, g, mut none)?
+        false
+    } catch {
+        geojson.Error.OutputSize { got, want } => got == 0 && want == 6,
+        geojson.Error.BadGrid | geojson.Error.GridOverflow | geojson.Error.NotFeatureCollection | geojson.Error.ShortRing { .. } | std.json.Bad { .. } => false,
+    }
+    assert bad
+
+    let empty_grid = geojson.Grid { west: 0.0, south: 0.0, east: 1.0, north: 1.0, rows: 0, cols: 4 }
+    assert geojson.geojson_mask(src, empty_grid, mut none)? == 0
+
+    let huge = geojson.Grid { west: 0.0, south: 0.0, east: 1.0, north: 1.0, rows: std.u64.MAX, cols: 2 }
+    let bad = try {
+        let _ = geojson.geojson_mask(src, huge, mut none)?
+        false
+    } catch {
+        geojson.Error.GridOverflow => true,
+        geojson.Error.BadGrid | geojson.Error.OutputSize { .. } | geojson.Error.NotFeatureCollection | geojson.Error.ShortRing { .. } | std.json.Bad { .. } => false,
+    }
+    assert bad
+}
+
+test "grid bounds must be finite and increasing" {
+    let src = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[0,0],[1,0],[1,1],[0,1],[0,0]]]}}]}"#
+    let grids = [
+        geojson.Grid { west: 1.0, south: 0.0, east: 1.0, north: 2.0, rows: 2, cols: 2 },
+        geojson.Grid { west: 2.0, south: 0.0, east: 1.0, north: 2.0, rows: 2, cols: 2 },
+        geojson.Grid { west: 0.0, south: 1.0, east: 1.0, north: 1.0, rows: 2, cols: 2 },
+        geojson.Grid { west: 0.0, south: 2.0, east: 1.0, north: 1.0, rows: 2, cols: 2 },
+        geojson.Grid { west: std.f64.NAN, south: 0.0, east: 1.0, north: 1.0, rows: 2, cols: 2 },
+        geojson.Grid { west: 0.0, south: 0.0, east: std.f64.INFINITY, north: 1.0, rows: 2, cols: 2 },
+        geojson.Grid { west: 0.0, south: std.f64.NEG_INFINITY, east: 1.0, north: 1.0, rows: 2, cols: 2 },
+        geojson.Grid { west: -1.0e308, south: 0.0, east: 1.0e308, north: 1.0, rows: 2, cols: 2 },
+        geojson.Grid { west: 0.0, south: -1.0e308, east: 1.0, north: 1.0e308, rows: 2, cols: 2 },
+    ]
+    for g in grids {
+        let out: Vec<u8> = Vec.filled(4, 9u8)
+        let bad = try {
+            let _ = geojson.geojson_mask(src, g, mut out)?
+            false
+        } catch {
+            geojson.Error.BadGrid => true,
+            geojson.Error.GridOverflow | geojson.Error.OutputSize { .. } | geojson.Error.NotFeatureCollection | geojson.Error.ShortRing { .. } | std.json.Bad { .. } => false,
+        }
+        assert bad
+        for v in out { assert v == 9 }
+    }
+}
+
+test "an error after an earlier feature leaves partial output" {
+    let src = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[1,1],[3,1],[3,3],[1,3],[1,1]]]}},{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[0,0],[1,0]]]}}]}"#
+    let g = geojson.Grid { west: 0.0, south: 0.0, east: 4.0, north: 4.0, rows: 4, cols: 4 }
+    let out: Vec<u8> = Vec.filled(16, 0u8)
+    let bad = try {
+        let _ = geojson.geojson_mask(src, g, mut out)?
+        false
+    } catch {
+        geojson.Error.ShortRing { points } => points == 2,
+        geojson.Error.BadGrid | geojson.Error.GridOverflow | geojson.Error.OutputSize { .. } | geojson.Error.NotFeatureCollection | std.json.Bad { .. } => false,
+    }
+    assert bad
+    let on: u64 = 0
+    for v in out { on += v.to_u64() }
+    assert on == 4
+    assert out[5] == 1 && out[6] == 1 && out[9] == 1 && out[10] == 1
+    assert out[0] == 0 && out[15] == 0
+}
+
+test "zero-column grids skip edge work but still parse and count" {
+    let src = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[0,0],[1,0],[1,1],[0,1],[0,0]]]}}]}"#
+    let g = geojson.Grid { west: 0.0, south: 0.0, east: 1.0, north: 1.0, rows: 1_000_000_000, cols: 0 }
+    let out: Vec<u8> = []
+    assert geojson.geojson_mask(src, g, mut out)? == 5
+
+    let short = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[0,0],[1,0]]]}}]}"#
+    let bad = try {
+        let _ = geojson.geojson_mask(short, g, mut out)?
+        false
+    } catch {
+        geojson.Error.ShortRing { points } => points == 2,
+        geojson.Error.BadGrid | geojson.Error.GridOverflow | geojson.Error.OutputSize { .. } | geojson.Error.NotFeatureCollection | std.json.Bad { .. } => false,
+    }
+    assert bad
+}
+
+test "malformed JSON still fails std.json.Bad" {
+    let g = geojson.Grid { west: 0.0, south: 0.0, east: 4.0, north: 4.0, rows: 2, cols: 2 }
+    let out: Vec<u8> = Vec.filled(4, 0u8)
+    let inputs = [
+        "{",
+        r#"{"type":"FeatureCollection","features":[]"#,
+        r#"{"type":"FeatureCollection","features":[],}"#,
+        r#"{"type":"FeatureCollection","features":[],"x":"#,
+        r#"{"type":"FeatureCollection","features":[}"#,
+        r#"{"type":"FeatureCollection","features":[]} trailing"#,
+        r#"{"type":"FeatureCollection","features":[]} {}"#,
+    ]
+    for src in inputs {
+        let bad = try {
+            let _ = geojson.geojson_mask(src, g, mut out)?
+            false
+        } catch {
+            std.json.Bad { .. } => true,
+            geojson.Error.BadGrid | geojson.Error.GridOverflow | geojson.Error.OutputSize { .. } | geojson.Error.NotFeatureCollection | geojson.Error.ShortRing { .. } => false,
+        }
+        assert bad
+    }
 }

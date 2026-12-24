@@ -16,7 +16,7 @@ trap. Fixing that comes before `v0.1.0`; see the
 | `raster` | Exact Euclidean distance transform with nearest-cell indices, 8-connected labels, box mean, Gaussian blur, bilinear sampling, percentiles | SciPy 1.17.1, NumPy 2.4.6 |
 | `costpath` | Least-cost path over a cost grid with metric cell sizes | scikit-image 0.26.0 `MCP_Geometric` |
 | `geotiff` | Reads uncompressed single-band classic TIFF, tiled or stripped, with sparse tiles as NoData | tifffile 2026.3.3 |
-| `geojson` | Burns (Multi)Polygons into a grid in one pass, without building a tree | hand-worked case |
+| `geojson` | Burns (Multi)Polygons into a grid without building a tree | Shapely 2.2.0 |
 | `utm` | WGS84 longitude/latitude to and from UTM metres, plus zone lookup | PROJ through pyproj 3.7.2; zone lookup hand-worked |
 | `draw` | Integer-pixel polygon and line fill with Pillow's exact rules | Pillow 13.0.0 |
 | `wasm` | WebAssembly exports for all of the above | |
@@ -73,6 +73,8 @@ match opened {
     }
 }
 ```
+
+`geojson.geojson_mask` requires a FeatureCollection, burns only Polygon and MultiPolygon features (other geometry types are skipped), treats a cell centre exactly on a ring edge or vertex as outside, and implicitly closes unclosed rings. It fails with `geojson.Error` when `out` does not match the grid, grid bounds or spans are non-finite or not increasing west-to-east and south-to-north, a ring has fewer than three positions, the root is not a FeatureCollection, or `rows * cols` overflows; malformed JSON still fails `std.json.Bad`.
 
 ## Develop
 

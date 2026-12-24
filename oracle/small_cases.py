@@ -1,4 +1,4 @@
-"""Records small reference cases from SciPy, scikit-image, Pillow, pyproj and tifffile as Blood tests.
+"""Records small reference cases from SciPy, scikit-image, Pillow, pyproj, tifffile and Shapely as Blood tests.
 
     python oracle/small_cases.py OUT_DIR      # writes OUT_DIR/pkg/<name>/reference_tests.blood
 
@@ -6,14 +6,17 @@ Run it with the versions in requirements.txt. The seed is fixed, so the output o
 case or a library version does. Edit the cases here, never in the generated files.
 """
 import io
+import json
 import sys
 from pathlib import Path
 
 import numpy as np
 import pyproj
+import shapely
 import tifffile
 from PIL import Image, ImageDraw
 from scipy import ndimage
+from shapely.geometry import MultiPolygon, Polygon, mapping
 from skimage.graph import MCP_Geometric
 
 rng = np.random.default_rng(20261223)
@@ -493,6 +496,99 @@ case("raster", "percentiles propagate NaN like numpy.percentile", [
     "    let got = raster.percentile(values, qs[i])?",
     "    assert got.is_nan()",
     "}"])
+
+grng = np.random.default_rng(20261224)
+
+
+def random_ring(cx, cy, rx, ry, n, wobble, phase=0.0):
+    pts = []
+    for i in range(n):
+        angle = phase + (i + (grng.random() - 0.5) * 0.6) * (2.0 * np.pi / n)
+        scale = 1.0 - wobble + 2.0 * wobble * grng.random()
+        pts.append((round(float(cx + rx * scale * np.cos(angle)), 4),
+                    round(float(cy + ry * scale * np.sin(angle)), 4)))
+    pts.append(pts[0])
+    return pts
+
+
+def geojson_polygon(cx, cy, rx, ry, n, wobble, phase=0.0, holes=()):
+    shell = random_ring(cx, cy, rx, ry, n, wobble, phase)
+    interiors = [random_ring(*hole) for hole in holes]
+    poly = Polygon(shell, interiors)
+    assert poly.is_valid
+    return poly
+
+
+def geojson_record(title, geom, west, south, east, north, rows, cols):
+    xs = west + (np.arange(cols) + 0.5) * (east - west) / cols
+    ys = north - (np.arange(rows) + 0.5) * (north - south) / rows
+    xx, yy = np.meshgrid(xs, ys)
+    mask = shapely.contains_xy(geom, xx.ravel(), yy.ravel()).astype(np.uint8)
+    src = json.dumps({
+        "type": "FeatureCollection",
+        "features": [{
+            "type": "Feature",
+            "properties": {},
+            "geometry": mapping(geom),
+        }],
+    }, separators=(",", ":"))
+    polys = [geom] if geom.geom_type == "Polygon" else list(geom.geoms)
+    verts = sum(len(poly.exterior.coords) + sum(len(r.coords) for r in poly.interiors) for poly in polys)
+    case("geojson", title, [
+        f'let src = r#"{src}"#',
+        f"let g = geojson.Grid {{ west: {west!r}, south: {south!r}, east: {east!r}, north: {north!r}, rows: {rows}, cols: {cols} }}",
+        f"let out: Vec<u8> = Vec.filled({rows * cols}, 0u8)",
+        f"let want: Vec<u8> = {lit(mask, 'u8')}",
+        f"assert geojson.geojson_mask(src, g, mut out)? == {verts}",
+        "assert out == want",
+    ])
+
+
+poly = geojson_polygon(0.0, 0.0, 3.3, 2.9, 11, 0.15, 0.1, holes=[
+    (-1.3, 0.7, 0.85, 0.7, 6, 0.12, 0.3),
+    (1.2, -0.8, 0.8, 0.75, 6, 0.12, 0.7),
+])
+assert len(poly.interiors) == 2
+geojson_record("geojson mask matches shapely on a random polygon with two holes", poly, -4.0, -3.5, 4.0, 3.5, 7, 8)
+
+poly = geojson_polygon(-0.2, 0.1, 3.5, 3.1, 12, 0.18, 0.6, holes=[
+    (0.5, -0.3, 1.1, 0.9, 7, 0.12, 0.2),
+])
+geojson_record("geojson mask matches shapely on a random polygon with a hole", poly, -4.0, -4.0, 4.0, 4.0, 8, 8)
+
+a = geojson_polygon(-2.1, 0.2, 1.6, 1.4, 7, 0.16, 0.2)
+b = geojson_polygon(2.0, -0.3, 1.5, 1.7, 8, 0.16, 0.5)
+assert a.disjoint(b)
+multi = MultiPolygon([a, b])
+geojson_record("geojson mask matches shapely on a random MultiPolygon", multi, -4.0, -4.0, 4.0, 4.0, 8, 8)
+
+a = geojson_polygon(-2.2, 0.0, 1.7, 1.5, 8, 0.15, 0.3, holes=[
+    (-2.2, 0.0, 0.55, 0.5, 6, 0.1, 0.4),
+])
+b = geojson_polygon(2.3, 0.4, 1.4, 1.6, 7, 0.17, 0.8)
+assert a.disjoint(b)
+multi = MultiPolygon([a, b])
+geojson_record("geojson mask matches shapely on a random MultiPolygon with a hole", multi, -4.0, -4.0, 4.0, 4.0, 8, 8)
+
+poly = geojson_polygon(0.0, -0.5, 4.0, 3.5, 10, 0.18, 0.6)
+assert 0 < shapely.contains_xy(poly, *np.meshgrid(
+    -2.0 + (np.arange(7) + 0.5) * 5.0 / 7,
+    2.5 - (np.arange(6) + 0.5) * 4.5 / 6,
+)).sum() < 42
+geojson_record("geojson mask matches shapely on a polygon partly outside the grid", poly, -2.0, -2.0, 3.0, 2.5, 6, 7)
+
+poly = geojson_polygon(2.7, 2.4, 3.0, 2.6, 9, 0.17, 0.15)
+assert 0 < shapely.contains_xy(poly, *np.meshgrid(
+    -1.0 + (np.arange(5) + 0.5) * 4.0 / 5,
+    3.0 - (np.arange(5) + 0.5) * 4.0 / 5,
+)).sum() < 25
+geojson_record("geojson mask matches shapely on a polygon partly outside a corner", poly, -1.0, -1.0, 3.0, 3.0, 5, 5)
+
+poly = Polygon([(0.0, 0.0), (0.2, 1.4), (0.2, 0.0), (0.0, 0.0)])
+geojson_record("geojson mask matches shapely on a decimal-aligned slanted edge", poly, 0.0, 0.0, 1.0, 1.0, 5, 5)
+
+poly = Polygon([(0.2, 0.2), (7.2, 0.2), (0.2, 7.2), (0.2, 0.2)])
+geojson_record("geojson mask matches shapely on a decimal-aligned slanted triangle", poly, -0.3, -0.3, 7.7, 7.7, 8, 8)
 
 out = Path(sys.argv[1])
 for pkg, cases in files.items():
