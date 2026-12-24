@@ -1,0 +1,129 @@
+namespace geotiff.tests
+
+/// Calls open, and read when open succeeds, without expecting either to succeed: a malformed
+/// file must return or fail with a BadTiff case, never trap.
+priv fn check_file(file: [u8]) {
+    let t = match try { geotiff.Tiff.open(file)? } {
+        .Ok(t) => t,
+        .Err(_) => return,
+    }
+    let out: Vec<f32> = Vec.filled(t.width * t.height, 0.0f32)
+    match try { t.read(file, -1234.5, mut out)? } {
+        .Ok(_) => {},
+        .Err(_) => {},
+    }
+}
+
+/// Feeds every prefix of a recorded file, including the empty prefix and the whole file.
+pub fn check_truncations(file: [u8]) {
+    for n in 0..=file.len() {
+        check_file(file[0..n])
+    }
+}
+
+/// Flips every bit of every byte in a copy of a recorded file, one mutation at a time.
+pub fn check_byte_flips(file: [u8]) {
+    let copy: Vec<u8> = file.to_vec()
+    let masks: Vec<u8> = [1u8, 2, 4, 8, 16, 32, 64, 128, 255]
+    for i in 0..copy.len() {
+        let original = copy[i]
+        for mask in masks {
+            copy[i] = original ^ mask
+            check_file(copy)
+        }
+        copy[i] = original
+    }
+}
+
+priv fn put16(mut v: Vec<u8>, x: u32) {
+    v.push((x & 0xff).to_u8())
+    v.push(((x >> 8) & 0xff).to_u8())
+}
+
+priv fn put32(mut v: Vec<u8>, x: u32) {
+    put16(mut v, x & 0xffff)
+    put16(mut v, x >> 16)
+}
+
+/// One-strip, 1x1, 8-bit little-endian TIFF with pixel value 42 at byte 86.
+priv fn tiny_tiff(strip_at: u32, strip_len: u32) -> Vec<u8> {
+    let v: Vec<u8> = [73u8, 73, 42, 0, 8, 0, 0, 0]
+    put16(mut v, 6)
+    put16(mut v, 256); put16(mut v, 4); put32(mut v, 1); put32(mut v, 1)
+    put16(mut v, 257); put16(mut v, 4); put32(mut v, 1); put32(mut v, 1)
+    put16(mut v, 258); put16(mut v, 4); put32(mut v, 1); put32(mut v, 8)
+    put16(mut v, 273); put16(mut v, 4); put32(mut v, 1); put32(mut v, strip_at)
+    put16(mut v, 278); put16(mut v, 4); put32(mut v, 1); put32(mut v, 1)
+    put16(mut v, 279); put16(mut v, 4); put32(mut v, 1); put32(mut v, strip_len)
+    put32(mut v, 0)
+    v.push(42)
+    v
+}
+
+priv fn open_error(d: [u8]) -> Option<geotiff.BadTiff> {
+    match try { geotiff.Tiff.open(d)? } {
+        .Ok(_) => .None,
+        .Err(e) => .Some(e),
+    }
+}
+
+test "malformed headers fail with named BadTiff cases" {
+    let too_short: Vec<u8> = [73u8, 73, 42, 0, 8, 0, 0]
+    assert open_error(too_short) == .Some(geotiff.BadTiff.TooShort)
+    let not_tiff: Vec<u8> = [88u8, 88, 42, 0, 8, 0, 0, 0]
+    assert open_error(not_tiff) == .Some(geotiff.BadTiff.NotTiff)
+    let bad_magic: Vec<u8> = [73u8, 73, 41, 0, 8, 0, 0, 0]
+    assert open_error(bad_magic) == .Some(geotiff.BadTiff.BadMagic)
+    let bad_ifd: Vec<u8> = [73u8, 73, 42, 0, 255, 255, 255, 255]
+    assert open_error(bad_ifd) == .Some(geotiff.BadTiff.BadIfd)
+    let bad_compression: Vec<u8> = [73u8, 73, 42, 0, 8, 0, 0, 0, 1, 0, 3, 1, 4, 0, 1, 0, 0, 0, 2, 0, 0, 0]
+    assert open_error(bad_compression) == .Some(geotiff.BadTiff.UnsupportedCompression)
+}
+
+test "a strip offset past the end of the file is a BadTile error" {
+    let f = tiny_tiff(200, 1)
+    let t = geotiff.Tiff.open(f)?
+    let out: Vec<f32> = Vec.filled(1, 0.0f32)
+    match try { t.read(f, 0.0, mut out)? } {
+        .Ok(_) => assert false,
+        .Err(e) => assert e == geotiff.BadTiff.BadTile,
+    }
+}
+
+test "offset and byte count must both be zero for a missing strip" {
+    let zero_offset = tiny_tiff(0, 1)
+    let t = geotiff.Tiff.open(zero_offset)?
+    let out: Vec<f32> = Vec.filled(1, 0.0f32)
+    match try { t.read(zero_offset, 0.0, mut out)? } {
+        .Ok(_) => assert false,
+        .Err(e) => assert e == geotiff.BadTiff.BadTile,
+    }
+    let zero_count = tiny_tiff(86, 0)
+    let t2 = geotiff.Tiff.open(zero_count)?
+    let out2: Vec<f32> = Vec.filled(1, 0.0f32)
+    match try { t2.read(zero_count, 0.0, mut out2)? } {
+        .Ok(_) => assert false,
+        .Err(e) => assert e == geotiff.BadTiff.BadTile,
+    }
+}
+
+test "a strip with offset 0 and byte count 0 is filled with nodata" {
+    let f = tiny_tiff(0, 0)
+    let t = geotiff.Tiff.open(f)?
+    let out: Vec<f32> = Vec.filled(1, 0.0f32)
+    t.read(f, -1234.5, mut out)?
+    assert out[0] == -1234.5
+}
+
+test "a valid tiny strip reads and a wrong output size is OutputSize" {
+    let f = tiny_tiff(86, 1)
+    let t = geotiff.Tiff.open(f)?
+    let out: Vec<f32> = Vec.filled(1, 0.0f32)
+    t.read(f, 0.0, mut out)?
+    assert out[0] == 42.0
+    let wrong: Vec<f32> = Vec.filled(2, 0.0f32)
+    match try { t.read(f, 0.0, mut wrong)? } {
+        .Ok(_) => assert false,
+        .Err(e) => assert e == geotiff.BadTiff.OutputSize,
+    }
+}
