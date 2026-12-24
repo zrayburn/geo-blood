@@ -18,9 +18,15 @@ pub fn x_uniform(z: [f64], rows: u32, cols: u32, size_y: u32, size_x: u32, mut o
     0
 }
 
+/// `geo_path` returns 0 when unreachable, the positive path length when reachable, and `raster.NONE`
+/// for invalid input (bad shape, indices, cell sizes or a short path buffer).
 @export("geo_path")
 pub fn x_path(cost: [f64], rows: u32, cols: u32, sy: f64, sx: f64, start: u32, end: u32, mut path: [u32]) -> u32 {
-    costpath.least_cost(cost, rows.to_u64(), cols.to_u64(), sy, sx, start.to_u64(), end.to_u64(), mut path)
+    try {
+        costpath.least_cost(cost, rows.to_u64(), cols.to_u64(), sy, sx, start.to_u64(), end.to_u64(), mut path)?
+    } catch {
+        costpath.Error.EmptyGrid | costpath.Error.Shape { .. } | costpath.Error.BadRowSize { .. } | costpath.Error.BadColSize { .. } | costpath.Error.StartOutOfRange { .. } | costpath.Error.EndOutOfRange { .. } | costpath.Error.PathTooShort { .. } => raster.NONE
+    }
 }
 
 fn tiff_code(e: geotiff.BadTiff) -> u32 {

@@ -79,7 +79,7 @@ case("costpath", "least_cost matches scikit-image", [
     f"let cost: Vec<f64> = {lit(cost, 'f64')}",
     f"let want: Vec<u32> = {lit(path, 'u32')}",
     "let path: Vec<u32> = Vec.filled(48, 0u32)",
-    "let n = costpath.least_cost(cost, 6, 8, 10.0, 7.0, 0, 47, mut path)",
+    "let n = costpath.least_cost(cost, 6, 8, 10.0, 7.0, 0, 47, mut path)?",
     "assert n.to_u64() == want.len()",
     "for i in 0..want.len() { assert path[i] == want[i] }"])
 

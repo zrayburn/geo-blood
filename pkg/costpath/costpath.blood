@@ -4,6 +4,26 @@ namespace costpath
 /// "No predecessor" and "not settled yet".
 priv const NONE: u32 = 0xffff_ffff
 
+/// Invalid input to `least_cost`. An unreachable destination is not an error: a successful call
+/// returns 0 for it.
+@derive(Copy)
+pub enum Error {
+    /// `rows` or `cols` is zero, so the grid has no cells.
+    EmptyGrid,
+    /// `cost.len()` (`have`) is not `rows * cols`.
+    Shape { rows: u64, cols: u64, have: u64 },
+    /// Row spacing `sy` is zero, negative, NaN or infinite.
+    BadRowSize { sy: f64 },
+    /// Column spacing `sx` is zero, negative, NaN or infinite.
+    BadColSize { sx: f64 },
+    /// `start` is not a cell index (`start >= rows * cols`).
+    StartOutOfRange { start: u64, cells: u64 },
+    /// `end` is not a cell index (`end >= rows * cols`).
+    EndOutOfRange { end: u64, cells: u64 },
+    /// `path` has fewer entries than the path from `start` to `end`.
+    PathTooShort { need: u64, have: u64 },
+}
+
 struct Heap { key: Vec<f64>, node: Vec<u32> }
 
 @overflow(wrap)
@@ -48,11 +68,35 @@ fn Heap.pop(mut h: Heap) -> (f64, u32) {
 }
 
 /// skimage MCP_Geometric(cost, sampling) from start to end: writes the path (start first) as flat
-/// indices and returns its length, 0 when unreachable. Non-finite costs become ten times the highest finite cost,
-/// and costs below a thousandth of the lowest positive one are raised to that.
+/// indices into `path` and returns its length, or 0 when `end` is unreachable. A successful 0 and
+/// a failure are distinct: invalid input fails with `Error` (catch it with `try`/`catch` or `?`),
+/// while 0 is only returned when the search cannot reach `end`. `start == end` returns 1.
+///
+/// `cost` is row-major, north row first, and must have exactly `rows * cols` cells; `rows` and
+/// `cols` must be positive. `sy` and `sx` are the row (north-south) and column (west-east) cell
+/// sizes in any length unit and must be finite and positive. `start` and `end` are flat indices
+/// (`r * cols + c`). Moving between neighbours costs
+/// `0.5 * (cost[u] + cost[v]) * step`, where `step` is `sy`, `sx` or `hypot(sy, sx)`.
+///
+/// When several paths share the lowest cost, the returned path follows the predecessor recorded
+/// first: a cell's predecessor is replaced only by a strictly lower cost (`nd < best[v]`), so ties
+/// follow the heap-pop and row-major neighbour-scan order rather than a geometric or
+/// lexicographic tie-break. No particular tied route is guaranteed.
+///
+/// Zero, negative and finite costs at or below a thousandth of the lowest positive finite cost
+/// are raised to that floor (1e-3 when there is no positive finite cost). NaN, +infinity and
+/// -infinity become ten times the highest positive finite cost (10 when there is none), clamped
+/// to 1..1e12. Every effective cost is finally clamped to 1e-9..1e12. `path` is not written
+/// on failure; if `path` is shorter than the path length, the call fails rather than truncating.
 @overflow(wrap)
-pub fn least_cost(cost: [f64], rows: u64, cols: u64, sy: f64, sx: f64, start: u64, end: u64, mut path: [u32]) -> u32 {
-    let n = rows * cols
+pub fn least_cost(cost: [f64], rows: u64, cols: u64, sy: f64, sx: f64, start: u64, end: u64, mut path: [u32]) -> u32 fails { Error } {
+    if rows == 0 || cols == 0 { fail .EmptyGrid }
+    let n = cost.len()
+    if n % cols != 0 || n / cols != rows { fail .Shape { rows, cols, have: n } }
+    if !sy.is_finite() || !(sy > 0.0) { fail .BadRowSize { sy } }
+    if !sx.is_finite() || !(sx > 0.0) { fail .BadColSize { sx } }
+    if start >= n { fail .StartOutOfRange { start, cells: n } }
+    if end >= n { fail .EndOutOfRange { end, cells: n } }
     let lo: f64 = std.f64.INFINITY
     let hi: f64 = 0.0
     for i in 0..n {
@@ -71,7 +115,7 @@ pub fn least_cost(cost: [f64], rows: u64, cols: u64, sy: f64, sx: f64, start: u6
     let best: Vec<f64> = Vec.filled(n, std.f64.INFINITY)
     let from: Vec<u32> = Vec.filled(n, NONE)
     let done: Vec<u8> = Vec.filled(n, 0u8)
-    let diag = (sy * sy + sx * sx).sqrt()
+    let diag = std.f64.hypot(sy, sx)
     let h = Heap { key: Vec.with_capacity(4096), node: Vec.with_capacity(4096) }
     best[start] = 0.0
     h.push(0.0, start.to_u32())
@@ -102,7 +146,7 @@ pub fn least_cost(cost: [f64], rows: u64, cols: u64, sy: f64, sx: f64, start: u6
     let len: u64 = 1
     let at = end
     while at != start { at = from[at].to_u64(); len += 1 }
-    if len > path.len() { return 0 }
+    if len > path.len() { fail .PathTooShort { need: len, have: path.len() } }
     at = end
     let i = len
     while i > 0 { i -= 1; path[i] = at.to_u32(); if i > 0 { at = from[at].to_u64() } }
