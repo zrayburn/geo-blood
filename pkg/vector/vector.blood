@@ -122,8 +122,19 @@ priv fn point_dist(px: f64, py: f64, qx: f64, qy: f64) -> f64 {
     std.f64.hypot(px / s - qx / s, py / s - qy / s) * s
 }
 
+@inline
+priv fn clamp_range(v: f64, a: f64, b: f64) -> f64 {
+    if a <= b {
+        if v < a { a } else if v > b { b } else { v }
+    } else {
+        if v < b { b } else if v > a { a } else { v }
+    }
+}
+
 /// Nearest point on segment a-b to (px, py). Direction and offset are each scaled from their
 /// own difference, so a distant query or a coordinate origin cannot collapse the segment.
+/// The result is anchored at a and clamped to the segment's coordinate ranges so rounding
+/// cannot move it outside the segment or its bounding box.
 @inline
 priv fn seg_project(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64) -> (f64, f64) {
     let d = scaled_delta(ax, ay, bx, by)
@@ -136,9 +147,24 @@ priv fn seg_project(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64) -> (f6
     let num = r.0 * ux + r.1 * uy
     if num <= 0.0 { return (ax, ay) }
     let t = mul_pow2(num / len2, r.2 - de)
+    if t <= 0.0 { return (ax, ay) }
     if t >= 1.0 { return (bx, by) }
-    let u = 1.0 - t
-    (u * ax + t * bx, u * ay + t * by)
+    let dx0 = bx - ax
+    let dy0 = by - ay
+    let x: f64 = 0.0
+    let y: f64 = 0.0
+    if dx0.is_finite() && dy0.is_finite() {
+        x = ax + t * dx0
+        y = ay + t * dy0
+    } else {
+        let se = scale_exp(max_abs6(ax, ay, bx, by, 0.0, 0.0))
+        let s = pow2_scale(se)
+        let sx = (1.0 - t) * (ax / s) + t * (bx / s)
+        let sy = (1.0 - t) * (ay / s) + t * (by / s)
+        x = mul_pow2(sx, se)
+        y = mul_pow2(sy, se)
+    }
+    (clamp_range(x, ax, bx), clamp_range(y, ay, by))
 }
 
 /// Distance from (px, py) to segment a-b, with t clamped to the segment.
