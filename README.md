@@ -36,9 +36,9 @@ raster.edt(mask, 2, 3, 30.0, 20.0, mut dist, mut nearest)?
 ```
 
 `edt`, `label8` and `uniform_filter` fail with `raster.BadShape` when a buffer's length is not `rows * cols`,
-`rows * cols` overflows or exceeds `u32.MAX`, or (for `uniform_filter`) a window size is 0; empty grids with empty
-buffers return at once. With no zero cell, `edt` writes `+inf` distances and `raster.NONE` indices where SciPy
-1.17.1 returns distances to an implicit cell at row -1, column 0.
+`rows * cols` overflows or exceeds `u32.MAX`, or (for `uniform_filter`) a window size is 0 or exceeds
+`u32.MAX`; empty grids with empty buffers return at once. With no zero cell, `edt` writes `+inf` distances and
+`raster.NONE` indices where SciPy 1.17.1 returns distances to an implicit cell at row -1, column 0.
 
 ## Develop
 

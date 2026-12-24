@@ -18,7 +18,7 @@ test "raster kernels accept empty grids and return at once" {
         false
     } catch {
         raster.BadShape.Length { buffer, got, want } => buffer == "mask" && got == 1 && want == 0,
-        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero => false,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge => false,
     }
     assert bad
 }
@@ -32,7 +32,7 @@ test "raster kernels refuse wrong buffer sizes" {
         false
     } catch {
         raster.BadShape.Length { buffer, got, want } => buffer == "mask" && got == 2 && want == 4,
-        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero => false,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge => false,
     }
     assert bad
 
@@ -43,7 +43,7 @@ test "raster kernels refuse wrong buffer sizes" {
         false
     } catch {
         raster.BadShape.Length { buffer, got, want } => buffer == "dist" && got == 3 && want == 4,
-        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero => false,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge => false,
     }
     assert bad
 
@@ -54,7 +54,7 @@ test "raster kernels refuse wrong buffer sizes" {
         false
     } catch {
         raster.BadShape.Length { buffer, got, want } => buffer == "idx" && got == 5 && want == 4,
-        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero => false,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge => false,
     }
     assert bad
 
@@ -64,7 +64,7 @@ test "raster kernels refuse wrong buffer sizes" {
         false
     } catch {
         raster.BadShape.Length { buffer, got, want } => buffer == "out" && got == 3 && want == 4,
-        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero => false,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge => false,
     }
     assert bad
 
@@ -74,7 +74,7 @@ test "raster kernels refuse wrong buffer sizes" {
         false
     } catch {
         raster.BadShape.Length { buffer, got, want } => buffer == "mask" && got == 2 && want == 4,
-        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero => false,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge => false,
     }
     assert bad
 
@@ -84,7 +84,7 @@ test "raster kernels refuse wrong buffer sizes" {
         false
     } catch {
         raster.BadShape.Length { buffer, got, want } => buffer == "z" && got == 3 && want == 4,
-        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero => false,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge => false,
     }
     assert bad
 
@@ -95,7 +95,7 @@ test "raster kernels refuse wrong buffer sizes" {
         false
     } catch {
         raster.BadShape.Length { buffer, got, want } => buffer == "out" && got == 5 && want == 4,
-        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero => false,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge => false,
     }
     assert bad
 }
@@ -108,7 +108,7 @@ test "uniform_filter refuses zero filter sizes" {
         false
     } catch {
         raster.BadShape.FilterSizeZero => true,
-        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } => false,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterTooLarge => false,
     }
     assert bad
     let bad = try {
@@ -116,7 +116,36 @@ test "uniform_filter refuses zero filter sizes" {
         false
     } catch {
         raster.BadShape.FilterSizeZero => true,
-        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } => false,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterTooLarge => false,
+    }
+    assert bad
+}
+
+test "uniform_filter refuses huge filter sizes without trapping" {
+    let z: Vec<f64> = [1.0f64]
+    let out: Vec<f64> = [0.0f64]
+    let bad = try {
+        raster.uniform_filter(z, 1, 1, std.u64.MAX, 1, mut out)?
+        false
+    } catch {
+        raster.BadShape.FilterTooLarge => true,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero => false,
+    }
+    assert bad
+    let bad = try {
+        raster.uniform_filter(z, 1, 1, 2, std.u64.MAX - 2, mut out)?
+        false
+    } catch {
+        raster.BadShape.FilterTooLarge => true,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero => false,
+    }
+    assert bad
+    let bad = try {
+        raster.uniform_filter(z, 1, 1, 4294967296u64, 1, mut out)?
+        false
+    } catch {
+        raster.BadShape.FilterTooLarge => true,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero => false,
     }
     assert bad
 }
@@ -132,7 +161,7 @@ test "raster kernels refuse shape overflow and u32 overflow" {
         false
     } catch {
         raster.BadShape.GridOverflow => true,
-        raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero => false,
+        raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge => false,
     }
     assert bad
 
@@ -141,7 +170,7 @@ test "raster kernels refuse shape overflow and u32 overflow" {
         false
     } catch {
         raster.BadShape.GridOverflow => true,
-        raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero => false,
+        raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge => false,
     }
     assert bad
 
@@ -150,7 +179,7 @@ test "raster kernels refuse shape overflow and u32 overflow" {
         false
     } catch {
         raster.BadShape.GridOverflow => true,
-        raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero => false,
+        raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge => false,
     }
     assert bad
 
@@ -159,7 +188,7 @@ test "raster kernels refuse shape overflow and u32 overflow" {
         false
     } catch {
         raster.BadShape.GridTooLarge => true,
-        raster.BadShape.GridOverflow | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero => false,
+        raster.BadShape.GridOverflow | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge => false,
     }
     assert bad
 
@@ -168,7 +197,7 @@ test "raster kernels refuse shape overflow and u32 overflow" {
         false
     } catch {
         raster.BadShape.GridTooLarge => true,
-        raster.BadShape.GridOverflow | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero => false,
+        raster.BadShape.GridOverflow | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge => false,
     }
     assert bad
 
@@ -177,7 +206,7 @@ test "raster kernels refuse shape overflow and u32 overflow" {
         false
     } catch {
         raster.BadShape.GridTooLarge => true,
-        raster.BadShape.GridOverflow | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero => false,
+        raster.BadShape.GridOverflow | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge => false,
     }
     assert bad
 }

@@ -15,6 +15,8 @@ pub enum BadShape {
     Length { buffer: str, got: u64, want: u64 },
     /// `uniform_filter` was given a zero `size_y` or `size_x`.
     FilterSizeZero,
+    /// `uniform_filter` window size exceeds `u32.MAX`.
+    FilterTooLarge,
 }
 
 /// `rows * cols`, refusing overflow and grids larger than a `u32` index can represent.
@@ -31,9 +33,9 @@ fn shape(rows: u64, cols: u64) -> u64 fails { BadShape } {
 ///
 /// `rows` and `cols` give the grid shape; `sy` and `sx` are the row and column spacings in any unit
 /// (for example metres). Buffers are row-major, north row first, and `dist`/`idx` are overwritten
-/// with one entry per cell. `dist` is in the spacing's unit; `idx` is the flat index
-/// `row * cols + col` of the nearest zero cell (`0` for a zero cell itself). Ties break exactly as
-/// SciPy's `NI_EuclideanFeatureTransform` does.
+/// with one entry per cell. `dist` is in the spacing's unit (`0.0` for a zero cell itself); `idx`
+/// is the flat index `row * cols + col` of the nearest zero cell (its own index for a zero cell).
+/// Ties break exactly as SciPy's `NI_EuclideanFeatureTransform` does.
 ///
 /// When `mask` has no zero cell and at least one cell, every `dist` entry is `+inf` and every `idx`
 /// entry is `NONE` (`0xffff_ffff`). SciPy 1.17.1 instead reports distances to an implicit cell at
@@ -194,19 +196,22 @@ fn box_line(line: [f64], n: u64, size: u64, mut out: [f64]) {
 ///
 /// Buffers are row-major, north row first, with values in any unit; `z` and `out` must have exactly
 /// `rows * cols` elements and `out` is fully overwritten. `size_y` and `size_x` are window lengths
-/// in cells (at least 1). NaN in `z` is not filtered out: running sums keep it and spread it down
-/// affected columns and then right across affected rows, beyond the windows that contain it. A
-/// grid with `rows == 0` or `cols == 0` and empty buffers is valid and returns at once; shapes
-/// whose `rows * cols` overflows or exceeds `u32.MAX` are refused.
+/// in cells, from 1 to `u32.MAX`. NaN in `z` is not filtered out: running sums keep it and spread
+/// it down affected columns and then right across affected rows, beyond the windows that contain
+/// it. A grid with `rows == 0` or `cols == 0` and empty buffers is valid and returns at once;
+/// shapes whose `rows * cols` overflows or exceeds `u32.MAX` are refused.
 @overflow(wrap)
 pub fn uniform_filter(z: [f64], rows: u64, cols: u64, size_y: u64, size_x: u64, mut out: [f64]) fails { BadShape } {
     let n = shape(rows, cols)?
     if size_y == 0 || size_x == 0 { fail BadShape.FilterSizeZero }
+    if size_y > std.u32.MAX_U64 || size_x > std.u32.MAX_U64 { fail BadShape.FilterTooLarge }
     if z.len() != n { fail BadShape.Length { buffer: "z", got: z.len(), want: n } }
     if out.len() != n { fail BadShape.Length { buffer: "out", got: out.len(), want: n } }
     if n == 0 { return }
     let big = if rows > cols { rows } else { cols }
-    let pad = big + size_y + size_x
+    let need_y = rows + size_y - 1
+    let need_x = cols + size_x - 1
+    let pad = if need_y > need_x { need_y } else { need_x }
     let line: Vec<f64> = Vec.filled(pad, 0.0f64)
     let res: Vec<f64> = Vec.filled(big, 0.0f64)
     let hy = size_y / 2

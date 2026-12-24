@@ -40,6 +40,9 @@ def close(got, want, tol):
 
 # No-zero masks: SciPy 1.17.1 returns finite distances to an implicit (row -1, col 0) cell;
 # raster.edt documents its own +inf/NONE sentinel instead, checked in pkg/raster/raster_tests.blood.
+_nozero_dist, (_nozero_ri, _nozero_ci) = ndimage.distance_transform_edt(
+    np.ones((2, 3), np.uint8), sampling=(30.0, 20.0), return_indices=True)
+assert (_nozero_ri == -1).all() and (_nozero_ci == 0).all()
 
 for n, (r, c, sy, sx, zeros) in enumerate([(5, 7, 30.0, 20.0, 4), (6, 6, 1.0, 1.0, 5), (1, 8, 10.0, 10.0, 2)]):
     mask = np.ones((r, c), np.uint8)
