@@ -513,3 +513,57 @@ test "Lines.nearest lets a later run beat an earlier run" {
     assert (want.0 - hit.distance).abs() <= 1e-12
     assert (out[0] - hit.x).abs() <= 1e-12 && (out[1] - hit.y).abs() <= 1e-12
 }
+
+test "Lines.nearest and nearest_line keep long-segment precision" {
+    let coords: Vec<f64> = [
+        0.0, 0.0, 1.0e10, 0.0,
+        9999999999.0, 1.0e-8, 9999999999.0, 1.0,
+    ]
+    let starts: Vec<u64> = [0u64, 2]
+    let index = vector.Lines.build(coords, starts)?
+    let out: Vec<f64> = Vec.filled(2, 0.0f64)
+    let hit = index.nearest(9999999999.0, 1.0e-9)
+    let want = vector.nearest_line(9999999999.0, 1.0e-9, coords, starts, mut out)?
+    assert hit.line == 0 && want.1 == 0
+    assert (hit.distance - 1.0e-9).abs() <= 1.0e-20
+    assert (want.0 - 1.0e-9).abs() <= 1.0e-20
+    assert hit.x == 9999999999.0 && hit.y == 0.0
+    assert out[0] == 9999999999.0 && out[1] == 0.0
+    let long: Vec<f64> = [0.0, 0.0, 1.0e12, 0.0]
+    let one: Vec<u64> = [0u64]
+    let long_index = vector.Lines.build(long, one)?
+    let long_hit = long_index.nearest(999999999999.0, 1.0e-6)
+    assert long_hit.line == 0
+    assert (long_hit.distance - 1.0e-6).abs() <= 1.0e-15
+    assert long_hit.x == 999999999999.0 && long_hit.y == 0.0
+    let span: Vec<f64> = [-1.0e308, 0.0, 1.0e308, 0.0]
+    let span_index = vector.Lines.build(span, one)?
+    let span_hit = span_index.nearest(1.0e307, 1.0)
+    assert span_hit.line == 0
+    assert (span_hit.distance - 1.0).abs() <= 1.0e-9
+    assert (span_hit.x - 1.0e307).abs() <= 1.0e295
+    assert span_hit.y.abs() <= 1.0e295
+    let want_span = vector.nearest_line(1.0e307, 1.0, span, one, mut out)?
+    assert want_span.1 == 0
+    assert (want_span.0 - span_hit.distance).abs() <= 1.0e-9
+    assert out[1].abs() <= 1.0e295
+}
+
+test "Lines.nearest clamps projections inside huge overflow segments" {
+    let ax: f64 = 1.6999296995551863e+308
+    let coords: Vec<f64> = [ax, -1.0e308, ax, 1.0e308]
+    let one: Vec<u64> = [0u64]
+    let index = vector.Lines.build(coords, one)?
+    let py: f64 = -2.1243448146832633e+307
+    let hit = index.nearest(ax, py)
+    assert hit.line == 0
+    assert hit.distance == 0.0
+    assert hit.x == ax
+    assert (hit.y - py).abs() <= 1.0e293
+    let out: Vec<f64> = Vec.filled(2, 0.0f64)
+    let want = vector.nearest_line(ax, py, coords, one, mut out)?
+    assert want.1 == 0
+    assert want.0 == 0.0
+    assert out[0] == ax
+    assert (out[1] - py).abs() <= 1.0e293
+}

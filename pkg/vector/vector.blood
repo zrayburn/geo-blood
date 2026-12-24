@@ -133,8 +133,8 @@ priv fn clamp_range(v: f64, a: f64, b: f64) -> f64 {
 
 /// Nearest point on segment a-b to (px, py). Direction and offset are each scaled from their
 /// own difference, so a distant query or a coordinate origin cannot collapse the segment.
-/// The result is anchored at a and clamped to the segment's coordinate ranges so rounding
-/// cannot move it outside the segment or its bounding box.
+/// The projection is anchored at the endpoint nearest to the result and clamped to the
+/// segment's coordinate ranges so rounding cannot move it outside the segment or its box.
 @inline
 priv fn seg_project(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64) -> (f64, f64) {
     let d = scaled_delta(ax, ay, bx, by)
@@ -151,20 +151,76 @@ priv fn seg_project(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64) -> (f6
     if t >= 1.0 { return (bx, by) }
     let dx0 = bx - ax
     let dy0 = by - ay
+    let finite = dx0.is_finite() && dy0.is_finite()
     let x: f64 = 0.0
     let y: f64 = 0.0
-    if dx0.is_finite() && dy0.is_finite() {
-        x = ax + t * dx0
-        y = ay + t * dy0
+    if t <= 0.5 {
+        if finite {
+            x = ax + t * dx0
+            y = ay + t * dy0
+        } else {
+            let se = scale_exp(max_abs6(ax, ay, bx, by, 0.0, 0.0))
+            let s = pow2_scale(se)
+            let sx = (1.0 - t) * (ax / s) + t * (bx / s)
+            let sy = (1.0 - t) * (ay / s) + t * (by / s)
+            x = mul_pow2(sx, se)
+            y = mul_pow2(sy, se)
+        }
     } else {
-        let se = scale_exp(max_abs6(ax, ay, bx, by, 0.0, 0.0))
-        let s = pow2_scale(se)
-        let sx = (1.0 - t) * (ax / s) + t * (bx / s)
-        let sy = (1.0 - t) * (ay / s) + t * (by / s)
-        x = mul_pow2(sx, se)
-        y = mul_pow2(sy, se)
+        let rb = scaled_delta(bx, by, px, py)
+        let num_b = -(rb.0 * ux + rb.1 * uy)
+        if num_b <= 0.0 { return (bx, by) }
+        let s = mul_pow2(num_b / len2, rb.2 - de)
+        if s <= 0.0 { return (bx, by) }
+        if s >= 1.0 { return (ax, ay) }
+        if finite {
+            x = bx + s * (ax - bx)
+            y = by + s * (ay - by)
+        } else {
+            let se = scale_exp(max_abs6(ax, ay, bx, by, 0.0, 0.0))
+            let frame = pow2_scale(se)
+            let sx = (1.0 - s) * (bx / frame) + s * (ax / frame)
+            let sy = (1.0 - s) * (by / frame) + s * (ay / frame)
+            x = mul_pow2(sx, se)
+            y = mul_pow2(sy, se)
+        }
     }
     (clamp_range(x, ax, bx), clamp_range(y, ay, by))
+}
+
+/// Squared perpendicular distance from a query to the interior of a segment, from the scaled
+/// cross product so the returned squared distance never depends on a rounded projected point.
+@inline
+priv fn sq_cross(cross: f64, extra_exp: i64, len2: f64) -> (f64, i64) {
+    if cross == 0.0 { return (0.0, 0) }
+    let ec = scale_exp(cross.abs())
+    let c = cross / pow2_scale(ec)
+    (c * c / len2, ec + extra_exp)
+}
+
+/// Squared distance from `(px, py)` to segment a-b as `(scaled_square, exponent)`.
+@inline
+priv fn seg_sq(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64) -> (f64, i64) {
+    let d = scaled_delta(ax, ay, bx, by)
+    let ux = d.0
+    let uy = d.1
+    let de = d.2
+    if ux == 0.0 && uy == 0.0 { return sq_scaled(px, py, ax, ay) }
+    let len2 = ux * ux + uy * uy
+    let r = scaled_delta(ax, ay, px, py)
+    let num = r.0 * ux + r.1 * uy
+    if num <= 0.0 { return sq_scaled(px, py, ax, ay) }
+    let t = mul_pow2(num / len2, r.2 - de)
+    if t >= 1.0 { return sq_scaled(px, py, bx, by) }
+    let dx = px - ax
+    let dy = py - ay
+    let t1 = dx * uy
+    let t2 = dy * ux
+    if dx.is_finite() && dy.is_finite() && t1.is_finite() && t2.is_finite() {
+        let cross = t1 - t2
+        if cross.is_finite() { return sq_cross(cross, 0, len2) }
+    }
+    sq_cross(r.0 * uy - r.1 * ux, r.2, len2)
 }
 
 /// Distance from (px, py) to segment a-b, with t clamped to the segment.
@@ -379,10 +435,10 @@ pub fn Lines.nearest(l: Lines, px: f64, py: f64) -> Nearest {
             let ay = l.coords[v * 2 + 1]
             let bx = l.coords[v * 2 + 2]
             let by = l.coords[v * 2 + 3]
-            let p = seg_project(px, py, ax, ay, bx, by)
-            let raw = sq_scaled(px, py, p.0, p.1)
+            let raw = seg_sq(px, py, ax, ay, bx, by)
             let cand = sq_from(raw.0, raw.1)
             if sq_less(cand, best_sq) {
+                let p = seg_project(px, py, ax, ay, bx, by)
                 best_sq = cand
                 best_d2 = raw.0
                 best_se = raw.1
@@ -459,10 +515,10 @@ pub fn nearest_line(px: f64, py: f64, coords: [f64], starts: [u64], mut out: [f6
             let ay = coords[j * 2 + 1]
             let bx = coords[j * 2 + 2]
             let by = coords[j * 2 + 3]
-            let p = seg_project(px, py, ax, ay, bx, by)
-            let raw = sq_scaled(px, py, p.0, p.1)
+            let raw = seg_sq(px, py, ax, ay, bx, by)
             let cand = sq_from(raw.0, raw.1)
             if sq_less(cand, best_sq) {
+                let p = seg_project(px, py, ax, ay, bx, by)
                 best_sq = cand
                 best_d2 = raw.0
                 best_se = raw.1
