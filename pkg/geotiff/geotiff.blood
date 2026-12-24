@@ -38,8 +38,39 @@ pub enum BadTiff {
     BadTileBytes,
 }
 
+/// Whether a file carries a usable north-up GeoTIFF placement.
+///
+/// "North-up" means model x grows with pixel column and model y falls with pixel row, with no
+/// rotation or shear. A file with no placement tags still opens and reads its pixels; `position`
+/// is `.Missing` so callers can tell that from a real placement at `(0, 0)`.
+/// PixelIsPoint versus PixelIsArea (`GTRasterTypeGeoKey`) is not interpreted: every placement is
+/// treated as PixelIsArea, so the half-pixel PixelIsPoint origin shift is not applied.
+@derive(Copy, Eq)
+pub enum Position {
+    /// Neither ModelTransformation nor a complete, finite PixelScale+Tiepoint pair gives a
+    /// north-up placement. Missing or too-short placement tags are ignored.
+    Missing,
+    /// A finite north-up placement was found; `west`, `north`, `scale_x` and `scale_y` hold it.
+    NorthUp,
+    /// ModelTransformation (34264) is present but rotated, sheared, reflected, degenerate or
+    /// non-finite, so it cannot be expressed as a north-up placement.
+    NotNorthUp,
+}
+
 /// Minimal uncompressed, tiled/stripped, single-band GeoTIFF reader for the four services the
 /// engine talks to. Anything else is refused with a `BadTiff` case instead of guessed at.
+///
+/// GeoTIFF placement is read from ModelTransformation (34264), which wins when both forms are
+/// present, or else from ModelPixelScale (33550) together with ModelTiepoint (33922). When
+/// `position` is `.NorthUp`, `west` and `north` are the model coordinates (degrees or metres, as
+/// the file declares) of the top-left corner of pixel column 0, row 0, and `scale_x` and `scale_y`
+/// are the cell sizes in model units; otherwise those four numbers are `0.0`. A tiepoint's own
+/// raster column and row are applied (`west = x - col * scale_x`, `north = y + row * scale_y`).
+/// ModelTransformation is treated as north-up when `x = a*col + b*row + d`,
+/// `y = e*col + f*row + h` has finite values, `|b| <= 1e-12`, `|e| <= 1e-12`, `a > 0` and `f < 0`;
+/// then `west = d`, `north = h`, `scale_x = a` and `scale_y = -f`. PixelIsPoint versus
+/// PixelIsArea (`GTRasterTypeGeoKey`) is out of scope and not interpreted: all files are treated
+/// as PixelIsArea. A file without a usable north-up placement still opens and reads its pixels.
 @derive(Copy)
 pub struct Tiff {
     big: bool
@@ -60,6 +91,8 @@ pub struct Tiff {
     north: f64 = 0.0
     scale_x: f64 = 0.0
     scale_y: f64 = 0.0
+    /// The placement state; the four placement numbers above are only meaningful for `.NorthUp`.
+    pub position: Position = Position.Missing
 }
 
 /// Result of opening a TIFF from a prefix of its bytes.
@@ -146,6 +179,36 @@ fn f64_at(d: [u8], at: u64, big: bool, bad: BadTiff) -> f64 fails { BadTiff } {
     std.f64.from_bits(if big { a << 32 | b } else { b << 32 | a })
 }
 
+/// Reads a 4x4 ModelTransformation matrix at `at` and stores it in `t` when it is a finite
+/// north-up placement (`|b| <= 1e-12`, `|e| <= 1e-12`, `a > 0`, `f < 0`); otherwise marks `t`
+/// `.NotNorthUp`. Never reads outside `d` and treats non-finite entries as not north-up.
+priv fn apply_matrix(mut t: Tiff, d: [u8], at: u64, big: bool) fails { BadTiff } {
+    let finite = true
+    for k in 0..16 {
+        let value = f64_at(d, add(at, mul(k, 8, .BadTagData)?, .BadTagData)?, big, .BadTagData)?
+        if !value.is_finite() { finite = false }
+    }
+    if !finite {
+        t.position = Position.NotNorthUp
+        return
+    }
+    let a = f64_at(d, at, big, .BadTagData)?
+    let b = f64_at(d, add(at, 8, .BadTagData)?, big, .BadTagData)?
+    let dv = f64_at(d, add(at, 24, .BadTagData)?, big, .BadTagData)?
+    let e = f64_at(d, add(at, 32, .BadTagData)?, big, .BadTagData)?
+    let f = f64_at(d, add(at, 40, .BadTagData)?, big, .BadTagData)?
+    let h = f64_at(d, add(at, 56, .BadTagData)?, big, .BadTagData)?
+    if b.abs() > 1e-12 || e.abs() > 1e-12 || a <= 0.0 || f >= 0.0 {
+        t.position = Position.NotNorthUp
+        return
+    }
+    t.west = dv
+    t.north = h
+    t.scale_x = a
+    t.scale_y = -f
+    t.position = Position.NorthUp
+}
+
 /// Locates an offset or byte-count table, or reports how many bytes are needed to reach its end.
 @inline
 fn table_scan(d: [u8], e: u64, kind: u64, count: u64, long: u64, bad: BadTiff) -> Lookup fails { BadTiff } {
@@ -179,6 +242,15 @@ priv fn scan(d: [u8]) -> Scan fails { BadTiff } {
     }
     let need: u64 = 0
     let first_bad: BadTiff = .TooShort
+    let has_matrix = false
+    let has_scale = false
+    let scale_x: f64 = 0.0
+    let scale_y: f64 = 0.0
+    let has_tiepoint = false
+    let tie_col: f64 = 0.0
+    let tie_row: f64 = 0.0
+    let tie_x: f64 = 0.0
+    let tie_y: f64 = 0.0
     for i in 0..entries {
         let e = add(ifd_end, mul(i, 12, .BadIfd)?, .BadIfd)?
         let tag = u16_at(d, e, big, .BadIfd)?
@@ -220,20 +292,29 @@ priv fn scan(d: [u8]) -> Scan fails { BadTiff } {
                 }
             }
         }
-        if (tag == 33550 && count >= 2) || (tag == 33922 && count >= 6) {
+        let geo = (tag == 33550 && count >= 2) || (tag == 33922 && count >= 6) || (tag == 34264 && count >= 16)
+        if geo {
             let bytes = mul(count, 8, .BadTagData)?
             let end = add(long, bytes, .BadTagData)?
             if end > d.len() {
                 if need == 0 { first_bad = .BadTagData }
                 if end > need { need = end }
             } else {
+                if tag == 34264 {
+                    has_matrix = true
+                    apply_matrix(mut t, d, long, big)?
+                }
                 if tag == 33550 {
-                    t.scale_x = f64_at(d, long, big, .BadTagData)?
-                    t.scale_y = f64_at(d, add(long, 8, .BadTagData)?, big, .BadTagData)?
+                    has_scale = true
+                    scale_x = f64_at(d, long, big, .BadTagData)?
+                    scale_y = f64_at(d, add(long, 8, .BadTagData)?, big, .BadTagData)?
                 }
                 if tag == 33922 {
-                    t.west = f64_at(d, add(long, 24, .BadTagData)?, big, .BadTagData)?
-                    t.north = f64_at(d, add(long, 32, .BadTagData)?, big, .BadTagData)?
+                    has_tiepoint = true
+                    tie_col = f64_at(d, long, big, .BadTagData)?
+                    tie_row = f64_at(d, add(long, 8, .BadTagData)?, big, .BadTagData)?
+                    tie_x = f64_at(d, add(long, 24, .BadTagData)?, big, .BadTagData)?
+                    tie_y = f64_at(d, add(long, 32, .BadTagData)?, big, .BadTagData)?
                 }
             }
         }
@@ -241,14 +322,30 @@ priv fn scan(d: [u8]) -> Scan fails { BadTiff } {
     if t.compression != 1 { fail .UnsupportedCompression }
     if t.bits != 8 && t.bits != 16 && t.bits != 32 { fail .UnsupportedBits }
     if need != 0 { return .More { bytes: need, why: first_bad } }
+    if !has_matrix && has_scale && has_tiepoint {
+        let valid_scale = scale_x.is_finite() && scale_y.is_finite() && scale_x > 0.0 && scale_y > 0.0
+        let valid_tie = tie_col.is_finite() && tie_row.is_finite() && tie_x.is_finite() && tie_y.is_finite()
+        if valid_scale && valid_tie {
+            let west = tie_x - tie_col * scale_x
+            let north = tie_y + tie_row * scale_y
+            if west.is_finite() && north.is_finite() {
+                t.west = west
+                t.north = north
+                t.scale_x = scale_x
+                t.scale_y = scale_y
+                t.position = Position.NorthUp
+            }
+        }
+    }
     if t.tile_w == 0 { t.tile_w = t.width }
     if t.width == 0 || t.height == 0 || t.tile_w == 0 || t.tile_h == 0 { fail .BadGeometry }
     .Ready(t)
 }
 
 /// Opens a TIFF from only a prefix of its bytes. Returns `.Ready(t)` once the header, directory,
-/// tag data and tile tables are all present, or `.NeedMore { bytes }` when more bytes from the
-/// start of the file are needed. Malformed input fails with `BadTiff` instead.
+/// placement tag data (including a ModelTransformation matrix), and tile tables are all present,
+/// or `.NeedMore { bytes }` when more bytes from the start of the file are needed. Malformed input
+/// fails with `BadTiff` instead.
 pub fn Tiff.open_prefix(d: [u8]) -> OpenResult fails { BadTiff } {
     match scan(d)? {
         .Ready(t) => .Ready(t),

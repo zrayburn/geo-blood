@@ -20,6 +20,14 @@ TIFFs and out-of-range indices can trap. Fixing that comes before `v0.1.0`; see 
 | `draw` | Integer-pixel polygon and line fill with Pillow's exact rules | Pillow 13.0.0 |
 | `wasm` | WebAssembly exports for all of the above | |
 
+`geotiff.Tiff.position` distinguishes missing placement (`.Missing`), a north-up placement including one at
+`(0, 0)` (`.NorthUp`), and a rotated/sheared/degenerate ModelTransformation (`.NotNorthUp`). Both
+ModelTransformation (34264) and PixelScale+Tiepoint (including a tiepoint away from pixel 0,0) are read;
+ModelTransformation wins when both are present, and a file without a position still opens. PixelIsPoint versus
+PixelIsArea (`GTRasterTypeGeoKey`) is not interpreted: all files are treated as PixelIsArea. `geo_tiff_info` keeps the
+meanings of its first seven entries and writes the state to an eighth entry when the caller supplies one (0 missing,
+1 north-up, 2 not north-up).
+
 ## Use a package
 
 Each package is separate. There is no registry, so you add one from a Git tag. Nothing is tagged yet; from `v0.1.0` on:
