@@ -17,7 +17,7 @@ non-finite cell sizes) follow each kernel's doc comment.
 
 | Package | What it does | Checked against |
 | --- | --- | --- |
-| `raster` | Exact Euclidean distance transform with nearest-cell indices, 8-connected labels, box mean, Gaussian blur, bilinear sampling, percentiles | SciPy 1.17.1, NumPy 2.4.6 |
+| `raster` | Exact Euclidean distance transform with nearest-cell indices, 8-connected labels, per-label sizes/bounds and sums, box mean, Gaussian blur, bilinear sampling, percentiles | SciPy 1.17.1, NumPy 2.4.6 |
 | `costpath` | Least-cost path over a cost grid with metric cell sizes | scikit-image 0.26.0 `MCP_Geometric` |
 | `geotiff` | Reads uncompressed single-band classic TIFF, tiled or stripped, with sparse tiles as NoData | tifffile 2026.3.3 |
 | `geojson` | Burns (Multi)Polygons into a grid without building a tree | Shapely 2.2.0 |
@@ -53,8 +53,8 @@ let nearest: Vec<u32> = Vec.filled(6, 0u32)
 raster.edt(mask, 2, 3, 30.0, 20.0, mut dist, mut nearest)?
 ```
 
-`edt`, `label8`, `uniform_filter`, `gaussian_filter` and `bilinear` fail with `raster.BadShape` when a buffer's
-length is not `rows * cols`, `rows * cols` overflows or exceeds `u32.MAX`, or a required size is out of range;
+`edt`, `label8`, `label_regions`, `label_sum`, `uniform_filter`, `gaussian_filter` and `bilinear` fail with `raster.BadShape` when a buffer's
+length is not `rows * cols` (or `count` for label outputs), `rows * cols` overflows or exceeds `u32.MAX`, or a required size is out of range;
 empty grids with empty buffers return at once. With no zero cell, `edt` writes `+inf` distances and `raster.NONE`
 indices where SciPy 1.17.1 returns distances to an implicit cell at row -1, column 0.
 
@@ -70,6 +70,18 @@ sample fail with `raster.BadShape`. Any NaN in percentile input returns NaN like
 `nanpercentile`), and bilinear uses SciPy's constant border (`0.0` outside the grid or for non-finite
 coordinates, like `cval`; clamping coordinates first gives SciPy's `mode="nearest"`), while NaN or infinite cells
 propagate through zero-weight corners as NaN.
+
+`label_regions` and `label_sum` take the `i32` labels written by `label8` (row-major, north row first) plus the
+label `count` and write one entry per label `1..=count` into caller buffers; label `0` is background and ignored.
+`label_regions` writes `raster.Region` entries with cell count and zero-based half-open bounds
+`first_row..end_row` and `first_col..end_col` (ends exclusive, matching `scipy.ndimage.find_objects` and
+`np.bincount`); a label with no cells has `raster.Region.empty()`, cells `0` and all bounds `0`. `label_sum`
+writes each label's value sum (`0.0` for a missing label), and a NaN in `values` makes only that label's sum NaN,
+matching `scipy.ndimage.sum`. Both scan once in `O(rows * cols + count)` and fail with
+`raster.BadShape.LabelOutOfRange { cell, label, count }` when a label is below `0` or above `count`, naming the
+flat cell `cell = row * cols + col`. Their `geo_label_regions` and `geo_label_sum` WebAssembly exports return `0`
+on success and `1` on failure; `geo_label_regions` writes five `u64`s per label (`cells`, `first_row`, `end_row`,
+`first_col`, `end_col`).
 
 Reading a window of a large GeoTIFF without loading the whole file: the caller fetches the header
 prefix, then only the byte ranges of the tiles the window touches.
