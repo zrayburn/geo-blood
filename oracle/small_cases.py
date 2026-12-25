@@ -16,6 +16,7 @@ import shapely
 import tifffile
 from PIL import Image, ImageDraw
 from scipy import ndimage
+from scipy.spatial import cKDTree
 from shapely.geometry import LineString, MultiPoint, MultiPolygon, Point, Polygon, box, mapping
 from shapely.ops import nearest_points
 from skimage.graph import MCP_Geometric
@@ -1675,6 +1676,56 @@ if "vector" in files:
         "priv fn close_rel(got: f64, want: f64) -> bool {\n"
         "    if want == 0.0 { got == 0.0 } else { (got - want).abs() <= 1e-12 * want.abs() }\n"
         "}\n")
+
+
+def record_points(title, pts, queries, unique=False):
+    pts = np.asarray(pts, dtype=np.float64)
+    qs = np.asarray(queries, dtype=np.float64)
+    want_dist, want_scipy_idx = cKDTree(pts).query(qs, k=1)
+    # SciPy supplies the distances. cKDTree promises no order for ties, so the recorded
+    # winning index follows the package rule: the lowest index among equally near points
+    # (numpy.argmin returns the first minimum).
+    want_idx = []
+    for j, q in enumerate(qs):
+        d2 = ((pts - q) ** 2).sum(axis=1)
+        i = int(np.argmin(d2))
+        want_idx.append(i)
+        assert abs(float(want_dist[j]) - float(np.sqrt(d2[i]))) <= 1e-9
+        if unique:
+            assert int(np.count_nonzero(d2 == d2.min())) == 1
+            assert int(want_scipy_idx[j]) == i
+    case("vector", title, [
+        f"let points: Vec<f64> = {lit(pts, 'f64')}",
+        "let index = vector.Points.build(points)?",
+        f"let queries: Vec<f64> = {lit(qs, 'f64')}",
+        f"let want_dist: Vec<f64> = {lit(want_dist, 'f64')}",
+        f"let want_idx: Vec<u64> = {lit(want_idx, 'u64')}",
+        "for q in 0..want_dist.len() {",
+        "    let hit = index.nearest(queries[q * 2], queries[q * 2 + 1])",
+        "    assert (hit.distance - want_dist[q]).abs() <= 1e-9",
+        "    assert hit.point == want_idx[q]",
+        "}",
+    ])
+
+
+point_rng = np.random.default_rng(20261226)
+random_point_set = np.round(point_rng.uniform(0.0, 100.0, (24, 2)), 4)
+random_queries = np.round(point_rng.uniform(-20.0, 120.0, (12, 2)), 4)
+record_points("Points.nearest matches SciPy cKDTree on random points",
+              random_point_set, random_queries, unique=True)
+grid_points = [(float(x), float(y)) for y in range(0, 50, 10) for x in range(0, 40, 10)]
+grid_queries = [(5.0, 5.0), (5.0, 0.0), (0.0, 5.0), (15.0, 5.0), (10.0, 10.0),
+                (25.0, 35.0), (-5.0, -5.0), (35.0, 45.0), (20.0, 20.0), (17.0, 33.0)]
+record_points("Points.nearest matches SciPy cKDTree distances on grid cell ties",
+              grid_points, grid_queries)
+duplicate_points = [(1.0, 1.0), (1.0, 1.0), (3.0, 3.0), (1.0, 1.0), (3.0, 3.0),
+                    (-2.0, 4.0), (3.0, 3.0), (1.0, 1.0), (6.0, -1.0), (1.0, 1.0)]
+duplicate_queries = [(1.0, 1.0), (3.0, 3.0), (2.0, 2.0), (0.0, 0.0), (2.5, 3.0),
+                     (6.0, -1.0), (-1.0, 4.5)]
+record_points("Points.nearest matches SciPy cKDTree distances on duplicates",
+              duplicate_points, duplicate_queries)
+record_points("Points.nearest matches SciPy cKDTree on all equal points",
+              [(2.5, -1.25)] * 8, [(0.0, 0.0), (2.5, -1.25), (9.0, 4.0)])
 
 out = Path(sys.argv[1])
 for pkg, cases in files.items():

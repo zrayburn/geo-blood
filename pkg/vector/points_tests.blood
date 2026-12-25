@@ -1,0 +1,370 @@
+namespace vector.points_tests
+
+priv fn step(state: u64) -> u64 {
+    std.u64.wrapping_add(std.u64.wrapping_mul(state, 6364136223846793005u64), 1442695040888963407u64)
+}
+
+priv fn frac(state: u64) -> f64 {
+    (state >> 11).to_f64() / 9007199254740992.0
+}
+
+/// Brute-force nearest point over ordinary-magnitude coordinates, keeping the lowest index on ties.
+priv fn full_scan(points: [f64], px: f64, py: f64) -> (f64, u64) {
+    let n = points.len() / 2
+    let dx0 = points[0] - px
+    let dy0 = points[1] - py
+    let best_d2 = dx0 * dx0 + dy0 * dy0
+    let best_i: u64 = 0
+    for i in 1..n {
+        let dx = points[i * 2] - px
+        let dy = points[i * 2 + 1] - py
+        let d2 = dx * dx + dy * dy
+        if d2 < best_d2 {
+            best_d2 = d2
+            best_i = i
+        }
+    }
+    (std.f64.sqrt(best_d2), best_i)
+}
+
+/// Exact point lookup, midpoints and duplicates all obey distance and lowest-index ties.
+test "Points.nearest finds the nearest point and breaks ties by index" {
+    let points: Vec<f64> = [0.0, 0.0, 10.0, 0.0, 0.0, 10.0, 10.0, 10.0, 10.0, 0.0]
+    let index = vector.Points.build(points)?
+    let at_origin = index.nearest(0.0, 0.0)
+    assert at_origin.point == 0 && at_origin.distance == 0.0
+    let at_corner = index.nearest(10.0, 10.0)
+    assert at_corner.point == 3 && at_corner.distance == 0.0
+    let between = index.nearest(5.0, 0.0)
+    assert between.point == 0
+    assert (between.distance - 5.0).abs() <= 1e-12
+    let centre = index.nearest(5.0, 5.0)
+    assert centre.point == 0
+    assert (centre.distance - std.f64.sqrt(50.0)).abs() <= 1e-12
+    let duplicate = index.nearest(10.0, 0.0)
+    assert duplicate.point == 1 && duplicate.distance == 0.0
+    let nan = index.nearest(std.f64.NAN, 0.0)
+    assert nan.point == 0 && nan.distance.is_nan()
+    let inf = index.nearest(0.0, std.f64.INFINITY)
+    assert inf.point == 0 && inf.distance.is_nan()
+}
+
+/// A lowest-index tie must win even when the higher-index point is scanned first.
+test "Points.nearest keeps the lowest tie when a higher index is visited first" {
+    let grid: Vec<f64> = [10.0, 10.0, 0.0, 0.0, 100.0, 0.0]
+    let grid_index = vector.Points.build(grid)?
+    let grid_hit = grid_index.nearest(5.0, 5.0)
+    assert grid_hit.point == 0
+    assert (grid_hit.distance - std.f64.sqrt(50.0)).abs() <= 1e-12
+    let line: Vec<f64> = [40.0, 0.0, 0.0, 0.0, 20.0, 0.0]
+    let line_index = vector.Points.build(line)?
+    let line_hit = line_index.nearest(10.0, 0.0)
+    assert line_hit.point == 1
+    assert (line_hit.distance - 10.0).abs() <= 1e-12
+    let core: Vec<f64> = []
+    for r in 0..4u64 {
+        for c in 0..4u64 {
+            core.push(c.to_f64() / 3.0)
+            core.push(r.to_f64() / 3.0)
+        }
+    }
+    core.push(100.0)
+    core.push(0.0)
+    let outside_index = vector.Points.build(core)?
+    let outside_hit = outside_index.nearest(50.5, 0.0)
+    assert outside_hit.point == 3
+    assert (outside_hit.distance - 49.5).abs() <= 1e-9
+}
+
+/// Random sets with some repeated points agree with a full scan in both distance and index.
+test "Points.nearest matches a full scan on random sets and duplicates" {
+    let state: u64 = 0x123456789abcdef0
+    let points: Vec<f64> = []
+    for i in 0..300u64 {
+        state = step(state)
+        let x = -500.0 + frac(state) * 1000.0
+        state = step(state)
+        let y = -500.0 + frac(state) * 1000.0
+        points.push(x)
+        points.push(y)
+        if i % 23 == 0 && i > 0 {
+            points.push(points[(i - 1) * 2])
+            points.push(points[(i - 1) * 2 + 1])
+        }
+    }
+    let index = vector.Points.build(points)?
+    for q in 0..200u64 {
+        state = step(state)
+        let px = -550.0 + frac(state) * 1100.0
+        state = step(state)
+        let py = -550.0 + frac(state) * 1100.0
+        let want = full_scan(points, px, py)
+        let got = index.nearest(px, py)
+        assert got.point == want.1
+        assert (got.distance - want.0).abs() <= 1e-10 * (1.0 + want.0)
+    }
+    // Query exactly at every input point, including duplicate copies.
+    for i in 0..points.len() / 2 {
+        let got = index.nearest(points[i * 2], points[i * 2 + 1])
+        assert got.distance <= 1e-12
+        let want = full_scan(points, points[i * 2], points[i * 2 + 1])
+        assert got.point == want.1
+    }
+}
+
+/// Grid cells tie all the time: every midpoint and cell centre picks the lowest tied index.
+test "Points.nearest matches a full scan on grid cells and duplicate cells" {
+    let points: Vec<f64> = []
+    for r in 0..7u64 {
+        for c in 0..6u64 {
+            points.push(c.to_f64() * 10.0)
+            points.push(r.to_f64() * 10.0)
+        }
+    }
+    let index = vector.Points.build(points)?
+    let queries: Vec<f64> = [
+        5.0, 0.0, 5.0, 5.0, 0.0, 5.0, 25.0, 30.0, 25.0, 60.0,
+        55.0, 30.0, -5.0, -5.0, 70.0, 70.0, 17.5, 23.5, 5.0, 65.0,
+    ]
+    for q in 0..queries.len() / 2 {
+        let px = queries[q * 2]
+        let py = queries[q * 2 + 1]
+        let want = full_scan(points, px, py)
+        let got = index.nearest(px, py)
+        assert got.point == want.1
+        assert (got.distance - want.0).abs() <= 1e-10 * (1.0 + want.0)
+    }
+    let half = index.nearest(5.0, 0.0)
+    assert half.point == 0
+    let centre = index.nearest(5.0, 5.0)
+    assert centre.point == 0
+    let repeated: Vec<f64> = []
+    for i in 0..40u64 {
+        repeated.push((i % 4).to_f64())
+        repeated.push((i % 3).to_f64())
+    }
+    let repeated_index = vector.Points.build(repeated)?
+    for q in 0..24u64 {
+        let px = -1.0 + (q % 7).to_f64() * 1.3
+        let py = -1.0 + (q % 5).to_f64() * 1.1
+        let want = full_scan(repeated, px, py)
+        let got = repeated_index.nearest(px, py)
+        assert got.point == want.1
+        assert (got.distance - want.0).abs() <= 1e-10 * (1.0 + want.0)
+    }
+}
+
+/// Equal points, horizontal and vertical lines, diagonal lines and outliers stay exact.
+test "Points.nearest handles equal points, collinear sets and outliers" {
+    let equal: Vec<f64> = []
+    for i in 0..200u64 {
+        equal.push(3.25)
+        equal.push(-7.5)
+    }
+    let equal_index = vector.Points.build(equal)?
+    let at = equal_index.nearest(3.25, -7.5)
+    assert at.distance == 0.0 && at.point == 0
+    let away = equal_index.nearest(0.0, 0.0)
+    assert away.point == 0
+    assert (away.distance - std.f64.sqrt(3.25 * 3.25 + 7.5 * 7.5)).abs() <= 1e-12
+
+    let row: Vec<f64> = []
+    for i in 0..250u64 {
+        row.push(i.to_f64() * 0.5)
+        row.push(4.0)
+    }
+    let row_index = vector.Points.build(row)?
+    for q in 0..100u64 {
+        let px = -5.0 + q.to_f64() * 1.4
+        let py = -3.0 + (q % 9).to_f64()
+        let want = full_scan(row, px, py)
+        let got = row_index.nearest(px, py)
+        assert got.point == want.1
+        assert (got.distance - want.0).abs() <= 1e-10 * (1.0 + want.0)
+    }
+
+    let column: Vec<f64> = []
+    for i in 0..250u64 {
+        column.push(-2.0)
+        column.push(i.to_f64() * 0.25)
+    }
+    let column_index = vector.Points.build(column)?
+    for q in 0..80u64 {
+        let px = -10.0 + q.to_f64() * 0.3
+        let py = -1.0 + q.to_f64() * 0.9
+        let want = full_scan(column, px, py)
+        let got = column_index.nearest(px, py)
+        assert got.point == want.1
+        assert (got.distance - want.0).abs() <= 1e-10 * (1.0 + want.0)
+    }
+
+    let diagonal: Vec<f64> = []
+    for i in 0..120u64 {
+        diagonal.push(i.to_f64())
+        diagonal.push(i.to_f64() * 2.0 + 1.0)
+    }
+    let diagonal_index = vector.Points.build(diagonal)?
+    for q in 0..80u64 {
+        let px = -10.0 + q.to_f64() * 1.7
+        let py = -20.0 + q.to_f64() * 3.1
+        let want = full_scan(diagonal, px, py)
+        let got = diagonal_index.nearest(px, py)
+        assert got.point == want.1
+        assert (got.distance - want.0).abs() <= 1e-10 * (1.0 + want.0)
+    }
+
+    let outliers: Vec<f64> = []
+    let state: u64 = 0xfeedfacecafebeef
+    for i in 0..180u64 {
+        state = step(state)
+        let x = frac(state)
+        state = step(state)
+        let y = frac(state)
+        outliers.push(x)
+        outliers.push(y)
+    }
+    outliers.push(1.0e6)
+    outliers.push(-2.0e6)
+    outliers.push(-1.0e6)
+    outliers.push(8.0e5)
+    let outlier_index = vector.Points.build(outliers)?
+    let probes: Vec<f64> = [
+        0.5, 0.5, 1.0e6, -2.0e6, -1.0e6, 8.0e5,
+        0.99, 0.02, 0.13, 0.77, -1.0e5, 2.0e5, 3000.0, 0.5,
+    ]
+    for q in 0..probes.len() / 2 {
+        let px = probes[q * 2]
+        let py = probes[q * 2 + 1]
+        let want = full_scan(outliers, px, py)
+        let got = outlier_index.nearest(px, py)
+        assert got.point == want.1
+        assert (got.distance - want.0).abs() <= 1e-10 * (1.0 + want.0)
+    }
+}
+
+/// Near-collinear points and an off-line outlier among a collinear core stay exact.
+test "Points.nearest handles near-collinear sets and off-line outliers" {
+    let near: Vec<f64> = []
+    for i in 0..160u64 {
+        near.push(i.to_f64())
+        near.push(i.to_f64() * 2.0 + 1.0 + if i % 3 == 0 { 1.0e-13 } else { -1.0e-13 })
+    }
+    let near_index = vector.Points.build(near)?
+    for q in 0..70u64 {
+        let px = -20.0 + q.to_f64() * 2.7
+        let py = -30.0 + q.to_f64() * 5.3
+        let want = full_scan(near, px, py)
+        let got = near_index.nearest(px, py)
+        assert got.point == want.1
+        assert (got.distance - want.0).abs() <= 1e-10 * (1.0 + want.0)
+    }
+    let line: Vec<f64> = []
+    for i in 0..150u64 {
+        line.push(i.to_f64())
+        line.push(i.to_f64() * 0.5 + 2.0)
+    }
+    line.push(40.0)
+    line.push(-1000.0)
+    let line_index = vector.Points.build(line)?
+    let probes: Vec<f64> = [40.0, -1000.0, 75.0, 39.5, 20.0, 500.0, -10.0, -10.0, 200.0, 120.0]
+    for q in 0..probes.len() / 2 {
+        let px = probes[q * 2]
+        let py = probes[q * 2 + 1]
+        let want = full_scan(line, px, py)
+        let got = line_index.nearest(px, py)
+        assert got.point == want.1
+        assert (got.distance - want.0).abs() <= 1e-10 * (1.0 + want.0)
+    }
+}
+
+/// One-ulp collinear separations must not be pruned by rounded projection bounds.
+test "Points.nearest keeps collinear points within projection rounding" {
+    let ulp_line: Vec<f64> = [
+        0.0, 0.0,
+        1.000000000000002, 2.000000000000004,
+        1.0000000000000022, 2.0000000000000044,
+    ]
+    let ulp_index = vector.Points.build(ulp_line)?
+    let px = 1.0000000000000027
+    let py = 2.000000000000004
+    let want = full_scan(ulp_line, px, py)
+    let got = ulp_index.nearest(px, py)
+    assert got.point == 2
+    assert got.point == want.1
+    assert (got.distance - want.0).abs() <= 1.0e-24
+    let cluster: Vec<f64> = [
+        0.0, 0.0,
+        1000000.0, 2000000.0,
+        1000000.0000000002, 2000000.0000000005,
+    ]
+    let cluster_index = vector.Points.build(cluster)?
+    let cpx = 1000000.0000000005
+    let cpy = 2000000.000000001
+    let cwant = full_scan(cluster, cpx, cpy)
+    let cgot = cluster_index.nearest(cpx, cpy)
+    assert cgot.point == 2
+    assert cgot.point == cwant.1
+    assert (cgot.distance - cwant.0).abs() <= 1.0e-18
+}
+
+/// Distances stay finite and accurate at huge coordinates and do not underflow when tiny.
+test "Points.nearest keeps tiny distances at huge and tiny scales" {
+    let huge: Vec<f64> = [1.0e200, 0.0, 1.0e200, 2.0, 1.0e200, 5.0]
+    let huge_index = vector.Points.build(huge)?
+    let near = huge_index.nearest(1.0e200, 0.25)
+    assert near.point == 0
+    assert (near.distance - 0.25).abs() <= 1e-12
+    let tie = huge_index.nearest(1.0e200, 1.0)
+    assert tie.point == 0 && (tie.distance - 1.0).abs() <= 1e-12
+    let far = huge_index.nearest(0.0, 0.0)
+    assert far.point == 0
+    assert far.distance.is_finite()
+    assert (far.distance - 1.0e200).abs() <= 1.0e190
+    let opposite: Vec<f64> = [-1.0e308, 0.0, 1.0e308, 0.0]
+    let opposite_index = vector.Points.build(opposite)?
+    let both = opposite_index.nearest(0.0, 0.0)
+    assert both.point == 0
+    assert both.distance.is_finite()
+    assert (both.distance - 1.0e308).abs() <= 1.0e298
+    let closer_right = opposite_index.nearest(1.0e307, 0.0)
+    assert closer_right.point == 1
+    assert (closer_right.distance - 9.0e307).abs() <= 1.0e298
+    let closer_left = opposite_index.nearest(-1.0e307, 0.0)
+    assert closer_left.point == 0
+    assert (closer_left.distance - 9.0e307).abs() <= 1.0e298
+    let diagonal: Vec<f64> = [0.0, 0.0, 1.0e308, 1.0e308, 1.6e308, 1.6e308]
+    let diagonal_index = vector.Points.build(diagonal)?
+    let inner = diagonal_index.nearest(1.28e308, 1.28e308)
+    assert inner.point == 1
+    assert (inner.distance - std.f64.sqrt(2.0) * 2.8e307).abs() <= 1.0e298
+    let tiny: Vec<f64> = [0.0, 0.0, 1.0e-200, 0.0]
+    let tiny_index = vector.Points.build(tiny)?
+    let small = tiny_index.nearest(0.0, 1.0e-200)
+    assert small.point == 0
+    assert (small.distance - 1.0e-200).abs() <= 1.0e-210
+    let tiny_off: Vec<f64> = [1.0, 1.0e-200, 2.0, 1.0e-200]
+    let tiny_off_index = vector.Points.build(tiny_off)?
+    let tiny_hit = tiny_off_index.nearest(1.5, 0.0)
+    assert tiny_hit.point == 0
+    assert (tiny_hit.distance - std.f64.sqrt(0.25 + 1.0e-400)).abs() <= 1e-12
+}
+
+/// Build validates once with typed errors, never a trap.
+test "Points.build rejects bad input" {
+    let odd = try { vector.Points.build([0.0, 0.0, 1.0])?; 0u32 } catch {
+        vector.BadInput.OddCoordinates { got } => got.to_u32(), _ => ?
+    }
+    assert odd == 3
+    let empty = try { vector.Points.build([])?; false } catch {
+        vector.BadInput.Empty {} => true, _ => ?
+    }
+    assert empty
+    let nan = try { vector.Points.build([0.0, std.f64.NAN])?; false } catch {
+        vector.BadInput.NonFinite {} => true, _ => ?
+    }
+    assert nan
+    let inf = try { vector.Points.build([std.f64.INFINITY, 0.0, 1.0, 1.0])?; false } catch {
+        vector.BadInput.NonFinite {} => true, _ => ?
+    }
+    assert inf
+}

@@ -1,5 +1,6 @@
-/// Vector geometry over flat coordinate slices: nearest line, Douglas-Peucker simplification and
-/// the minimum-area rotated rectangle. Coordinates are x, y pairs in caller units.
+/// Vector geometry over flat coordinate slices: nearest line, nearest point of a point set,
+/// Douglas-Peucker simplification and the minimum-area rotated rectangle. Coordinates are x, y
+/// pairs in caller units.
 namespace vector
 
 /// Why a vector operation refused its input.

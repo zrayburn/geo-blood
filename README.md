@@ -27,7 +27,7 @@ non-finite cell sizes) follow each kernel's doc comment.
 | `morphology` | Binary dilate, erode, open, close and fill holes; rectangular min/max and grey opening | SciPy 1.17.1 |
 | `skeleton` | Binary-mask thinning to one-cell-wide lines | scikit-image 0.26.0 |
 | `outline` | Polygon rings around the nonzero cells of a mask, with holes and islands | Shapely 2.2.0 |
-| `vector` | Nearest line, principal axis and 2x2 eigenvectors, Douglas-Peucker simplification and minimum-area rotated rectangle over coordinate slices | Shapely 2.2.0 (nearest and rectangle 1e-9, simplify 1e-12), NumPy 2.4.6 (eigh2 and principal_axis 1e-12 relative) |
+| `vector` | Nearest line, nearest point of a point set, principal axis and 2x2 eigenvectors, Douglas-Peucker simplification and minimum-area rotated rectangle over coordinate slices | Shapely 2.2.0 (nearest line and rectangle 1e-9, simplify 1e-12), NumPy 2.4.6 (eigh2 and principal_axis 1e-12 relative), SciPy 1.17.1 (`cKDTree` distances) |
 | `wasm` | WebAssembly exports for all of the above | |
 
 `geotiff.Tiff.position` distinguishes missing placement (`.Missing`), a north-up placement including one at
@@ -125,6 +125,8 @@ cells and UTM-sized coordinates. The `geo_eigh2` WebAssembly export writes four 
 `large`, `axis_x`, `axis_y`) and `geo_principal_axis` writes eight (`center_x`, `center_y`,
 `axis_x`, `axis_y`, `variance_small`, `variance_large`, `min_projection`, `max_projection`); both
 return `0` on success and `1` on failure.
+
+`vector.Points.build(points)` builds a reusable nearest-point index over flat `[x, y, ...]` coordinates, and `nearest(x, y)` returns `PointNearest { distance, point }` in the style of `vector.Lines`. Ties always go to the lowest index, whereas `scipy.spatial.cKDTree.query` promises no order for ties. Build fails with `vector.BadInput` for odd, empty, NaN or infinite coordinates; a NaN or infinite query returns distance `NaN` and point 0. Recorded cases match SciPy 1.17.1 `cKDTree` distances within `1e-9`. The WebAssembly batch export `geo_nearest_point_batch` builds the index once for many queries and writes `dist[i]` and `idx[i]` for each.
 
 ## Develop
 

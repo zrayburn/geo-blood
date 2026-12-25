@@ -487,6 +487,44 @@ pub fn x_polygon_locate_batch(
     }
 }
 
+/// Batch nearest-point queries: many flat `[x, y]` queries against one point set. Validation
+/// and index construction happen once. Returns 0 on success and writes `dist[i]` and `idx[i]`
+/// for each query; returns `0xffff_ffff` for an odd or non-finite query list, malformed
+/// points, or output buffers shorter than the query count.
+@export("geo_nearest_point_batch")
+pub fn x_nearest_point_batch(
+    queries: [f64],
+    points: [f64],
+    mut dist: [f64],
+    mut idx: [u32],
+) -> u32 {
+    if queries.len() % 2 != 0 { return 0xffff_ffffu32 }
+    let n = queries.len() / 2
+    if dist.len() < n || idx.len() < n { return 0xffff_ffffu32 }
+    for i in 0..queries.len() {
+        if !queries[i].is_finite() { return 0xffff_ffffu32 }
+    }
+    try {
+        let index = vector.Points.build(points)?
+        for i in 0..n {
+            let hit = index.nearest(queries[i * 2], queries[i * 2 + 1])
+            dist[i] = hit.distance
+            idx[i] = hit.point.to_u32()
+        }
+        0u32
+    } catch {
+        vector.BadInput.Empty {}
+        | vector.BadInput.OddCoordinates { .. }
+        | vector.BadInput.NoLines {}
+        | vector.BadInput.BadStarts { .. }
+        | vector.BadInput.TooFewVertices { .. }
+        | vector.BadInput.BufferTooSmall { .. }
+        | vector.BadInput.BadTolerance {}
+        | vector.BadInput.NonFinite {}
+        => 0xffff_ffffu32
+    }
+}
+
 @export("geo_simplify")
 pub fn x_simplify(line: [f64], tolerance: f64, mut out: [f64]) -> u32 {
     try { vector.simplify(line, tolerance, mut out)?.to_u32() } catch {
@@ -664,6 +702,7 @@ pub fn root(flag: u32) -> u32 {
         let pl: [u8; 1] = [0u8]
         let pi: [u32; 1] = [0u32]
         let _ = x_polygon_locate_batch(q, q, st, st, mut pl, mut pi)
+        let _ = x_nearest_point_batch(q, q, mut qd, mut u)
         let _ = x_simplify(q, 0.0, mut d)
         let _ = x_min_rotated_rect(q, mut d)
         let oc: [i64; 1] = [0i64]
