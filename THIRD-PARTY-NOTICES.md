@@ -392,10 +392,12 @@ or constants:
   exact implementation) and `src/mlfn.cpp`. It uses the published Krueger series
   coefficients with an independent Clenshaw recurrence.
 - `pkg/polygon` and `pkg/geojson`: compared with GEOS 3.14.1
-  `src/algorithm/CGAlgorithmsDD.cpp` and `src/algorithm/RobustDeterminant.cpp`;
-  `polygon` holds the shared exact orientation helper and point-in-polygon scan,
-  and `geojson` the scanline rasteriser. Both use published Shewchuk exact
-  arithmetic and independent Blood code.
+  `src/algorithm/CGAlgorithmsDD.cpp`, `src/algorithm/RobustDeterminant.cpp`,
+  line intersection and polygon area results (via Shapely 2.2.0);
+  `polygon` holds the shared exact orientation helper, point-in-polygon scan,
+  segment splitting and scan-line area measurement, and `geojson` the scanline
+  rasteriser. Both use published Shewchuk exact arithmetic and independent Blood
+  code.
 - `pkg/geotiff`: original TIFF/GeoTIFF parser; no code, tables or constants from
   tifffile 2026.3.3 (format tags and constants come from the TIFF/GeoTIFF specs).
 - `pkg/wasm`: original wrappers around the workspace packages.
