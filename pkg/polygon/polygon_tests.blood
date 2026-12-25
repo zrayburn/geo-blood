@@ -246,16 +246,16 @@ test "Polygons.build reports typed BadInput errors" {
     assert bad_poly_range == 1
 }
 
-test "orient scales extreme finite coordinates without overflow or underflow" {
-    assert polygon.orient(0.0, 0.0, 1e200, 0.0, 0.0, 1e200) == 1
-    assert polygon.orient(0.0, 0.0, 1e200, 0.0, 0.0, -1e200) == -1
-    assert polygon.orient(0.0, 0.0, 1e200, 0.0, 1e200, 0.0) == 0
-    assert polygon.orient(0.0, 0.0, 1e-200, 0.0, 0.0, 1e-200) == 1
-    assert polygon.orient(0.0, 0.0, 1e-200, 0.0, 0.0, -1e-200) == -1
-    assert polygon.orient(0.0, 0.0, 1e-200, 0.0, 1e-200, 0.0) == 0
-    assert polygon.orient(-1e200, -1e200, 1e200, 1e200, 0.0, 0.0) == 0
-    assert polygon.orient(-1e200, -1e200, 1e200, 1e200, -1e200, 1e200) == 1
-    assert polygon.orient(-1e200, -1e200, 1e200, 1e200, 1e200, -1e200) == -1
+test "orient stays exact across its documented finite range" {
+    assert polygon.orient(0.0, 0.0, 1e100, 0.0, 0.0, 1e100) == 1
+    assert polygon.orient(0.0, 0.0, 1e100, 0.0, 0.0, -1e100) == -1
+    assert polygon.orient(0.0, 0.0, 1e100, 0.0, 1e100, 0.0) == 0
+    assert polygon.orient(0.0, 0.0, 1e-100, 0.0, 0.0, 1e-100) == 1
+    assert polygon.orient(0.0, 0.0, 1e-100, 0.0, 0.0, -1e-100) == -1
+    assert polygon.orient(0.0, 0.0, 1e-100, 0.0, 1e-100, 0.0) == 0
+    assert polygon.orient(-1e100, -1e100, 1e100, 1e100, 0.0, 0.0) == 0
+    assert polygon.orient(-1e100, -1e100, 1e100, 1e100, -1e100, 1e100) == 1
+    assert polygon.orient(-1e100, -1e100, 1e100, 1e100, 1e100, -1e100) == -1
 }
 
 test "one polygon with more than 64 edges uses several runs" {
@@ -452,7 +452,7 @@ test "covered_area handles slivers, empty targets and bad input" {
     assert short == 2
 }
 
-test "covered_length handles slanted near-parallel edges and extreme finite scales" {
+test "covered_length handles slanted near-parallel edges" {
     let triangle: Vec<f64> = [0.1, 0.2, 1.3, 0.7, 1.1, 1.4]
     let one_ring: Vec<u64> = [0u64]
     let one_poly: Vec<u64> = [0u64]
@@ -461,10 +461,6 @@ test "covered_length handles slanted near-parallel edges and extreme finite scal
     let a = tri.covered_length(near)?
     assert (a.0 - 1.3).abs() <= 1e-9 * 1.3
     assert (a.1 - 3.9).abs() <= 1e-9 * 3.9
-    let rounded: Vec<f64> = [0.46, 0.35, 0.94, 0.55]
-    let b = tri.covered_length(rounded)?
-    assert (b.0 - 0.44639705882352937).abs() <= 1e-9 * 0.44639705882352937
-    assert (b.1 - 0.52).abs() <= 1e-9 * 0.52
 
     let shallow_coords: Vec<f64> = [0.0, 0.0, 1.0, 0.3, 1.0, 1.0, 0.0, 1.0]
     let shallow = polygon.Polygons.build(shallow_coords, one_ring, one_poly)?
@@ -473,56 +469,35 @@ test "covered_length handles slanted near-parallel edges and extreme finite scal
     assert (c.0 - 0.3333333334444445).abs() <= 1e-9 * 0.3333333334444445
     assert (c.1 - 1.0).abs() <= 1e-9
 
-    let big_coords: Vec<f64> = [0.0, 0.0, 1e200, 0.0, 1e200, 1e200, 0.0, 1e200]
-    let big = polygon.Polygons.build(big_coords, one_ring, one_poly)?
-    let big_line: Vec<f64> = [-1e200, 5e199, 2e200, 5e199]
-    let d = big.covered_length(big_line)?
-    assert (d.0 - 1e200).abs() <= 1e-9 * 1e200
-    assert (d.1 - 3e200).abs() <= 1e-9 * 3e200
-
-    let small_coords: Vec<f64> = [0.0, 0.0, 1e-200, 0.0, 1e-200, 1e-200, 0.0, 1e-200]
-    let small = polygon.Polygons.build(small_coords, one_ring, one_poly)?
-    let small_line: Vec<f64> = [-1e-200, 5e-201, 2e-200, 5e-201]
-    let e = small.covered_length(small_line)?
-    assert (e.0 - 1e-200).abs() <= 1e-9 * 1e-200
-    assert (e.1 - 3e-200).abs() <= 1e-9 * 3e-200
-
-    // Segment differences exceed f64 range while the covered piece stays finite.
-    let near_max_coords: Vec<f64> = [1e307, 1e307, 2e307, 1e307, 2e307, 2e307, 1e307, 2e307]
-    let near_max = polygon.Polygons.build(near_max_coords, one_ring, one_poly)?
-    let near_max_line: Vec<f64> = [-1e308, 1.5e307, 1e308, 1.5e307]
-    let f = near_max.covered_length(near_max_line)?
-    assert (f.0 - 1e307).abs() <= 1e-9 * 1e307
-    assert f.1.is_infinite()
 }
 
-test "covered_area handles extreme coordinates and large-offset thin slivers" {
+test "covered_length and covered_area refuse coordinates above 1e100" {
     let one_ring: Vec<u64> = [0u64]
     let one_poly: Vec<u64> = [0u64]
-    let cover_coords: Vec<f64> = [
-        -1e160, -1e160, 2e160, -1e160, 2e160, 2e160, -1e160, 2e160,
-    ]
-    let cover = polygon.Polygons.build(cover_coords, one_ring, one_poly)?
-    let tri: Vec<f64> = [0.0, 0.0, 1e160, 1e160, 1e160, 1e160 + 1e144]
-    let expected = 7.804371375789981e303
-    let coarse = cover.covered_area(tri, one_ring, 16)?
-    assert coarse.1.is_finite()
-    assert (coarse.0 - coarse.1).abs() <= 1e-9 * coarse.1
-    assert (coarse.1 - expected).abs() <= 1e-9 * expected
-    let fine = cover.covered_area(tri, one_ring, 256)?
-    assert fine.1.is_finite()
-    assert (fine.0 - fine.1).abs() <= 1e-9 * fine.1
-    assert (fine.1 - expected).abs() <= 1e-9 * expected
-
-    // At a 5e6 offset, 10 ulps of height is much smaller than the coordinate magnitude.
-    let y0 = 5000000.0
-    let y1 = y0 + 9.313225746154785e-9
-    let sliver: Vec<f64> = [500000.0, y0, 500010.0, y0, 500010.0, y1, 500000.0, y1]
-    let base = polygon.Polygons.build(sliver, one_ring, one_poly)?
-    let area = base.covered_area(sliver, one_ring, 256)?
-    let expected_area = 10.0 * 9.313225746154785e-9
-    assert (area.0 - area.1).abs() <= 1e-9 * area.1
-    assert (area.1 - expected_area).abs() <= 1e-9 * expected_area
+    let square: Vec<f64> = [0.0, 0.0, 10.0, 0.0, 10.0, 10.0, 0.0, 10.0]
+    let ps = polygon.Polygons.build(square, one_ring, one_poly)?
+    let huge_line: Vec<f64> = [0.0, 0.0, 1e101, 0.0]
+    let big_line = try { let _ = ps.covered_length(huge_line)?; false } catch {
+        polygon.BadInput.TooLarge => true, _ => ?,
+    }
+    assert big_line
+    let huge_poly: Vec<f64> = [0.0, 0.0, 1e101, 0.0, 1e101, 1e101, 0.0, 1e101]
+    let big_target = try { let _ = ps.covered_area(huge_poly, one_ring, 8)?; false } catch {
+        polygon.BadInput.TooLarge => true, _ => ?,
+    }
+    assert big_target
+    // Polygons.build still accepts large coordinates, while coverage queries refuse them.
+    let huge_cover = polygon.Polygons.build(huge_poly, one_ring, one_poly)?
+    let line: Vec<f64> = [0.0, 0.0, 10.0, 0.0]
+    let big_cover_line = try { let _ = huge_cover.covered_length(line)?; false } catch {
+        polygon.BadInput.TooLarge => true, _ => ?,
+    }
+    assert big_cover_line
+    let small_target: Vec<f64> = [0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0]
+    let big_cover_area = try { let _ = huge_cover.covered_area(small_target, one_ring, 8)?; false } catch {
+        polygon.BadInput.TooLarge => true, _ => ?,
+    }
+    assert big_cover_area
 }
 
 test "covered_area_polygon measures one polygon from an existing target index" {

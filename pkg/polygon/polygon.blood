@@ -24,6 +24,8 @@ pub enum BadInput {
     ShortRing { ring: u64, points: u64 },
     /// The polygon start at index `polygon` was out of range, did not start at 0, or did not increase.
     BadPolygons { polygon: u64 },
+    /// A coordinate used by `covered_length` or `covered_area` had absolute value above `1e100`.
+    TooLarge,
     /// `covered_area` was given zero scan lines.
     NoScanLines,
 }
@@ -81,319 +83,51 @@ fn product_parts(a: f64, b: f64) -> (f64, f64) {
     (p, std.f64.fma(a, b, -p))
 }
 
-/// Double-double value: `hi + lo` with `lo` carrying the next ~53 bits.
-@derive(Copy, Eq, Ord)
-priv struct Dd { hi: f64, lo: f64 }
-
-@inline
-priv fn dd(x: f64) -> Dd {
-    Dd { hi: x, lo: 0.0 }
-}
-
-@inline
-priv fn dd_add(a: Dd, b: Dd) -> Dd {
-    let s = two_sum(a.hi, b.hi)
-    let t = two_sum(a.lo, b.lo)
-    let p = two_sum(s.0, s.1 + t.0)
-    let r = two_sum(p.0, p.1 + t.1)
-    Dd { hi: r.0, lo: r.1 }
-}
-
-@inline
-priv fn dd_neg(a: Dd) -> Dd {
-    Dd { hi: -a.hi, lo: -a.lo }
-}
-
-@inline
-priv fn dd_sub(a: Dd, b: Dd) -> Dd {
-    dd_add(a, dd_neg(b))
-}
-
-@inline
-priv fn dd_diff_f64(a: f64, b: f64) -> Dd {
-    let d = two_sum(a, -b)
-    Dd { hi: d.0, lo: d.1 }
-}
-
-@inline
-priv fn dd_mul(a: Dd, b: Dd) -> Dd {
-    let p = product_parts(a.hi, b.hi)
-    let cross = a.hi * b.lo + a.lo * b.hi
-    let r = two_sum(p.0, p.1 + cross)
-    Dd { hi: r.0, lo: r.1 }
-}
-
-@inline
-priv fn dd_div(a: Dd, b: Dd) -> Dd {
-    let q1 = a.hi / b.hi
-    let r1 = dd_sub(a, dd_mul(dd(q1), b))
-    let q2 = r1.hi / b.hi
-    let q = dd_add(dd(q1), dd(q2))
-    let r2 = dd_sub(a, dd_mul(q, b))
-    let q3 = r2.hi / b.hi
-    dd_add(q, dd(q3))
-}
-
-@inline
-priv fn dd_lt(a: Dd, b: Dd) -> bool {
-    a.hi < b.hi || (a.hi == b.hi && a.lo < b.lo)
-}
-
-@inline
-priv fn dd_le(a: Dd, b: Dd) -> bool {
-    a.hi < b.hi || (a.hi == b.hi && a.lo <= b.lo)
-}
-
-@inline
-priv fn dd_to_f64(a: Dd) -> f64 {
-    a.hi + a.lo
-}
-
-/// High-precision value of the exact sum of up to 32 finite terms via a non-overlapping
-/// expansion. Used after scaling coordinates by a power of two so products stay normal.
-fn expansion_value(terms: [f64]) -> f64 {
-    let e: [f64; 32] = [0.0f64; 32]
-    let n: u64 = 0
-    for term in terms {
-        let q = term
-        let i: u64 = 0
-        while i < n {
-            let (s, err) = two_sum(q, e[i])
-            q = s
-            e[i] = err
-            i += 1
-        }
-        e[n] = q
-        n += 1
+/// Exact orientation sign of P against the directed line AB: `1` for left, `-1` for right, and
+/// `0` when the three points are exactly collinear. Coordinates are in caller units. The fast
+/// error bound avoids expansion arithmetic away from the edge; near-edge and on-edge points use
+/// exact expansion arithmetic, so the side of an edge is decided without rounding. All six
+/// coordinates must be finite, with nonzero magnitudes between `1e-140` and `1e140` so products
+/// and rounding errors stay normal; with NaN, infinite or more extreme finite input the sign is
+/// unspecified.
+pub fn orient(ax: f64, ay: f64, bx: f64, by: f64, px: f64, py: f64) -> i32 {
+    let left = (bx - ax) * (py - ay)
+    let right = (by - ay) * (px - ax)
+    let det = left - right
+    let sum = std.f64.abs(left) + std.f64.abs(right)
+    if std.f64.abs(det) > 8.0 * std.f64.EPSILON * sum {
+        if det > 0.0 { return 1 }
+        return -1
     }
-    let v: f64 = 0.0
-    for i in 0..n { v += e[i] }
-    v
-}
-
-/// Exact value (to f64 precision) of orientation P against directed line AB, for coordinates
-/// already scaled so products neither overflow nor underflow.
-fn orient_value_scaled(ax: f64, ay: f64, bx: f64, by: f64, px: f64, py: f64) -> f64 {
     let (p1, e1) = product_parts(bx, py)
     let (p2, e2) = product_parts(by, px)
     let (p3, e3) = product_parts(by, ax)
     let (p4, e4) = product_parts(bx, ay)
     let (p5, e5) = product_parts(ay, px)
     let (p6, e6) = product_parts(ax, py)
-    expansion_value([p1, e1, -p2, -e2, p3, e3, -p4, -e4, p5, e5, -p6, -e6])
-}
-
-/// Exact value (to f64 precision) of cross(B - A, D - C) for coordinates already scaled so
-/// products neither overflow nor underflow. Written as products of absolute coordinates so
-/// subtracting close scaled coordinates cannot lose bits before cancellation.
-fn cross_dirs_value_scaled(
-    ax: f64, ay: f64, bx: f64, by: f64,
-    cx: f64, cy: f64, dx: f64, dy: f64,
-) -> f64 {
-    let (p1, e1) = product_parts(bx, dy)
-    let (p2, e2) = product_parts(bx, cy)
-    let (p3, e3) = product_parts(by, dx)
-    let (p4, e4) = product_parts(by, cx)
-    let (p5, e5) = product_parts(ay, dx)
-    let (p6, e6) = product_parts(ay, cx)
-    let (p7, e7) = product_parts(ax, dy)
-    let (p8, e8) = product_parts(ax, cy)
-    expansion_value([
-        p1, e1, -p2, -e2, -p7, -e7, p8, e8,
-        -p3, -e3, p4, e4, p5, e5, -p6, -e6,
-    ])
-}
-
-priv const MIN_NORMAL: f64 = 2.2250738585072014e-308
-
-/// Power-of-two exponent of the divisor near `m`.
-@inline
-priv fn scale_exp(m: f64) -> i64 {
-    let exp = (std.f64.to_bits(m) >> 52) & 0x7ffu64
-    if exp == 0 { -1022 } else { exp.to_i64() - 1023 }
-}
-
-/// Power of two at `exp`, for `-1022 <= exp <= 1023`.
-@inline
-priv fn pow2_scale(exp: i64) -> f64 {
-    let biased = if exp < -1022 { 1 } else { exp + 1023 }
-    std.f64.from_bits(biased.to_u64() << 52)
-}
-
-/// Multiplies a finite value by `2^exp`, splitting exponents that fall outside the range of
-/// `pow2_scale` so subnormal results and overflows round naturally.
-@inline
-priv fn mul_pow2(x: f64, exp: i64) -> f64 {
-    if x == 0.0 { return 0.0 }
-    if exp > 1023 {
-        let hi = exp - 1023
-        if hi <= 1023 {
-            return (x * pow2_scale(hi)) * pow2_scale(1023)
-        }
-        return std.f64.INFINITY
-    }
-    if exp < -1022 {
-        let rem = exp + 1022
-        if rem >= -1022 {
-            return (x * pow2_scale(rem)) * pow2_scale(-1022)
-        }
-        let rem2 = exp + 2044
-        if rem2 >= -1022 {
-            return ((x * pow2_scale(rem2)) * pow2_scale(-1022)) * pow2_scale(-1022)
-        }
-        return 0.0
-    }
-    x * pow2_scale(exp)
-}
-
-@inline
-priv fn max_abs6(a: f64, b: f64, c: f64, d: f64, e: f64, f: f64) -> f64 {
-    let m = a.abs()
-    if b.abs() > m { m = b.abs() }
-    if c.abs() > m { m = c.abs() }
-    if d.abs() > m { m = d.abs() }
-    if e.abs() > m { m = e.abs() }
-    if f.abs() > m { m = f.abs() }
-    m
-}
-
-/// Scaled vector from `(ax, ay)` to `(bx, by)`: returns `(ux, uy, e)` such that the true
-/// difference is `(ux, uy) * 2^e`. Subtracting first keeps tiny differences at huge coordinates
-/// and the overflow fallback keeps opposite huge endpoints finite.
-@inline
-priv fn scaled_delta(ax: f64, ay: f64, bx: f64, by: f64) -> (f64, f64, i64) {
-    let dx = bx - ax
-    let dy = by - ay
-    if dx.is_finite() && dy.is_finite() {
-        let m = dx.abs()
-        let my = dy.abs()
-        if my > m { m = my }
-        if m == 0.0 { return (0.0, 0.0, 0) }
-        let e = scale_exp(m)
-        let s = pow2_scale(e)
-        return (dx / s, dy / s, e)
-    }
-    let m0 = max_abs6(ax, ay, bx, by, 0.0, 0.0)
-    if m0 == 0.0 { return (0.0, 0.0, 0) }
-    let e0 = scale_exp(m0)
-    let s0 = pow2_scale(e0)
-    let fx = bx / s0 - ax / s0
-    let fy = by / s0 - ay / s0
-    let m1 = fx.abs()
-    let m1y = fy.abs()
-    if m1y > m1 { m1 = m1y }
-    if m1 == 0.0 { return (0.0, 0.0, 0) }
-    let e1 = scale_exp(m1)
-    let s1 = pow2_scale(e1)
-    (fx / s1, fy / s1, e0 + e1)
-}
-
-/// Point at parameter `t` along segment a-b, using scaled endpoint interpolation if the direct
-/// direction overflows or would leave finite range.
-@inline
-priv fn point_on_segment(ax: f64, ay: f64, bx: f64, by: f64, t: f64) -> (f64, f64) {
-    let dx = bx - ax
-    let dy = by - ay
-    if dx.is_finite() && dy.is_finite() {
-        let x = ax + t * dx
-        let y = ay + t * dy
-        if x.is_finite() && y.is_finite() { return (x, y) }
-    }
-    let m0 = max_abs6(ax, ay, bx, by, 0.0, 0.0)
-    if m0 == 0.0 { return (0.0, 0.0) }
-    let e = scale_exp(m0)
-    let s = pow2_scale(e)
-    let x = (1.0 - t) * (ax / s) + t * (bx / s)
-    let y = (1.0 - t) * (ay / s) + t * (by / s)
-    (mul_pow2(x, e), mul_pow2(y, e))
-}
-
-/// Next representable f64 strictly below finite `x`.
-@inline
-priv fn next_down(x: f64) -> f64 {
-    if x == 0.0 { return -std.f64.MIN_POSITIVE }
-    let bits = std.f64.to_bits(x)
-    if x > 0.0 { std.f64.from_bits(bits - 1) } else { std.f64.from_bits(bits + 1) }
-}
-
-/// X coordinate where horizontal line `y` meets non-horizontal edge a-b as a double-double,
-/// avoiding overflow in interpolation products and preserving sub-ulp interval widths.
-fn crossing_x(ax: f64, ay: f64, bx: f64, by: f64, y: f64) -> Dd {
-    let dy = by - ay
-    let t = if dy.is_finite() {
-        dd_div(dd_diff_f64(y, ay), dd_diff_f64(by, ay))
-    } else {
-        let m = max_abs6(ay, by, y, 0.0, 0.0, 0.0)
-        if m == 0.0 {
-            dd(0.0)
-        } else {
-            let s = pow2_scale(scale_exp(m))
-            dd_div(dd_diff_f64(y / s, ay / s), dd_diff_f64(by / s, ay / s))
-        }
-    }
-    let dx = bx - ax
-    if dx.is_finite() {
-        let x = dd_add(dd(ax), dd_mul(t, dd_diff_f64(bx, ax)))
-        if x.hi.is_finite() && x.lo.is_finite() { return x }
-    }
-    let mx = if ax.abs() > bx.abs() { ax.abs() } else { bx.abs() }
-    if mx == 0.0 { return dd(0.0) }
-    let e = scale_exp(mx)
-    let s = pow2_scale(e)
-    let one_minus_t = dd_sub(dd(1.0), t)
-    let sx = dd_add(
-        dd_mul(one_minus_t, dd(ax / s)),
-        dd_mul(t, dd(bx / s)),
-    )
-    Dd { hi: mul_pow2(sx.hi, e), lo: mul_pow2(sx.lo, e) }
-}
-
-/// Exact orientation sign of P against the directed line AB: `1` for left, `-1` for right, and
-/// `0` when the three points are exactly collinear. Coordinates are in caller units. The fast
-/// error bound avoids expansion arithmetic away from the edge; near-edge and on-edge points use
-/// exact expansion arithmetic, so the side of an edge is decided without rounding. For extreme
-/// coordinates the exact path scales all six coordinates by one power of two before expanding
-/// products, so magnitudes such as `1e200` or `1e-200` neither overflow nor underflow. The sign
-/// is exact for all finite coordinates whose nonzero magnitudes span at most `2^400` (after
-/// scaling, both products and their rounding errors stay normal); with NaN or infinite input the
-/// sign is unspecified.
-pub fn orient(ax: f64, ay: f64, bx: f64, by: f64, px: f64, py: f64) -> i32 {
-    let left = (bx - ax) * (py - ay)
-    let right = (by - ay) * (px - ax)
-    let det = left - right
-    let sum = std.f64.abs(left) + std.f64.abs(right)
-    if sum >= MIN_NORMAL && std.f64.abs(det) > 8.0 * std.f64.EPSILON * sum {
-        if det > 0.0 { return 1 }
-        return -1
-    }
-    let m = max_abs6(ax, ay, bx, by, px, py)
-    if !m.is_finite() || m == 0.0 { return 0 }
-    let s = pow2_scale(scale_exp(m))
-    let sax = ax / s
-    let say = ay / s
-    let sbx = bx / s
-    let sby = by / s
-    let spx = px / s
-    let spy = py / s
-    let (p1, e1) = product_parts(sbx, spy)
-    let (p2, e2) = product_parts(sby, spx)
-    let (p3, e3) = product_parts(sby, sax)
-    let (p4, e4) = product_parts(sbx, say)
-    let (p5, e5) = product_parts(say, spx)
-    let (p6, e6) = product_parts(sax, spy)
     exact_sum_sign([p1, e1, -p2, -e2, p3, e3, -p4, -e4, p5, e5, -p6, -e6])
 }
 
-priv const RUN: u64 = 64
-priv const GROUP: u64 = 64
+priv const MAX_COORD: f64 = 1e100
+
+/// True when any coordinate has absolute value above `MAX_COORD`.
+fn has_large(coords: [f64]) -> bool {
+    for i in 0..coords.len() {
+        if coords[i].abs() > MAX_COORD { return true }
+    }
+    false
+}
+
+priv const RUN: u64 = 6
+priv const GROUP: u64 = 8
 
 /// A reusable point-in-polygon index over flat coordinate slices.
 ///
 /// Built once from `coords`, `rings` and `polygons` with `Polygons.build`, the index stores every
 /// ring edge by its endpoint indices and groups each polygon's edges into consecutive runs with
-/// one y range per run. It also groups polygons in blocks with bounding boxes. Queries skip runs
-/// whose y range does not contain the point before testing the edges in that run. Rings within
-/// one polygon combine even-odd; separate polygons are tested independently in index order.
+/// one bounding box per run. It also groups polygons in blocks with bounding boxes. Queries skip
+/// runs whose box cannot meet the query before testing the edges in that run. Rings within one
+/// polygon combine even-odd; separate polygons are tested independently in index order.
 pub struct Polygons {
     priv coords: view [f64],
     priv edges: Vec<u64>,
@@ -413,6 +147,7 @@ pub struct Polygons {
     priv group_min_y: Vec<f64>,
     priv group_max_x: Vec<f64>,
     priv group_max_y: Vec<f64>,
+    priv too_large: bool,
 }
 
 /// Builds a reusable point-in-polygon index, checking the input once.
@@ -434,8 +169,10 @@ pub struct Polygons {
 /// borrows `coords` for its lifetime and does no further validation during queries.
 pub fn Polygons.build(coords: [f64], rings: [u64], polygons: [u64]) -> Polygons fails { BadInput } {
     if coords.len() % 2 != 0 { fail .OddCoordinates { got: coords.len() } }
+    let too_large = false
     for i in 0..coords.len() {
         if !coords[i].is_finite() { fail .NonFinite }
+        if coords[i].abs() > MAX_COORD { too_large = true }
     }
     let verts = coords.len() / 2
     if rings.len() == 0 {
@@ -615,6 +352,7 @@ pub fn Polygons.build(coords: [f64], rings: [u64], polygons: [u64]) -> Polygons 
         group_min_y: group_min_y,
         group_max_x: group_max_x,
         group_max_y: group_max_y,
+        too_large: too_large,
     }
 }
 
@@ -625,7 +363,7 @@ fn classify_polygon(p: Polygons, poly: u64, px: f64, py: f64) -> u8 {
     let end_run = first_run + p.poly_run_count[poly]
     let inside = false
     for r in first_run..end_run {
-        if py < p.run_min_y[r] || py > p.run_max_y[r] { continue }
+        if py < p.run_min_y[r] || py > p.run_max_y[r] || px > p.run_max_x[r] { continue }
         let first_edge = p.run_first[r]
         let count = p.run_count[r]
         for j in 0..count {
@@ -639,17 +377,17 @@ fn classify_polygon(p: Polygons, poly: u64, px: f64, py: f64) -> u8 {
             let ylo = if ay < by { ay } else { by }
             let yhi = if ay < by { by } else { ay }
             if py < ylo || py > yhi { continue }
+            let xhi = if ax > bx { ax } else { bx }
+            if px > xhi { continue }
             if ay == by {
                 let xlo = if ax < bx { ax } else { bx }
-                let xhi = if ax < bx { bx } else { ax }
-                if px >= xlo && px <= xhi { return 1 }
+                if px >= xlo { return 1 }
                 continue
             }
             let o = orient(ax, ay, bx, by, px, py)
             if o == 0 {
                 let xlo = if ax < bx { ax } else { bx }
-                let xhi = if ax < bx { bx } else { ax }
-                if px >= xlo && px <= xhi { return 1 }
+                if px >= xlo { return 1 }
             }
             if (ay > py) != (by > py) {
                 if ay <= py {
@@ -707,60 +445,50 @@ pub fn Polygons.locate(p: Polygons, x: f64, y: f64) -> Place {
 
 /// An x interval along one horizontal scan line.
 @derive(Copy, Eq, Ord)
-priv struct Span { a: Dd, b: Dd }
+priv struct Span { a: f64, b: f64 }
 
-/// Appends the x coordinates where horizontal line `y` meets the edges of one polygon, using the
-/// same half-open vertex rule as `classify_polygon`: a non-horizontal edge crosses when
-/// `min_y <= y < max_y`; horizontal edges contribute nothing.
-fn collect_polygon_crossings(p: Polygons, poly: u64, y: f64, mut xs: Vec<Dd>) {
-    let first_run = p.poly_first_run[poly]
-    let end_run = first_run + p.poly_run_count[poly]
-    for r in first_run..end_run {
+fn collect_polygon_crossings(p: Polygons, poly: u64, y: f64, mut xs: Vec<f64>) {
+    let first = p.poly_first_run[poly]
+    for r in first..first + p.poly_run_count[poly] {
         if y < p.run_min_y[r] || y >= p.run_max_y[r] { continue }
-        let first_edge = p.run_first[r]
-        let count = p.run_count[r]
-        for j in 0..count {
-            let e = first_edge + j
-            let ia = p.edges[e * 2]
-            let ib = p.edges[e * 2 + 1]
-            let ax = p.coords[ia * 2]
-            let ay = p.coords[ia * 2 + 1]
-            let bx = p.coords[ib * 2]
-            let by = p.coords[ib * 2 + 1]
+        for j in 0..p.run_count[r] {
+            let e = p.run_first[r] + j
+            let a = p.edges[e * 2] * 2
+            let b = p.edges[e * 2 + 1] * 2
+            let (ay, by) = (p.coords[a + 1], p.coords[b + 1])
             if ay == by { continue }
-            let ylo = if ay < by { ay } else { by }
-            let yhi = if ay < by { by } else { ay }
+            let (ylo, yhi) = if ay < by { (ay, by) } else { (by, ay) }
             if y < ylo || y >= yhi { continue }
-            xs.push(crossing_x(ax, ay, bx, by, y))
+            xs.push(p.coords[a] + ((y - ay) / (by - ay)) * (p.coords[b] - p.coords[a]))
         }
     }
 }
 
-/// Collects even-odd inside intervals of every cover polygon on horizontal line `y`.
-fn collect_cover_spans(cover: Polygons, y: f64, mut spans: Vec<Span>, mut xs: Vec<Dd>) {
+fn collect_cover_spans(
+    cover: Polygons, y: f64, xmin: f64, xmax: f64, mut spans: Vec<Span>, mut xs: Vec<f64>,
+) {
     let np = cover.poly_first_run.len()
-    let groups = cover.group_min_x.len()
-    for g in 0..groups {
-        if y < cover.group_min_y[g] || y >= cover.group_max_y[g] { continue }
+    for g in 0..cover.group_min_x.len() {
+        if y < cover.group_min_y[g] || y >= cover.group_max_y[g] ||
+           cover.group_max_x[g] < xmin || cover.group_min_x[g] > xmax { continue }
         let first = g * GROUP
         let end = if first + GROUP < np { first + GROUP } else { np }
         for pi in first..end {
-            if y < cover.poly_min_y[pi] || y >= cover.poly_max_y[pi] { continue }
+            if y < cover.poly_min_y[pi] || y >= cover.poly_max_y[pi] ||
+               cover.poly_max_x[pi] < xmin || cover.poly_min_x[pi] > xmax { continue }
             xs.clear()
             collect_polygon_crossings(cover, pi, y, mut xs)
             xs.sort()
             let k: u64 = 0
             while k + 1 < xs.len() {
-                let a = xs[k]
-                let b = xs[k + 1]
-                if dd_lt(a, b) { spans.push(Span { a: a, b: b }) }
+                let (a, b) = (xs[k], xs[k + 1])
+                if b > a { spans.push(Span { a: a, b: b }) }
                 k += 2
             }
         }
     }
 }
 
-/// Sorts and unions spans so overlapping cover polygons are counted once.
 fn merge_spans(mut spans: Vec<Span>, mut merged: Vec<Span>) {
     merged.clear()
     if spans.len() == 0 { return }
@@ -769,8 +497,8 @@ fn merge_spans(mut spans: Vec<Span>, mut merged: Vec<Span>) {
     let cur_b = spans[0].b
     for i in 1..spans.len() {
         let s = spans[i]
-        if dd_le(s.a, cur_b) {
-            if dd_lt(cur_b, s.b) { cur_b = s.b }
+        if s.a <= cur_b {
+            if s.b > cur_b { cur_b = s.b }
         } else {
             merged.push(Span { a: cur_a, b: cur_b })
             cur_a = s.a
@@ -780,64 +508,36 @@ fn merge_spans(mut spans: Vec<Span>, mut merged: Vec<Span>) {
     merged.push(Span { a: cur_a, b: cur_b })
 }
 
-/// Total length of the intersection of target intervals with sorted, disjoint cover intervals.
 fn intersect_width(targets: [Span], cover: [Span]) -> f64 {
     let width: f64 = 0.0
-    let ti: u64 = 0
-    let ci: u64 = 0
-    let nt = targets.len()
-    while ti < nt && ci < cover.len() {
-        let ta = targets[ti].a
-        let tb = targets[ti].b
-        let ca = cover[ci].a
-        let cb = cover[ci].b
-        if dd_le(cb, ta) {
+    let (ti, ci) = (0u64, 0u64)
+    while ti < targets.len() && ci < cover.len() {
+        let (ta, tb) = (targets[ti].a, targets[ti].b)
+        let (ca, cb) = (cover[ci].a, cover[ci].b)
+        if cb <= ta {
             ci += 1
-            continue
-        }
-        if dd_le(tb, ca) {
+        } else if ca >= tb {
             ti += 1
-            continue
+        } else {
+            let lo = if ca > ta { ca } else { ta }
+            let hi = if cb < tb { cb } else { tb }
+            if hi > lo { width += hi - lo }
+            if cb < tb { ci += 1 } else { ti += 1 }
         }
-        let lo = if dd_lt(ca, ta) { ta } else { ca }
-        let hi = if dd_lt(cb, tb) { cb } else { tb }
-        if dd_lt(lo, hi) { width += dd_to_f64(dd_sub(hi, lo)) }
-        if dd_lt(cb, tb) { ci += 1 } else { ti += 1 }
     }
     width
 }
 
-/// Scan-line area of one polygon of `target` covered by `cover`.
 fn scan_area_polygon(target: Polygons, poly: u64, cover: Polygons, scan_lines: u64) -> (f64, f64) {
-    let min_y = target.poly_min_y[poly]
-    let max_y = target.poly_max_y[poly]
+    let (min_y, max_y) = (target.poly_min_y[poly], target.poly_max_y[poly])
     if !(max_y > min_y) { return (0.0, 0.0) }
-    let n = scan_lines.to_f64()
-    let y_m = if min_y.abs() > max_y.abs() { min_y.abs() } else { max_y.abs() }
-    let y_e = scale_exp(y_m)
-    let y_s = pow2_scale(y_e)
-    let ymin_s = min_y / y_s
-    let ymax_s = max_y / y_s
-    let slab_s = (ymax_s - ymin_s) / n
-    let interior_max = next_down(max_y)
-    let targets: Vec<Span> = Vec.with_capacity(16)
-    let tx: Vec<Dd> = Vec.with_capacity(32)
-    let cover_spans: Vec<Span> = Vec.with_capacity(32)
-    let merged: Vec<Span> = Vec.with_capacity(32)
-    let cx: Vec<Dd> = Vec.with_capacity(32)
-    let covered_area: f64 = 0.0
-    let total_area: f64 = 0.0
+    let slab = (max_y - min_y) / scan_lines.to_f64()
+    let (targets, tx): (Vec<Span>, Vec<f64>) = (Vec.with_capacity(16), Vec.with_capacity(32))
+    let (cover_spans, merged, cx): (Vec<Span>, Vec<Span>, Vec<f64>) =
+        (Vec.with_capacity(32), Vec.with_capacity(32), Vec.with_capacity(32))
+    let (covered_area, total_area) = (0.0f64, 0.0f64)
     for i in 0..scan_lines {
-        let frac = (i.to_f64() + 0.5) / n
-        let ys = ymin_s + frac * (ymax_s - ymin_s)
-        let mut_y = mul_pow2(ys, y_e)
-        let y = if !mut_y.is_finite() || mut_y >= max_y {
-            interior_max
-        } else if mut_y < min_y {
-            min_y
-        } else {
-            mut_y
-        }
+        let y = min_y + (i.to_f64() + 0.5) * slab
         targets.clear()
         tx.clear()
         collect_polygon_crossings(target, poly, y, mut tx)
@@ -845,20 +545,20 @@ fn scan_area_polygon(target: Polygons, poly: u64, cover: Polygons, scan_lines: u
         let total_width: f64 = 0.0
         let k: u64 = 0
         while k + 1 < tx.len() {
-            let a = tx[k]
-            let b = tx[k + 1]
-            if dd_lt(a, b) {
+            let (a, b) = (tx[k], tx[k + 1])
+            if b > a {
                 targets.push(Span { a: a, b: b })
-                total_width += dd_to_f64(dd_sub(b, a))
+                total_width += b - a
             }
             k += 2
         }
+        if targets.len() == 0 { continue }
+        let (xmin, xmax) = (targets[0].a, targets[targets.len() - 1].b)
         cover_spans.clear()
-        collect_cover_spans(cover, y, mut cover_spans, mut cx)
+        collect_cover_spans(cover, y, xmin, xmax, mut cover_spans, mut cx)
         merge_spans(mut cover_spans, mut merged)
-        let covered_width = intersect_width(targets, merged)
-        total_area += mul_pow2(total_width * slab_s, y_e)
-        covered_area += mul_pow2(covered_width * slab_s, y_e)
+        total_area += total_width * slab
+        covered_area += intersect_width(targets, merged) * slab
     }
     let covered = if covered_area < 0.0 { 0.0 } else if covered_area > total_area { total_area } else { covered_area }
     (covered, total_area)
@@ -866,123 +566,70 @@ fn scan_area_polygon(target: Polygons, poly: u64, cover: Polygons, scan_lines: u
 
 /// Length of a polyline covered by the indexed polygons, and the polyline's total length.
 ///
-/// `line` is flat `[x0, y0, x1, y1, ...]` in the same caller units as `Polygons.build`. Each
-/// segment is cut at every intersection or touch with a polygon edge (and at both ends of a
-/// collinear overlap), then the midpoint of each open piece is classified with `locate`. A piece
-/// whose midpoint is `Inside` or `Edge` counts as covered, so a piece on an edge or border counts,
-/// like Shapely's intersection. Overlapping cover polygons count a piece once. Returns
-/// `(covered, total)` lengths in caller units, with `covered` clamped to `0..=total`. An empty
-/// line, a single point and zero-length segments return `(0.0, 0.0)`. Odd coordinate counts fail
-/// `BadInput.OddCoordinates`; NaN or infinite coordinates fail `BadInput.NonFinite`. Edges whose
-/// bounding boxes cannot meet a segment are skipped before exact orientation tests. Intersection
-/// parameters scale the segment and edge coordinates by one power of two and use error-free
-/// expansions, and segment lengths and midpoints keep their power-of-two scale separate until
-/// the final arithmetic, so near-parallel edges and extreme magnitudes stay accurate for
-/// coordinates whose nonzero magnitudes span at most `2^400` (the same range as `orient`). When
-/// the true total line length exceeds f64 range, `total` is infinite while a finite covered piece
-/// is still returned normally. Matches Shapely 2.2.0 `line.intersection(union).length` within
-/// 1e-9 relative in the recorded oracle cases.
+/// `line` is flat `[x0, y0, x1, y1, ...]` in caller units, with absolute coordinates at most
+/// `1e100`. Segments are cut at edge crossings and collinear overlap ends; each piece midpoint is
+/// tested with `locate`, with `Inside` or `Edge` covered (borders count) and overlaps counted
+/// once. Returns `(covered, total)` lengths in caller units, `covered` clamped to `0..=total`;
+/// empty, single-point and zero-length lines return `(0.0, 0.0)`. Odd coordinates fail
+/// `BadInput.OddCoordinates`, non-finite coordinates fail `BadInput.NonFinite`, and coordinates
+/// above `1e100` fail `BadInput.TooLarge`. Matches Shapely 2.2.0
+/// `line.intersection(union).length` within 1e-9 relative in the recorded oracle cases.
 pub fn Polygons.covered_length(p: Polygons, line: [f64]) -> (f64, f64) fails { BadInput } {
     if line.len() % 2 != 0 { fail .OddCoordinates { got: line.len() } }
     for i in 0..line.len() {
         if !line[i].is_finite() { fail .NonFinite }
     }
+    if has_large(line) || p.too_large { fail .TooLarge }
     let n = line.len() / 2
     if n < 2 { return (0.0, 0.0) }
-    let covered: f64 = 0.0
-    let total: f64 = 0.0
-    let ts: Vec<f64> = Vec.with_capacity(16)
-    let spans: Vec<f64> = Vec.with_capacity(4)
+    let (covered, total) = (0.0f64, 0.0f64)
+    let (ts, spans): (Vec<f64>, Vec<f64>) = (Vec.with_capacity(16), Vec.with_capacity(4))
     for i in 0..n - 1 {
-        let ax = line[i * 2]
-        let ay = line[i * 2 + 1]
-        let bx = line[i * 2 + 2]
-        let by = line[i * 2 + 3]
-        let sd = scaled_delta(ax, ay, bx, by)
-        if sd.0 == 0.0 && sd.1 == 0.0 { continue }
-        let base_len = std.f64.hypot(sd.0, sd.1)
-        total += mul_pow2(base_len, sd.2)
+        let (ax, ay, bx, by) = (line[i * 2], line[i * 2 + 1], line[i * 2 + 2], line[i * 2 + 3])
+        let (dx, dy) = (bx - ax, by - ay)
+        let seg_len = std.f64.sqrt(dx * dx + dy * dy)
+        if !(seg_len > 0.0) { continue }
+        total += seg_len
         ts.clear()
         ts.push(0.0)
         ts.push(1.0)
         spans.clear()
-        let sminx = if ax < bx { ax } else { bx }
-        let smaxx = if ax < bx { bx } else { ax }
-        let sminy = if ay < by { ay } else { by }
-        let smaxy = if ay < by { by } else { ay }
+        let (sminx, smaxx) = if ax < bx { (ax, bx) } else { (bx, ax) }
+        let (sminy, smaxy) = if ay < by { (ay, by) } else { (by, ay) }
         let np = p.poly_first_run.len()
-        let groups = p.group_min_x.len()
-        for g in 0..groups {
+        for g in 0..p.group_min_x.len() {
             if p.group_max_x[g] < sminx || p.group_min_x[g] > smaxx ||
-               p.group_max_y[g] < sminy || p.group_min_y[g] > smaxy {
-                continue
-            }
+               p.group_max_y[g] < sminy || p.group_min_y[g] > smaxy { continue }
             let first = g * GROUP
             let end = if first + GROUP < np { first + GROUP } else { np }
             for pi in first..end {
                 if p.poly_max_x[pi] < sminx || p.poly_min_x[pi] > smaxx ||
-                   p.poly_max_y[pi] < sminy || p.poly_min_y[pi] > smaxy {
-                    continue
-                }
+                   p.poly_max_y[pi] < sminy || p.poly_min_y[pi] > smaxy { continue }
                 let first_run = p.poly_first_run[pi]
-                let end_run = first_run + p.poly_run_count[pi]
-                for r in first_run..end_run {
+                for r in first_run..first_run + p.poly_run_count[pi] {
                     if p.run_max_x[r] < sminx || p.run_min_x[r] > smaxx ||
-                       p.run_max_y[r] < sminy || p.run_min_y[r] > smaxy {
-                        continue
-                    }
-                    let first_edge = p.run_first[r]
-                    let count = p.run_count[r]
-                    for j in 0..count {
-                        let e = first_edge + j
+                       p.run_max_y[r] < sminy || p.run_min_y[r] > smaxy { continue }
+                    for j in 0..p.run_count[r] {
+                        let e = p.run_first[r] + j
                         let ia = p.edges[e * 2]
                         let ib = p.edges[e * 2 + 1]
-                        let cx = p.coords[ia * 2]
-                        let cy = p.coords[ia * 2 + 1]
-                        let ex = p.coords[ib * 2]
-                        let ey = p.coords[ib * 2 + 1]
-                        let eminx = if cx < ex { cx } else { ex }
-                        let emaxx = if cx < ex { ex } else { cx }
-                        let eminy = if cy < ey { cy } else { ey }
-                        let emaxy = if cy < ey { ey } else { cy }
-                        if emaxx < sminx || eminx > smaxx || emaxy < sminy || eminy > smaxy {
+                        let (cx, cy, ex, ey) = (
+                            p.coords[ia * 2], p.coords[ia * 2 + 1],
+                            p.coords[ib * 2], p.coords[ib * 2 + 1],
+                        )
+                        if (cx < sminx && ex < sminx) || (cx > smaxx && ex > smaxx) ||
+                           (cy < sminy && ey < sminy) || (cy > smaxy && ey > smaxy) {
                             continue
                         }
                         let o1 = orient(ax, ay, bx, by, cx, cy)
                         let o2 = orient(ax, ay, bx, by, ex, ey)
-                        let collinear = o1 == 0 && o2 == 0
-                        if !collinear {
-                            if !(o1 == 0 || o2 == 0 || (o1 > 0) != (o2 > 0)) { continue }
-                            let o3 = orient(cx, cy, ex, ey, ax, ay)
-                            let o4 = orient(cx, cy, ex, ey, bx, by)
-                            if !(o3 == 0 || o4 == 0 || (o3 > 0) != (o4 > 0)) { continue }
-                        }
-                        let m = max_abs6(ax, ay, bx, by, cx, cy)
-                        if ex.abs() > m { m = ex.abs() }
-                        if ey.abs() > m { m = ey.abs() }
-                        let s = pow2_scale(scale_exp(m))
-                        let sax = ax / s
-                        let say = ay / s
-                        let sbx = bx / s
-                        let sby = by / s
-                        let scx = cx / s
-                        let scy = cy / s
-                        let sex = ex / s
-                        let sey = ey / s
-                        if collinear {
-                            let ux = sbx - sax
-                            let uy = sby - say
-                            let use_x = ux.abs() >= uy.abs()
-                            let pcx = scx - sax
-                            let pcy = scy - say
-                            let pdx = sex - sax
-                            let pdy = sey - say
-                            let t0 = if use_x { pcx / ux } else { pcy / uy }
-                            let t1 = if use_x { pdx / ux } else { pdy / uy }
-                            let lo = if t0 < t1 { t0 } else { t1 }
-                            let hi = if t0 < t1 { t1 } else { t0 }
-                            let clo = if lo < 0.0 { 0.0 } else { lo }
-                            let chi = if hi > 1.0 { 1.0 } else { hi }
+                        if o1 == 0 && o2 == 0 {
+                            let len2 = dx * dx + dy * dy
+                            let t0 = ((cx - ax) * dx + (cy - ay) * dy) / len2
+                            let t1 = ((ex - ax) * dx + (ey - ay) * dy) / len2
+                            let (lo, hi) = if t0 < t1 { (t0, t1) } else { (t1, t0) }
+                            let clo = if lo < 0.0 { 0.0 } else if lo > 1.0 { 1.0 } else { lo }
+                            let chi = if hi < 0.0 { 0.0 } else if hi > 1.0 { 1.0 } else { hi }
                             if chi > clo {
                                 spans.push(clo)
                                 spans.push(chi)
@@ -991,25 +638,26 @@ pub fn Polygons.covered_length(p: Polygons, line: [f64]) -> (f64, f64) fails { B
                             }
                             continue
                         }
-                        let num = orient_value_scaled(scx, scy, sex, sey, sax, say)
-                        let den = cross_dirs_value_scaled(sax, say, sbx, sby, scx, scy, sex, sey)
+                        if !(o1 == 0 || o2 == 0 || (o1 > 0) != (o2 > 0)) { continue }
+                        let o3 = orient(cx, cy, ex, ey, ax, ay)
+                        let o4 = orient(cx, cy, ex, ey, bx, by)
+                        if !(o3 == 0 || o4 == 0 || (o3 > 0) != (o4 > 0)) { continue }
+                        let (exd, eyd) = (ex - cx, ey - cy)
+                        let den = dx * eyd - dy * exd
                         if den == 0.0 { continue }
-                        let t = num / den
+                        let raw_t = ((cx - ax) * eyd - (cy - ay) * exd) / den
+                        let t = if raw_t < 0.0 { 0.0 } else if raw_t > 1.0 { 1.0 } else { raw_t }
                         if t > 0.0 && t < 1.0 { ts.push(t) }
                     }
                 }
             }
         }
         ts.sort()
-        let m = ts.len()
-        for j in 0..m - 1 {
-            let t0 = ts[j]
-            let t1 = ts[j + 1]
+        for j in 0..ts.len() - 1 {
+            let (t0, t1) = (ts[j], ts[j + 1])
             if !(t1 > t0) { continue }
             let tm = (t0 + t1) * 0.5
-            let p_mid = point_on_segment(ax, ay, bx, by, tm)
-            let px = p_mid.0
-            let py = p_mid.1
+            let (px, py) = (ax + tm * dx, ay + tm * dy)
             let on_overlap = false
             let k: u64 = 0
             while k + 1 < spans.len() {
@@ -1023,66 +671,46 @@ pub fn Polygons.covered_length(p: Polygons, line: [f64]) -> (f64, f64) fails { B
                 .Outside => on_overlap,
                 .Edge(_) | .Inside(_) => true,
             }
-            if is_covered { covered += mul_pow2(base_len * (t1 - t0), sd.2) }
+            if is_covered { covered += seg_len * (t1 - t0) }
         }
     }
-    let result_covered = if covered < 0.0 { 0.0 } else if covered > total { total } else { covered }
-    (result_covered, total)
+    let result = if covered < 0.0 { 0.0 } else if covered > total { total } else { covered }
+    (result, total)
 }
 
-/// Area of one polygon in an already-built `target` set covered by `p`, and its total area.
+/// Area of polygon `polygon` of an already-built `target` set covered by `p`, and its total area.
 ///
-/// Measures polygon `polygon` of `target` (rings combine even-odd, so holes subtract) against the
-/// covering polygons in `p`, using the same `scan_lines` midpoint slabs and crossings as
-/// `covered_area`. Returned areas are in caller square units; `covered` is clamped to `0..=total`.
-/// Fails `BadInput.NoScanLines` when `scan_lines == 0` and `BadInput.BadPolygons` when `polygon`
-/// is not a valid polygon index of `target`.
+/// Uses the same scan-line slabs as `covered_area`, with areas in caller square units. Fails
+/// `BadInput.NoScanLines`, `BadInput.BadPolygons` for an invalid index, or `BadInput.TooLarge`
+/// when target or cover coordinates exceed `1e100` in absolute value.
 pub fn Polygons.covered_area_polygon(
-    p: Polygons,
-    target: Polygons,
-    polygon: u64,
-    scan_lines: u64,
+    p: Polygons, target: Polygons, polygon: u64, scan_lines: u64,
 ) -> (f64, f64) fails { BadInput } {
     if scan_lines == 0 { fail .NoScanLines }
     if polygon >= target.poly_first_run.len() { fail .BadPolygons { polygon: polygon } }
+    if p.too_large || target.too_large { fail .TooLarge }
     scan_area_polygon(target, polygon, p, scan_lines)
 }
 
 /// Area of a polygon with holes covered by the indexed polygons, and its total area.
 ///
 /// `coords` is flat `[x0, y0, x1, y1, ...]` and `rings` gives the first vertex of each ring of one
-/// polygon, in the same layout as a single polygon in `Polygons.build`: unclosed rings close
-/// implicitly, each ring needs at least 3 vertices, and rings combine even-odd so holes subtract.
-/// `scan_lines` must be at least 1. The polygon's y range is divided into `scan_lines` equal
-/// slabs; at the midpoint y of each slab the exact covered width and total width are measured from
-/// the edges' x crossings (horizontal edges are ignored with the same half-open rule as `locate`,
-/// separate cover polygons are unioned, and overlapping cover is counted once), then multiplied
-/// by the slab height. Crossings and slab arithmetic are evaluated with overflow-resistant
-/// interpolation and power-of-two scaling, so finite extreme coordinates within the same `2^400`
-/// nonzero-magnitude span as `orient` work. Scan line midpoints are rounded to f64, and any
-/// midpoint that would round to the excluded `max_y` boundary is moved to the previous
-/// representable value; for features only a few ulps tall at large coordinate offsets, distinct
-/// midpoints may quantize to the same representable y, but the full height is still sampled
-/// rather than losing the top slabs. This is composite midpoint integration of the cross-section
-/// width: it is exact on slabs whose active edges have no vertex or horizontal edge between the
-/// slab midpoint and the slab boundary, and the area error is of order
-/// `height * (sum of |dx| over target and covering edges spanning the target) / scan_lines`, so
-/// halving the slab height halves the worst-case integration error. At 256 scan lines the
-/// recorded oracle cases are within 1% of the polygon's area. Returns `(covered, total)` areas in
-/// caller square units, with `covered` clamped to `0..=total`. An empty target (empty `coords`
-/// and `rings`) returns `(0.0, 0.0)`. Odd coordinates fail `BadInput.OddCoordinates`, NaN or
-/// infinite coordinates fail `BadInput.NonFinite`, missing rings with coordinates fail
-/// `BadInput.NoRings`, bad ring starts fail `BadInput.BadRings`, a ring with fewer than 3
-/// vertices fails `BadInput.ShortRing`, and `scan_lines == 0` fails `BadInput.NoScanLines`.
-/// Matches Shapely 2.2.0 `polygon.intersection(union).area` within 1% of the polygon's area at
-/// 256 scan lines in the recorded oracle cases.
+/// polygon in `Polygons.build` layout (holes subtract even-odd). `scan_lines` must be at least 1:
+/// the y range is split into equal slabs, and each slab measures covered and total width at its
+/// midpoint y from edge crossings, with overlapping cover counted once. Error is of order
+/// `height * (sum |dx|) / scan_lines`; 256 scan lines are within 1% of the polygon area in the
+/// recorded cases. Returns `(covered, total)` areas in caller square units, `covered` clamped to
+/// `0..=total`; empty targets return `(0.0, 0.0)`. Odd coordinates fail
+/// `BadInput.OddCoordinates`, non-finite coordinates fail `BadInput.NonFinite`, ring errors fail
+/// `BadInput.NoRings`/`BadRings`/`ShortRing`, zero scan lines fail `BadInput.NoScanLines`, and
+/// coordinates above `1e100` fail `BadInput.TooLarge`. Matches Shapely 2.2.0
+/// `polygon.intersection(union).area` within 1% of the polygon area at 256 scan lines in the
+/// recorded oracle cases.
 pub fn Polygons.covered_area(
-    p: Polygons,
-    coords: [f64],
-    rings: [u64],
-    scan_lines: u64,
+    p: Polygons, coords: [f64], rings: [u64], scan_lines: u64,
 ) -> (f64, f64) fails { BadInput } {
     if scan_lines == 0 { fail .NoScanLines }
+    if has_large(coords) || p.too_large { fail .TooLarge }
     if coords.len() == 0 && rings.len() == 0 { return (0.0, 0.0) }
     let target = Polygons.build(coords, rings, [0u64])?
     scan_area_polygon(target, 0, p, scan_lines)
