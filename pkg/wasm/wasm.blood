@@ -566,17 +566,9 @@ pub fn x_polygon_covered_area_batch(
     if covered.len() < n || total.len() < n { return 0xffff_ffffu32 }
     try {
         let cover = polygon.Polygons.build(cover_coords, cover_rings, cover_polygons)?
-        let _ = polygon.Polygons.build(coords, rings, polygons)?
-        let verts = coords.len() / 2
+        let target = polygon.Polygons.build(coords, rings, polygons)?
         for pi in 0..n {
-            let rs = polygons[pi]
-            let re = if pi + 1 < n { polygons[pi + 1] } else { rings.len() }
-            let v0 = rings[rs]
-            let v1 = if pi + 1 < n { rings[polygons[pi + 1]] } else { verts }
-            let feature = coords[v0 * 2..v1 * 2]
-            let feature_rings: Vec<u64> = Vec.with_capacity(re - rs)
-            for ri in rs..re { feature_rings.push(rings[ri] - v0) }
-            let got = cover.covered_area(feature, feature_rings, scan_lines.to_u64())?
+            let got = cover.covered_area_polygon(target, pi, scan_lines.to_u64())?
             covered[pi] = got.0
             total[pi] = got.1
         }
