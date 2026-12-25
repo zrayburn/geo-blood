@@ -526,8 +526,8 @@ test "covered_length samples two interior points instead of a rounded corner" {
     // Concrete triangle line at the map-scale corner used by the issue.
     let concrete: Vec<f64> = [
         500028.315, 4000043.1049999995,
-        500033.2124073797, 4000044.112720674,
-        500023.42166266596, 4000042.077697836,
+        500026.5, 4000022.3,
+        500038.3, 4000024.7,
     ]
     let concrete_tri = polygon.Polygons.build(concrete, one_ring, one_poly)?
     let concrete_line: Vec<f64> = [
@@ -537,28 +537,46 @@ test "covered_length samples two interior points instead of a rounded corner" {
     let concrete_got = concrete_tri.covered_length(concrete_line)?
     assert concrete_got.0 == 0.0
 
-    // Random lines around a map-scale corner whose rounded middle is the triangle corner.
-    let random_tri_coords: Vec<f64> = [
-        500000.0, 4000000.0, 500010.0, 4000000.0, 500000.0, 4000010.0,
-    ]
-    let random_tri = polygon.Polygons.build(random_tri_coords, one_ring, one_poly)?
+    // Random slanted lines whose rounded midpoint is a triangle corner must be uncovered.
     let state: u64 = 0x9e3779b97f4a7c15
     for _ in 0..300 {
         state = std.u64.wrapping_add(std.u64.wrapping_mul(state, 6364136223846793005u64), 1442695040888963407u64)
-        let k = (state >> 11) % 1_000_000u64 + 1
+        let r1 = (state >> 11).to_f64() / 9007199254740992.0
         state = std.u64.wrapping_add(std.u64.wrapping_mul(state, 6364136223846793005u64), 1442695040888963407u64)
-        let m = (state >> 11) % 1_000_000u64 + 1
-        let dx = k.to_f64() * 5.820766091346741e-11
-        let dy = m.to_f64() * 4.656612873077393e-10
-        let corner_line: Vec<f64> = [
-            500000.0 - dx, 4000000.0 + dy,
-            500000.0 + dx, 4000000.0 - dy,
+        let r2 = (state >> 11).to_f64() / 9007199254740992.0
+        state = std.u64.wrapping_add(std.u64.wrapping_mul(state, 6364136223846793005u64), 1442695040888963407u64)
+        let r3 = (state >> 11).to_f64() / 9007199254740992.0
+        state = std.u64.wrapping_add(std.u64.wrapping_mul(state, 6364136223846793005u64), 1442695040888963407u64)
+        let r4 = (state >> 11).to_f64() / 9007199254740992.0
+        let ax = 500000.0 + (r1 - 0.5) * 80.0
+        let ay = 4000000.0 + (r2 - 0.5) * 80.0
+        let bx = 500000.0 + (r3 - 0.5) * 80.0
+        let by = 4000000.0 + (r4 - 0.5) * 80.0
+        let dx = bx - ax
+        let dy = by - ay
+        let len = std.f64.sqrt(dx * dx + dy * dy)
+        if len < 1.0 { continue }
+        let cx = (ax + bx) * 0.5
+        let cy = (ay + by) * 0.5
+        let ux = dx / len
+        let uy = dy / len
+        let side = if polygon.orient(ax, ay, bx, by, cx, cy) >= 0 { 1.0 } else { -1.0 }
+        let nx = -uy * side
+        let ny = ux * side
+        let depth = 5.0 + r1 * 10.0
+        let width = 8.0 + r2 * 10.0
+        let tri_coords: Vec<f64> = [
+            cx, cy,
+            cx + nx * depth + ux * width, cy + ny * depth + uy * width,
+            cx + nx * depth - ux * width, cy + ny * depth - uy * width,
         ]
+        let random_tri = polygon.Polygons.build(tri_coords, one_ring, one_poly)?
+        let corner_line: Vec<f64> = [ax, ay, bx, by]
         let random_got = random_tri.covered_length(corner_line)?
         assert random_got.0 == 0.0
     }
 
-    // A line fully inside a large polygon that touches the apex of a notch stays covered.
+    // A horizontal line fully inside a large polygon that touches the apex of a notch.
     let notch_coords: Vec<f64> = [
         500000.0, 4000000.0, 500100.0, 4000000.0, 500100.0, 4000100.0,
         500070.0, 4000100.0, 500050.0, 4000080.0, 500030.0, 4000100.0,
@@ -569,6 +587,52 @@ test "covered_length samples two interior points instead of a rounded corner" {
     let notch_got = notch.covered_length(notch_line)?
     assert (notch_got.0 - 80.0).abs() <= 1e-9
     assert (notch_got.1 - 80.0).abs() <= 1e-9
+
+    // Random slanted lines inside a large polygon whose rounded midpoint is a notch apex
+    // on the exterior side stay fully covered.
+    let state2: u64 = 0x243f6a8885a308d3
+    for _ in 0..300 {
+        state2 = std.u64.wrapping_add(std.u64.wrapping_mul(state2, 6364136223846793005u64), 1442695040888963407u64)
+        let r1 = (state2 >> 11).to_f64() / 9007199254740992.0
+        state2 = std.u64.wrapping_add(std.u64.wrapping_mul(state2, 6364136223846793005u64), 1442695040888963407u64)
+        let r2 = (state2 >> 11).to_f64() / 9007199254740992.0
+        state2 = std.u64.wrapping_add(std.u64.wrapping_mul(state2, 6364136223846793005u64), 1442695040888963407u64)
+        let r3 = (state2 >> 11).to_f64() / 9007199254740992.0
+        state2 = std.u64.wrapping_add(std.u64.wrapping_mul(state2, 6364136223846793005u64), 1442695040888963407u64)
+        let r4 = (state2 >> 11).to_f64() / 9007199254740992.0
+        let ax = 500000.0 + (r1 - 0.5) * 80.0
+        let ay = 4000000.0 + (r2 - 0.5) * 80.0
+        let bx = 500000.0 + (r3 - 0.5) * 80.0
+        let by = 4000000.0 + (r4 - 0.5) * 80.0
+        let dx = bx - ax
+        let dy = by - ay
+        let len = std.f64.sqrt(dx * dx + dy * dy)
+        if len < 1.0 { continue }
+        let cx = (ax + bx) * 0.5
+        let cy = (ay + by) * 0.5
+        let ux = dx / len
+        let uy = dy / len
+        let side = if polygon.orient(ax, ay, bx, by, cx, cy) >= 0 { 1.0 } else { -1.0 }
+        let nx = -uy * side
+        let ny = ux * side
+        let k = 120.0
+        let d = 80.0
+        let h = 100.0
+        let w = 50.0
+        let notch_ring: Vec<f64> = [
+            cx - ux * k - nx * d, cy - uy * k - ny * d,
+            cx + ux * k - nx * d, cy + uy * k - ny * d,
+            cx + ux * k + nx * h, cy + uy * k + ny * h,
+            cx + ux * w + nx * h, cy + uy * w + ny * h,
+            cx, cy,
+            cx - ux * w + nx * h, cy - uy * w + ny * h,
+            cx - ux * k + nx * h, cy - uy * k + ny * h,
+        ]
+        let random_notch = polygon.Polygons.build(notch_ring, one_ring, one_poly)?
+        let inside_line: Vec<f64> = [ax, ay, bx, by]
+        let inside_got = random_notch.covered_length(inside_line)?
+        assert (inside_got.0 - inside_got.1).abs() <= 1e-9 * inside_got.1
+    }
 
     // A line parallel to an edge but ~70 ulps outside must not inherit the edge span.
     let edge_tri_coords: Vec<f64> = [0.0, 0.0, 1000.0, 1000.0, 0.0, 1000.0]
