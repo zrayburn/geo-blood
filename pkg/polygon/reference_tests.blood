@@ -216,3 +216,165 @@ test "locate closes unclosed rings like Shapely" {
         }
     }
 }
+
+test "covered_length matches Shapely through a polygon with holes" {
+    let coords: Vec<f64> = [0.0f64, 0.0, 10.0, 0.0, 12.0, 6.0, 8.0, 12.0, 0.0, 10.0, -1.0, 4.0, 0.0, 0.0, 2.0, 2.0, 4.0, 2.0, 4.0, 4.0, 2.0, 4.0, 2.0, 2.0, 6.0, 6.0, 9.0, 7.0, 7.0, 9.0, 6.0, 6.0]
+    let rings: Vec<u64> = [0u64, 7, 12]
+    let polygons: Vec<u64> = [0u64]
+    let line: Vec<f64> = [-2.0f64, 3.0, 5.0, 3.0, 5.0, 8.0, 13.0, 8.0]
+    let ps = polygon.Polygons.build(coords, rings, polygons)?
+    let got = ps.covered_length(line)?
+    assert got.0 >= 0.0 && got.0 <= got.1
+    assert (got.0 - 13.083333333333334).abs() <= 1e-9 * 13.083333333333334
+    assert (got.1 - 20.0).abs() <= 1e-9 * 20.0
+}
+
+test "covered_length matches Shapely on overlapping cover polygons" {
+    let coords: Vec<f64> = [0.0f64, 0.0, 4.0, 0.0, 4.0, 4.0, 0.0, 4.0, 0.0, 0.0, 2.0, 1.0, 6.0, 1.0, 6.0, 5.0, 2.0, 5.0, 2.0, 1.0]
+    let rings: Vec<u64> = [0u64, 5]
+    let polygons: Vec<u64> = [0u64, 1]
+    let line: Vec<f64> = [-1.0f64, 2.5, 7.0, 2.5]
+    let ps = polygon.Polygons.build(coords, rings, polygons)?
+    let got = ps.covered_length(line)?
+    assert got.0 >= 0.0 && got.0 <= got.1
+    assert (got.0 - 6.0).abs() <= 1e-9 * 6.0
+    assert (got.1 - 8.0).abs() <= 1e-9 * 8.0
+}
+
+test "covered_length matches Shapely on a diagonal through overlapping cover polygons" {
+    let coords: Vec<f64> = [0.0f64, 0.0, 4.0, 0.0, 4.0, 4.0, 0.0, 4.0, 0.0, 0.0, 2.0, 1.0, 6.0, 1.0, 6.0, 5.0, 2.0, 5.0, 2.0, 1.0]
+    let rings: Vec<u64> = [0u64, 5]
+    let polygons: Vec<u64> = [0u64, 1]
+    let line: Vec<f64> = [-1.0f64, 0.0, 7.0, 4.5]
+    let ps = polygon.Polygons.build(coords, rings, polygons)?
+    let got = ps.covered_length(line)?
+    assert got.0 >= 0.0 && got.0 <= got.1
+    assert (got.0 - 6.884084906507182).abs() <= 1e-9 * 6.884084906507182
+    assert (got.1 - 9.17877987534291).abs() <= 1e-9 * 9.17877987534291
+}
+
+test "covered_length matches Shapely along a shared border" {
+    let coords: Vec<f64> = [0.0f64, 0.0, 3.0, 0.0, 3.0, 3.0, 0.0, 3.0, 0.0, 0.0, 3.0, 0.0, 6.0, 0.0, 6.0, 3.0, 3.0, 3.0, 3.0, 0.0]
+    let rings: Vec<u64> = [0u64, 5]
+    let polygons: Vec<u64> = [0u64, 1]
+    let line: Vec<f64> = [3.0f64, -1.0, 3.0, 4.0]
+    let ps = polygon.Polygons.build(coords, rings, polygons)?
+    let got = ps.covered_length(line)?
+    assert got.0 >= 0.0 && got.0 <= got.1
+    assert (got.0 - 3.0).abs() <= 1e-9 * 3.0
+    assert (got.1 - 5.0).abs() <= 1e-9 * 5.0
+}
+
+test "covered_length matches Shapely on a thin sliver" {
+    let coords: Vec<f64> = [0.0f64, 0.0, 1.0, 0.0, 0.0, 1e-09, 0.0, 0.0]
+    let rings: Vec<u64> = [0u64]
+    let polygons: Vec<u64> = [0u64]
+    let line: Vec<f64> = [0.0f64, 5e-10, 1.0, 5e-10]
+    let ps = polygon.Polygons.build(coords, rings, polygons)?
+    let got = ps.covered_length(line)?
+    assert got.0 >= 0.0 && got.0 <= got.1
+    assert (got.0 - 0.5).abs() <= 1e-9 * 0.5
+    assert (got.1 - 1.0).abs() <= 1e-9 * 1.0
+}
+
+test "covered_length matches Shapely for a line fully inside" {
+    let coords: Vec<f64> = [0.0f64, 0.0, 10.0, 0.0, 10.0, 10.0, 0.0, 10.0, 0.0, 0.0]
+    let rings: Vec<u64> = [0u64]
+    let polygons: Vec<u64> = [0u64]
+    let line: Vec<f64> = [2.0f64, 2.0, 8.0, 8.0]
+    let ps = polygon.Polygons.build(coords, rings, polygons)?
+    let got = ps.covered_length(line)?
+    assert got.0 >= 0.0 && got.0 <= got.1
+    assert (got.0 - 8.48528137423857).abs() <= 1e-9 * 8.48528137423857
+    assert (got.1 - 8.48528137423857).abs() <= 1e-9 * 8.48528137423857
+}
+
+test "covered_length matches Shapely for a line fully outside" {
+    let coords: Vec<f64> = [0.0f64, 0.0, 10.0, 0.0, 10.0, 10.0, 0.0, 10.0, 0.0, 0.0]
+    let rings: Vec<u64> = [0u64]
+    let polygons: Vec<u64> = [0u64]
+    let line: Vec<f64> = [20.0f64, 0.0, 30.0, 5.0]
+    let ps = polygon.Polygons.build(coords, rings, polygons)?
+    let got = ps.covered_length(line)?
+    assert got.0 >= 0.0 && got.0 <= got.1
+    assert got.0 == 0.0
+    assert (got.1 - 11.180339887498949).abs() <= 1e-9 * 11.180339887498949
+}
+
+test "covered_area matches Shapely on a polygon with holes and overlapping cover" {
+    let coords: Vec<f64> = [0.0f64, 0.0, 10.0, 0.0, 12.0, 6.0, 8.0, 12.0, 0.0, 10.0, -1.0, 4.0, 0.0, 0.0, 2.0, 2.0, 4.0, 2.0, 4.0, 4.0, 2.0, 4.0, 2.0, 2.0, 6.0, 6.0, 9.0, 7.0, 7.0, 9.0, 6.0, 6.0]
+    let rings: Vec<u64> = [0u64, 7, 12]
+    let cover_coords: Vec<f64> = [-3.0f64, -1.0, 6.0, -1.0, 6.0, 8.0, -3.0, 8.0, -3.0, -1.0, 3.0, 3.0, 11.0, 3.0, 11.0, 11.0, 3.0, 11.0, 3.0, 3.0]
+    let cover_rings: Vec<u64> = [0u64, 5]
+    let cover_polygons: Vec<u64> = [0u64, 1]
+    let ps = polygon.Polygons.build(cover_coords, cover_rings, cover_polygons)?
+    let got = ps.covered_area(coords, rings, 256)?
+    assert got.0 >= 0.0 && got.0 <= got.1
+    assert (got.0 - 89.45833333333333).abs() <= 1.1500000000000001
+    assert (got.1 - 115.0).abs() <= 1.1500000000000001
+}
+
+test "covered_area matches Shapely on a wavy polygon with a hole fully covered" {
+    let coords: Vec<f64> = [3.35024f64, 0.48168, 2.6769, 1.448, 1.1873, 2.08783, -0.32168, 2.2887, -1.55165, 1.72563, -2.85943, 1.36729, -2.93658, 0.17336, -2.8151, -0.96916, -2.10191, -1.86123, -0.7784, -2.26626, 1.31873, -2.45806, 1.92434, -1.66702, 2.68332, -0.69591, 3.35024, 0.48168, 1.18059, 0.18637, 0.40186, 0.48788, -0.17932, 0.42355, -0.62348, -0.1646, -0.21574, -0.63724, 0.62302, -0.84102, 1.14351, -0.55031, 1.18059, 0.18637]
+    let rings: Vec<u64> = [0u64, 14]
+    let cover_coords: Vec<f64> = [-10.0f64, -10.0, 10.0, -10.0, 10.0, 10.0, -10.0, 10.0, -10.0, -10.0]
+    let cover_rings: Vec<u64> = [0u64]
+    let cover_polygons: Vec<u64> = [0u64]
+    let ps = polygon.Polygons.build(cover_coords, cover_rings, cover_polygons)?
+    let got = ps.covered_area(coords, rings, 256)?
+    assert got.0 >= 0.0 && got.0 <= got.1
+    assert (got.0 - 20.3586889536).abs() <= 0.20358688953600002
+    assert (got.1 - 20.3586889536).abs() <= 0.20358688953600002
+}
+
+test "covered_area matches Shapely on partially overlapping cover polygons" {
+    let coords: Vec<f64> = [0.0f64, 0.0, 10.0, 0.0, 10.0, 10.0, 0.0, 10.0, 0.0, 0.0]
+    let rings: Vec<u64> = [0u64]
+    let cover_coords: Vec<f64> = [0.0f64, 0.0, 7.0, 0.0, 7.0, 4.0, 0.0, 4.0, 0.0, 0.0, 3.0, 2.0, 10.0, 2.0, 10.0, 8.0, 3.0, 8.0, 3.0, 2.0]
+    let cover_rings: Vec<u64> = [0u64, 5]
+    let cover_polygons: Vec<u64> = [0u64, 1]
+    let ps = polygon.Polygons.build(cover_coords, cover_rings, cover_polygons)?
+    let got = ps.covered_area(coords, rings, 256)?
+    assert got.0 >= 0.0 && got.0 <= got.1
+    assert (got.0 - 62.0).abs() <= 1.0
+    assert (got.1 - 100.0).abs() <= 1.0
+}
+
+test "covered_area matches Shapely on a thin sliver" {
+    let coords: Vec<f64> = [0.0f64, 0.0, 1.0, 0.0, 0.0, 1e-09, 0.0, 0.0]
+    let rings: Vec<u64> = [0u64]
+    let cover_coords: Vec<f64> = [-1.0f64, -1.0, 0.5, -1.0, 0.5, 1.0, -1.0, 1.0, -1.0, -1.0]
+    let cover_rings: Vec<u64> = [0u64]
+    let cover_polygons: Vec<u64> = [0u64]
+    let ps = polygon.Polygons.build(cover_coords, cover_rings, cover_polygons)?
+    let got = ps.covered_area(coords, rings, 256)?
+    assert got.0 >= 0.0 && got.0 <= got.1
+    assert (got.0 - 3.7500000000000005e-10).abs() <= 5.0000000000000005e-12
+    assert (got.1 - 5e-10).abs() <= 5.0000000000000005e-12
+}
+
+test "covered_area matches Shapely for a polygon fully inside" {
+    let coords: Vec<f64> = [2.0f64, 2.0, 4.0, 2.0, 4.0, 5.0, 1.0, 6.0, 2.0, 2.0]
+    let rings: Vec<u64> = [0u64]
+    let cover_coords: Vec<f64> = [0.0f64, 0.0, 10.0, 0.0, 10.0, 10.0, 0.0, 10.0, 0.0, 0.0]
+    let cover_rings: Vec<u64> = [0u64]
+    let cover_polygons: Vec<u64> = [0u64]
+    let ps = polygon.Polygons.build(cover_coords, cover_rings, cover_polygons)?
+    let got = ps.covered_area(coords, rings, 256)?
+    assert got.0 >= 0.0 && got.0 <= got.1
+    assert (got.0 - 8.5).abs() <= 0.085
+    assert (got.1 - 8.5).abs() <= 0.085
+}
+
+test "covered_area matches Shapely for a polygon fully outside" {
+    let coords: Vec<f64> = [20.0f64, 20.0, 25.0, 20.0, 25.0, 25.0, 20.0, 25.0, 20.0, 20.0]
+    let rings: Vec<u64> = [0u64]
+    let cover_coords: Vec<f64> = [0.0f64, 0.0, 10.0, 0.0, 10.0, 10.0, 0.0, 10.0, 0.0, 0.0]
+    let cover_rings: Vec<u64> = [0u64]
+    let cover_polygons: Vec<u64> = [0u64]
+    let ps = polygon.Polygons.build(cover_coords, cover_rings, cover_polygons)?
+    let got = ps.covered_area(coords, rings, 256)?
+    assert got.0 >= 0.0 && got.0 <= got.1
+    assert (got.0 - 0.0).abs() <= 0.25
+    assert (got.1 - 25.0).abs() <= 0.25
+}

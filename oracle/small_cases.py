@@ -1727,6 +1727,134 @@ record_points("Points.nearest matches SciPy cKDTree distances on duplicates",
 record_points("Points.nearest matches SciPy cKDTree on all equal points",
               [(2.5, -1.25)] * 8, [(0.0, 0.0), (2.5, -1.25), (9.0, 4.0)])
 
+def record_line_coverage(title, line, cover_polys, open_rings=False):
+    for poly in cover_polys:
+        assert poly.is_valid, title
+    union = shapely.union_all(cover_polys)
+    geom = LineString(line)
+    want_covered = geom.intersection(union).length
+    want_total = geom.length
+    coords, rings, poly_starts = polygon_input(cover_polys, open_rings)
+    body = [
+        f"let coords: Vec<f64> = {lit(coords, 'f64')}",
+        f"let rings: Vec<u64> = {lit(rings, 'u64')}",
+        f"let polygons: Vec<u64> = {lit(poly_starts, 'u64')}",
+        f"let line: Vec<f64> = {lit(flat(line), 'f64')}",
+        "let ps = polygon.Polygons.build(coords, rings, polygons)?",
+        "let got = ps.covered_length(line)?",
+        "assert got.0 >= 0.0 && got.0 <= got.1",
+    ]
+    if want_covered == 0.0:
+        body.append("assert got.0 == 0.0")
+    else:
+        body.append(f"assert (got.0 - {want_covered!r}).abs() <= 1e-9 * {want_covered!r}")
+    if want_total == 0.0:
+        body.append("assert got.1 == 0.0")
+    else:
+        body.append(f"assert (got.1 - {want_total!r}).abs() <= 1e-9 * {want_total!r}")
+    case("polygon", title, body)
+
+
+def record_area_coverage(title, target_poly, cover_polys, scan_lines=256):
+    assert target_poly.is_valid, title
+    for poly in cover_polys:
+        assert poly.is_valid, title
+    union = shapely.union_all(cover_polys)
+    want_covered = target_poly.intersection(union).area
+    want_total = target_poly.area
+    tol = 0.01 * want_total
+    t_coords, t_rings, _ = polygon_input([target_poly])
+    c_coords, c_rings, c_polys = polygon_input(cover_polys)
+    case("polygon", title, [
+        f"let coords: Vec<f64> = {lit(t_coords, 'f64')}",
+        f"let rings: Vec<u64> = {lit(t_rings, 'u64')}",
+        f"let cover_coords: Vec<f64> = {lit(c_coords, 'f64')}",
+        f"let cover_rings: Vec<u64> = {lit(c_rings, 'u64')}",
+        f"let cover_polygons: Vec<u64> = {lit(c_polys, 'u64')}",
+        "let ps = polygon.Polygons.build(cover_coords, cover_rings, cover_polygons)?",
+        f"let got = ps.covered_area(coords, rings, {scan_lines})?",
+        "assert got.0 >= 0.0 && got.0 <= got.1",
+        f"assert (got.0 - {want_covered!r}).abs() <= {tol!r}",
+        f"assert (got.1 - {want_total!r}).abs() <= {tol!r}",
+    ])
+
+
+record_line_coverage(
+    "covered_length matches Shapely through a polygon with holes",
+    [(-2.0, 3.0), (5.0, 3.0), (5.0, 8.0), (13.0, 8.0)],
+    [Polygon(outer, [hole_a, hole_b])])
+
+cover_a = Polygon([(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 4.0), (0.0, 0.0)])
+cover_b = Polygon([(2.0, 1.0), (6.0, 1.0), (6.0, 5.0), (2.0, 5.0), (2.0, 1.0)])
+record_line_coverage(
+    "covered_length matches Shapely on overlapping cover polygons",
+    [(-1.0, 2.5), (7.0, 2.5)],
+    [cover_a, cover_b])
+record_line_coverage(
+    "covered_length matches Shapely on a diagonal through overlapping cover polygons",
+    [(-1.0, 0.0), (7.0, 4.5)],
+    [cover_a, cover_b])
+
+border_a = Polygon([(0.0, 0.0), (3.0, 0.0), (3.0, 3.0), (0.0, 3.0), (0.0, 0.0)])
+border_b = Polygon([(3.0, 0.0), (6.0, 0.0), (6.0, 3.0), (3.0, 3.0), (3.0, 0.0)])
+record_line_coverage(
+    "covered_length matches Shapely along a shared border",
+    [(3.0, -1.0), (3.0, 4.0)],
+    [border_a, border_b])
+
+sliver_line_cover = Polygon([(0.0, 0.0), (1.0, 0.0), (0.0, 1.0e-9), (0.0, 0.0)])
+record_line_coverage(
+    "covered_length matches Shapely on a thin sliver",
+    [(0.0, 5.0e-10), (1.0, 5.0e-10)],
+    [sliver_line_cover])
+
+inside_cover = Polygon([(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0), (0.0, 0.0)])
+record_line_coverage(
+    "covered_length matches Shapely for a line fully inside",
+    [(2.0, 2.0), (8.0, 8.0)],
+    [inside_cover])
+record_line_coverage(
+    "covered_length matches Shapely for a line fully outside",
+    [(20.0, 0.0), (30.0, 5.0)],
+    [inside_cover])
+
+area_target = Polygon(outer, [hole_a, hole_b])
+area_cover_a = Polygon([(-3.0, -1.0), (6.0, -1.0), (6.0, 8.0), (-3.0, 8.0), (-3.0, -1.0)])
+area_cover_b = Polygon([(3.0, 3.0), (11.0, 3.0), (11.0, 11.0), (3.0, 11.0), (3.0, 3.0)])
+record_area_coverage(
+    "covered_area matches Shapely on a polygon with holes and overlapping cover",
+    area_target,
+    [area_cover_a, area_cover_b])
+
+record_area_coverage(
+    "covered_area matches Shapely on a wavy polygon with a hole fully covered",
+    wavy,
+    [Polygon([(-10.0, -10.0), (10.0, -10.0), (10.0, 10.0), (-10.0, 10.0), (-10.0, -10.0)])])
+
+area_square = Polygon([(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0), (0.0, 0.0)])
+area_overlap_a = Polygon([(0.0, 0.0), (7.0, 0.0), (7.0, 4.0), (0.0, 4.0), (0.0, 0.0)])
+area_overlap_b = Polygon([(3.0, 2.0), (10.0, 2.0), (10.0, 8.0), (3.0, 8.0), (3.0, 2.0)])
+record_area_coverage(
+    "covered_area matches Shapely on partially overlapping cover polygons",
+    area_square,
+    [area_overlap_a, area_overlap_b])
+
+sliver_area_target = Polygon([(0.0, 0.0), (1.0, 0.0), (0.0, 1.0e-9), (0.0, 0.0)])
+sliver_area_cover = Polygon([(-1.0, -1.0), (0.5, -1.0), (0.5, 1.0), (-1.0, 1.0), (-1.0, -1.0)])
+record_area_coverage(
+    "covered_area matches Shapely on a thin sliver",
+    sliver_area_target,
+    [sliver_area_cover])
+
+record_area_coverage(
+    "covered_area matches Shapely for a polygon fully inside",
+    Polygon([(2.0, 2.0), (4.0, 2.0), (4.0, 5.0), (1.0, 6.0), (2.0, 2.0)]),
+    [inside_cover])
+record_area_coverage(
+    "covered_area matches Shapely for a polygon fully outside",
+    Polygon([(20.0, 20.0), (25.0, 20.0), (25.0, 25.0), (20.0, 25.0), (20.0, 20.0)]),
+    [inside_cover])
+
 out = Path(sys.argv[1])
 for pkg, cases in files.items():
     p = out / "pkg" / pkg
