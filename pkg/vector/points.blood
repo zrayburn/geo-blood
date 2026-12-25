@@ -82,12 +82,6 @@ priv fn raw_box(px: f64, py: f64, minx: f64, miny: f64, maxx: f64, maxy: f64) ->
     dx * dx + dy * dy
 }
 
-@inline
-priv fn box_raw(p: Points, node: u64, px: f64, py: f64) -> f64 {
-    let b = node * 4
-    raw_box(px, py, p.boxes[b], p.boxes[b + 1], p.boxes[b + 2], p.boxes[b + 3])
-}
-
 /// Builds a reusable nearest-point index over flat `[x0, y0, x1, y1, ...]` coordinates in
 /// caller units.
 ///
