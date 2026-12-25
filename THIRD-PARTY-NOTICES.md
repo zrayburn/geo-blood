@@ -329,9 +329,11 @@ or constants:
 - `pkg/utm`: compared with PROJ 9.5.1 `src/projections/tmerc.cpp` (Poder/Engsager
   exact implementation) and `src/mlfn.cpp`. It uses the published Krueger series
   coefficients with an independent Clenshaw recurrence.
-- `pkg/geojson`: compared with GEOS 3.14.1 `src/algorithm/CGAlgorithmsDD.cpp` and
-  `src/algorithm/RobustDeterminant.cpp`; it uses published Shewchuk exact
-  arithmetic and an independent scanline rasteriser.
+- `pkg/polygon` and `pkg/geojson`: compared with GEOS 3.14.1
+  `src/algorithm/CGAlgorithmsDD.cpp` and `src/algorithm/RobustDeterminant.cpp`;
+  `polygon` holds the shared exact orientation helper and point-in-polygon scan,
+  and `geojson` the scanline rasteriser. Both use published Shewchuk exact
+  arithmetic and independent Blood code.
 - `pkg/geotiff`: original TIFF/GeoTIFF parser; no code, tables or constants from
   tifffile 2026.3.3 (format tags and constants come from the TIFF/GeoTIFF specs).
 - `pkg/wasm`: original wrappers around the workspace packages.
