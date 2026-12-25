@@ -131,3 +131,25 @@ test "geo_label_regions and geo_label_sum reject bad input" {
     assert wasm.x_label_regions(empty_labels, 4294967295, 4294967295, 0, mut empty_regions) == 1
     assert wasm.x_label_sum(empty_labels, empty_values, 4294967295, 4294967295, 0, mut empty_sums) == 1
 }
+
+test "geo_outline reports needed sizes and then fills the buffers" {
+    let mask: Vec<u8> = [1u8, 1, 1, 0]
+    let coords: Vec<i64> = []
+    let rings: Vec<u64> = []
+    let polys: Vec<u64> = []
+    let sizes: Vec<f64> = Vec.filled(3, 0.0f64)
+    let code = wasm.x_outline(mask, 2, 2, mut coords, mut rings, mut polys, mut sizes)
+    assert code == 2
+    assert sizes[0] == 12.0 && sizes[1] == 1.0 && sizes[2] == 1.0
+    let out_c: Vec<i64> = Vec.filled(12, 0i64)
+    let out_r: Vec<u64> = Vec.filled(1, 0u64)
+    let out_p: Vec<u64> = Vec.filled(1, 0u64)
+    assert wasm.x_outline(mask, 2, 2, mut out_c, mut out_r, mut out_p, mut sizes) == 0
+    assert sizes[0] == 12.0 && sizes[1] == 1.0 && sizes[2] == 1.0
+    assert out_c == [0i64, 0, 2, 0, 2, 1, 1, 1, 1, 2, 0, 2]
+    assert out_r == [0u64] && out_p == [0u64]
+    let short_sizes: Vec<f64> = Vec.filled(2, 0.0f64)
+    assert wasm.x_outline(mask, 2, 2, mut out_c, mut out_r, mut out_p, mut short_sizes) == 1
+    let wrong_mask: Vec<u8> = [1u8, 0]
+    assert wasm.x_outline(wrong_mask, 2, 2, mut out_c, mut out_r, mut out_p, mut sizes) == 1
+}
