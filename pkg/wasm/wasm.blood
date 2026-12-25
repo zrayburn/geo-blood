@@ -557,6 +557,63 @@ pub fn x_outline(
     }
 }
 
+/// Eigenvalues and larger-eigenvalue eigenvector of the symmetric matrix `[[a, b], [b, c]]`.
+/// Writes `small`, `large`, `axis_x`, `axis_y` to `out[0..4]` (in ascending eigenvalue order)
+/// and returns 0 on success, or 1 for non-finite input or an `out` shorter than 4 entries.
+@export("geo_eigh2")
+pub fn x_eigh2(a: f64, b: f64, c: f64, mut out: [f64]) -> u32 {
+    if out.len() < 4 { return 1u32 }
+    try {
+        let e = vector.eigh2(a, b, c)?
+        out[0] = e.small
+        out[1] = e.large
+        out[2] = e.x
+        out[3] = e.y
+        0u32
+    } catch {
+        vector.BadInput.Empty {}
+        | vector.BadInput.OddCoordinates { .. }
+        | vector.BadInput.NoLines {}
+        | vector.BadInput.BadStarts { .. }
+        | vector.BadInput.TooFewVertices { .. }
+        | vector.BadInput.BufferTooSmall { .. }
+        | vector.BadInput.BadTolerance {}
+        | vector.BadInput.NonFinite {}
+        => 1u32
+    }
+}
+
+/// Principal axis of flat `[x, y, ...]` points in caller units. Writes `center_x`, `center_y`,
+/// `axis_x`, `axis_y`, `variance_small`, `variance_large`, `min_projection`,
+/// `max_projection` to `out[0..8]` and returns 0 on success, or 1 for odd-length or empty
+/// points, non-finite coordinates, or an `out` shorter than 8 entries.
+@export("geo_principal_axis")
+pub fn x_principal_axis(points: [f64], mut out: [f64]) -> u32 {
+    if out.len() < 8 { return 1u32 }
+    try {
+        let p = vector.principal_axis(points)?
+        out[0] = p.center_x
+        out[1] = p.center_y
+        out[2] = p.axis_x
+        out[3] = p.axis_y
+        out[4] = p.variance_small
+        out[5] = p.variance_large
+        out[6] = p.min_projection
+        out[7] = p.max_projection
+        0u32
+    } catch {
+        vector.BadInput.Empty {}
+        | vector.BadInput.OddCoordinates { .. }
+        | vector.BadInput.NoLines {}
+        | vector.BadInput.BadStarts { .. }
+        | vector.BadInput.TooFewVertices { .. }
+        | vector.BadInput.BufferTooSmall { .. }
+        | vector.BadInput.BadTolerance {}
+        | vector.BadInput.NonFinite {}
+        => 1u32
+    }
+}
+
 /// Keep-alive anchor: a cdylib only keeps what its root reaches.
 @export("geo_root")
 pub fn root(flag: u32) -> u32 {
@@ -614,6 +671,8 @@ pub fn root(flag: u32) -> u32 {
         let ops: [u64; 1] = [0u64]
         let os: [f64; 3] = [0.0f64; 3]
         let _ = x_outline(b, 1, 1, mut oc, mut ors, mut ops, mut os)
+        let _ = x_eigh2(1.0, 0.0, 1.0, mut d)
+        let _ = x_principal_axis(q, mut d)
     }
     flag
 }

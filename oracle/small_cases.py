@@ -1485,6 +1485,197 @@ for title, shape, density in (
 ):
     outline_case(title, (ornng.random(shape) < density).astype(np.uint8))
 
+# Principal-axis and 2x2 eigen cases use their own RNG and explicit fixtures so earlier
+# packages' recorded values do not move.
+erng = np.random.default_rng(20261228)
+
+
+def record_eigh2(title, a, b, c):
+    matrix = np.array([[a, b], [b, c]], dtype=np.float64)
+    values, vectors = np.linalg.eigh(matrix)
+    axis = vectors[:, 1]
+    case("vector", title, [
+        f"let e = vector.eigh2({float(a)!r}, {float(b)!r}, {float(c)!r})?",
+        f"assert close_rel(e.small, {float(values[0])!r})",
+        f"assert close_rel(e.large, {float(values[1])!r})",
+        f"assert close_rel(e.x, {float(axis[0])!r})",
+        f"assert close_rel(e.y, {float(axis[1])!r})",
+    ])
+
+
+record_eigh2("eigh2 matches numpy when b is 0 and the first diagonal is larger", 2.0, 0.0, 1.0)
+record_eigh2("eigh2 matches numpy when b is 0 and the second diagonal is larger", 1.0, 0.0, 2.0)
+record_eigh2("eigh2 matches numpy when b is 0 and both diagonals are negative", -1.0, 0.0, -2.0)
+record_eigh2("eigh2 matches numpy with equal eigenvalues", 1.5, 0.0, 1.5)
+record_eigh2("eigh2 matches numpy for the zero matrix", 0.0, 0.0, 0.0)
+record_eigh2("eigh2 matches numpy with a negative off-diagonal", 3.0, -1.0, 1.0)
+record_eigh2("eigh2 matches numpy with a positive off-diagonal", 3.0, 1.0, 1.0)
+record_eigh2("eigh2 matches numpy on a trace-zero matrix", 0.0, -1.0, 0.0)
+record_eigh2("eigh2 matches numpy with nearly equal eigenvalues", 1.0, 1.0e-8, 1.0 + 1.0e-12)
+record_eigh2("eigh2 matches numpy when b is below the diagonal split tolerance", 1.0, 1.0e-16, 1.0)
+record_eigh2("eigh2 matches numpy scaled by 1e-12", 2.0e-12, 1.0e-12, 2.0e-12)
+record_eigh2("eigh2 matches numpy scaled by 1e12", 3.0e12, -1.0e12, 1.0e12)
+record_eigh2("eigh2 matches numpy with negative trace and positive off-diagonal", -3.0, 1.0, 1.0)
+record_eigh2("eigh2 matches numpy with negative trace and negative off-diagonal", -2.0, -1.5, 0.5)
+record_eigh2(
+    "eigh2 matches numpy with tiny b above the outer split threshold and one zero diagonal",
+    1.0, 1.0e-160, 0.0)
+record_eigh2(
+    "eigh2 matches numpy with tiny b above the outer split threshold on unequal diagonals",
+    0.8088850788127614, 3.689543333856865e-17, 0.13653309878867698)
+
+eigh_rng = np.random.default_rng(20261231)
+for case_index in range(40):
+    scale = 10.0 ** int(eigh_rng.integers(-12, 13))
+    kind = case_index % 8
+    if kind == 0:
+        a = float(eigh_rng.normal()) * scale
+        c = float(eigh_rng.normal()) * scale
+        b = (float(eigh_rng.choice([-1.0, 1.0]))
+             * np.sqrt(abs(a * c)) * 2.0 ** -53 * float(eigh_rng.uniform(0.25, 4.0)))
+    elif kind == 1:
+        a = float(eigh_rng.normal()) * scale
+        c = 0.0
+        b = float(eigh_rng.normal()) * scale * 10.0 ** (-int(eigh_rng.integers(160, 180)))
+    elif kind == 2:
+        a = 0.0
+        c = 0.0
+        b = float(eigh_rng.normal()) * scale * 10.0 ** (-int(eigh_rng.integers(150, 180)))
+    elif kind == 3:
+        a = float(eigh_rng.normal()) * scale
+        c = float(eigh_rng.normal()) * scale
+        b = float(eigh_rng.normal()) * scale * 10.0 ** (-int(eigh_rng.integers(10, 18)))
+    elif kind == 4:
+        a = float(eigh_rng.normal()) * scale
+        c = a + float(eigh_rng.normal()) * scale * 1.0e-12
+        b = float(eigh_rng.normal()) * scale * 10.0 ** (-int(eigh_rng.integers(8, 17)))
+    elif kind == 5:
+        a = -abs(float(eigh_rng.normal())) * scale
+        c = -abs(float(eigh_rng.normal())) * scale
+        b = float(eigh_rng.normal()) * scale
+    elif kind == 6:
+        a = -abs(float(eigh_rng.normal())) * scale
+        c = -abs(float(eigh_rng.normal())) * scale
+        b = float(eigh_rng.normal()) * scale * 10.0 ** (-int(eigh_rng.integers(10, 18)))
+    else:
+        a = float(eigh_rng.normal()) * scale
+        c = float(eigh_rng.normal()) * scale
+        b = float(eigh_rng.normal()) * scale * 1.0e-16
+    record_eigh2(f"eigh2 matches numpy on random near-diagonal matrix {case_index}", a, b, c)
+
+
+def principal_axis_reference(pts, all_equal=False):
+    pts = np.asarray(pts, dtype=np.float64)
+    n = pts.shape[0]
+    if all_equal:
+        _, vectors = np.linalg.eigh(np.zeros((2, 2), dtype=np.float64))
+        axis = vectors[:, 1]
+        return (float(pts[0, 0]), float(pts[0, 1]), float(axis[0]), float(axis[1]),
+                0.0, 0.0, 0.0, 0.0)
+    center = pts.mean(axis=0)
+    centered = pts - center
+    cov = (centered.T @ centered) / n
+    values, vectors = np.linalg.eigh(cov)
+    axis = vectors[:, 1]
+    projections = centered @ axis
+    return (float(center[0]), float(center[1]), float(axis[0]), float(axis[1]),
+            float(values[0]), float(values[1]),
+            float(projections.min()), float(projections.max()))
+
+
+def record_principal_axis(title, pts, all_equal=False):
+    coords = [float(v) for p in pts for v in p]
+    center_x, center_y, axis_x, axis_y, var_small, var_large, min_p, max_p = (
+        principal_axis_reference(pts, all_equal))
+    case("vector", title, [
+        f"let pts: Vec<f64> = {lit(coords, 'f64')}",
+        "let p = vector.principal_axis(pts)?",
+        f"assert close_rel(p.center_x, {center_x!r})",
+        f"assert close_rel(p.center_y, {center_y!r})",
+        f"assert close_rel(p.axis_x, {axis_x!r})",
+        f"assert close_rel(p.axis_y, {axis_y!r})",
+        f"assert close_rel(p.variance_small, {var_small!r})",
+        f"assert close_rel(p.variance_large, {var_large!r})",
+        f"assert close_rel(p.min_projection, {min_p!r})",
+        f"assert close_rel(p.max_projection, {max_p!r})",
+    ])
+
+
+grid_pts = [
+    (500000.0 + c * 30.0, 5000000.0 + r * 30.0)
+    for r in range(5) for c in range(7)
+]
+record_principal_axis(
+    "principal_axis matches numpy on grid cells at UTM coordinates", grid_pts)
+
+angle = 0.7
+rotated_pts = [
+    (round(500000.0 + c * 30.0 * np.cos(angle) - r * 20.0 * np.sin(angle), 3),
+     round(5000000.0 + c * 30.0 * np.sin(angle) + r * 20.0 * np.cos(angle), 3))
+    for r in range(4) for c in range(9)
+]
+record_principal_axis(
+    "principal_axis matches numpy on rotated grid cells at UTM coordinates", rotated_pts)
+
+scattered_pts = [
+    (round(500000.0 + float(erng.uniform(-120.0, 120.0)), 3),
+     round(5000000.0 + float(erng.uniform(-80.0, 80.0)), 3))
+    for _ in range(19)
+]
+record_principal_axis(
+    "principal_axis matches numpy on a scattered cloud at UTM coordinates", scattered_pts)
+record_principal_axis(
+    "principal_axis matches numpy for one point", [(500000.0, 5000000.0)])
+equal_pts = [(512345.6789, 4987654.321)] * 7
+record_principal_axis(
+    "principal_axis matches numpy for all equal points at UTM coordinates",
+    equal_pts, all_equal=True)
+
+
+def principal_axis_lcg_points(count):
+    mask = (1 << 64) - 1
+    state = 0x9E3779B97F4A7C15
+    pts = []
+    for _ in range(count):
+        state = (state * 6364136223846793005 + 1442695040888963407) & mask
+        dx = ((state >> 11) / 9007199254740992.0 - 0.5) * 200.0
+        state = (state * 6364136223846793005 + 1442695040888963407) & mask
+        dy = ((state >> 11) / 9007199254740992.0 - 0.5) * 50.0
+        pts.append((500000.0 + dx, 5000000.0 + dy))
+    return pts
+
+
+large_pts = principal_axis_lcg_points(100000)
+(cx, cy, ax, ay, var_small, var_large, min_p, max_p) = principal_axis_reference(large_pts)
+case("vector", "principal_axis matches numpy on 100,000 points around UTM coordinates", [
+    "let n: u64 = 100000",
+    "let state: u64 = 0x9e3779b97f4a7c15",
+    "let pts: Vec<f64> = Vec.with_capacity(n * 2)",
+    "for _ in 0..n {",
+    "    state = std.u64.wrapping_add(std.u64.wrapping_mul(state, 6364136223846793005u64), 1442695040888963407u64)",
+    "    let dx = (((state >> 11).to_f64() / 9007199254740992.0) - 0.5) * 200.0",
+    "    state = std.u64.wrapping_add(std.u64.wrapping_mul(state, 6364136223846793005u64), 1442695040888963407u64)",
+    "    let dy = (((state >> 11).to_f64() / 9007199254740992.0) - 0.5) * 50.0",
+    "    pts.push(500000.0 + dx)",
+    "    pts.push(5000000.0 + dy)",
+    "}",
+    "let p = vector.principal_axis(pts)?",
+    f"assert close_rel(p.center_x, {cx!r})",
+    f"assert close_rel(p.center_y, {cy!r})",
+    f"assert close_rel(p.axis_x, {ax!r})",
+    f"assert close_rel(p.axis_y, {ay!r})",
+    f"assert close_rel(p.variance_small, {var_small!r})",
+    f"assert close_rel(p.variance_large, {var_large!r})",
+    f"assert close_rel(p.min_projection, {min_p!r})",
+    f"assert close_rel(p.max_projection, {max_p!r})",
+])
+
+if "vector" in files:
+    files["vector"].insert(0,
+        "priv fn close_rel(got: f64, want: f64) -> bool {\n"
+        "    if want == 0.0 { got == 0.0 } else { (got - want).abs() <= 1e-12 * want.abs() }\n"
+        "}\n")
+
 out = Path(sys.argv[1])
 for pkg, cases in files.items():
     p = out / "pkg" / pkg

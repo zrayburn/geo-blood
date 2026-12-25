@@ -308,6 +308,66 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
+## LAPACK 3.12.0
+
+- **Package:** `pkg/vector` (`eigen.blood`)
+- **Derived from:** `dlaev2.f` (`DLAEV2`) and `dsteqr.f` (`DSTEQR`): the 2x2 symmetric
+  eigenvalue/eigenvector calculation and its sign conventions plus the diagonal split threshold,
+  Copyright (c) 1992-2023 The University of Tennessee and The University of Tennessee Research
+  Foundation, The University of California Berkeley and The University of Colorado Denver.
+- **Licence:** BSD-3-Clause (full `LICENSE` of Reference-LAPACK v3.12.0 below).
+
+```text
+Copyright (c) 1992-2023 The University of Tennessee and The University
+                        of Tennessee Research Foundation.  All rights
+                        reserved.
+Copyright (c) 2000-2023 The University of California Berkeley. All
+                        rights reserved.
+Copyright (c) 2006-2023 The University of Colorado Denver.  All rights
+                        reserved.
+
+$COPYRIGHT$
+
+Additional copyrights may follow
+
+$HEADER$
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+- Redistributions of source code must retain the above copyright
+  notice, this list of conditions and the following disclaimer.
+
+- Redistributions in binary form must reproduce the above copyright
+  notice, this list of conditions and the following disclaimer listed
+  in this license in the documentation and/or other materials
+  provided with the distribution.
+
+- Neither the name of the copyright holders nor the names of its
+  contributors may be used to endorse or promote products derived from
+  this software without specific prior written permission.
+
+The copyright holders provide no reassurances that the source code
+provided does not infringe any patent, copyright, or any other
+intellectual property rights of third parties.  The copyright holders
+disclaim any liability to any recipient for claims brought against
+recipient by any third party for infringement of that parties
+intellectual property rights.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
 ## Audited packages without third-party notices
 
 The other packages were checked against the reference sources and only reimplement
@@ -318,14 +378,16 @@ or constants:
   `_mcp.pxd`, `heap.pyx` and `mcp.py`. The binary heap, grid scan and path
   traceback are independent Blood code; it uses the published `MCP_Geometric`
   travel-cost formula.
-- `pkg/vector`: compared with GEOS 3.14.1 `src/algorithm/Distance.cpp`,
+- `pkg/vector`: the nearest-line, simplification and rotated-rectangle code was compared with
+  GEOS 3.14.1 `src/algorithm/Distance.cpp`,
   `src/algorithm/distance/DistanceToPoint.cpp`,
   `src/simplify/DouglasPeuckerLineSimplifier.cpp`,
   `src/simplify/DouglasPeuckerSimplifier.cpp`,
   `src/algorithm/MinimumAreaRectangle.cpp` and `src/algorithm/Rectangle.cpp`, and
-  Shapely 2.2.0 `shapely/algorithms/_oriented_envelope.py`. The implementations use
-  standard point-to-segment, Douglas-Peucker and rotating-calipers formulas and
-  are independent.
+  Shapely 2.2.0 `shapely/algorithms/_oriented_envelope.py`; those implementations use standard
+  point-to-segment, Douglas-Peucker and rotating-calipers formulas and are independent.
+  `principal_axis` uses standard centring, covariance and eigensolver formulas and only matches
+  NumPy 2.4.6 recorded results; `eigh2` is covered by the LAPACK notice above.
 - `pkg/utm`: compared with PROJ 9.5.1 `src/projections/tmerc.cpp` (Poder/Engsager
   exact implementation) and `src/mlfn.cpp`. It uses the published Krueger series
   coefficients with an independent Clenshaw recurrence.

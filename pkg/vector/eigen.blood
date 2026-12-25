@@ -1,0 +1,269 @@
+// The 2x2 eigen-decomposition path is derived from LAPACK 3.12.0 (`dlaev2.f`,
+// `dsteqr.f`), Copyright (c) 1992-2023 The University of Tennessee and The University of
+// Tennessee Research Foundation, The University of California Berkeley and The University of
+// Colorado Denver, BSD-3-Clause. See THIRD-PARTY-NOTICES.md for the licence text.
+/// Principal axis of a point cloud and the eigendecomposition of a 2x2 symmetric matrix.
+/// Coordinates are x, y pairs in caller units and variances are in squared caller units.
+namespace vector
+
+/// LAPACK `DLAMCH('E')`: half the machine epsilon, `2^-53`.
+priv const LAPACK_EPS: f64 = 1.1102230246251565e-16
+
+/// Result of `eigh2`, in ascending eigenvalue order.
+@derive(Copy)
+pub struct Eigen2 {
+    /// Smaller eigenvalue of the symmetric matrix `[[a, b], [b, c]]`.
+    pub small: f64,
+    /// Larger eigenvalue of the symmetric matrix `[[a, b], [b, c]]`.
+    pub large: f64,
+    /// X component of the unit eigenvector for `large`, with NumPy's sign.
+    pub x: f64,
+    /// Y component of the unit eigenvector for `large`, with NumPy's sign.
+    pub y: f64,
+}
+
+/// Eigenvalues and larger-eigenvalue eigenvector of the symmetric matrix `[[a, b], [b, c]]`.
+///
+/// Returns both eigenvalues in ascending order (`small <= large`) and the unit eigenvector
+/// `(x, y)` for `large`. The sign follows LAPACK `dsteqr`/`dlaev2`, and therefore
+/// `numpy.linalg.eigh` 2.4.6. A zero or negligible `b` is treated as diagonal using `dsteqr`'s
+/// two tests: an outer relative test `|b| <= sqrt(|a|) * sqrt(|c|) * 2^-53` before scaling, and
+/// an inner squared test `b^2 <= 2^-106 * |a| * |c| + SAFMIN` (`SAFMIN =
+/// 2.2250738585072014e-308`) on the scaled entries. Diagonal input keeps the order of `a` and
+/// `c`, so equal diagonals give the axis `(0, 1)`, matching NumPy for a zero matrix. NaN or
+/// infinite `a`, `b` or `c` fails with `BadInput.NonFinite`. Recorded oracle cases match NumPy
+/// 2.4.6 within 1e-12 relative, sign included.
+pub fn eigh2(a: f64, b: f64, c: f64) -> Eigen2 fails { BadInput } {
+    if !a.is_finite() || !b.is_finite() || !c.is_finite() { fail .NonFinite }
+    let diagonal = if b == 0.0 {
+        true
+    } else {
+        b.abs() <= (std.f64.sqrt(a.abs()) * std.f64.sqrt(c.abs())) * LAPACK_EPS
+    }
+    if diagonal {
+        if c < a {
+            return Eigen2 { small: c, large: a, x: 1.0, y: 0.0 }
+        }
+        return Eigen2 { small: a, large: c, x: 0.0, y: 1.0 }
+    }
+    let eps2 = LAPACK_EPS * LAPACK_EPS
+    let ssfmax = std.f64.sqrt(1.0 / std.f64.MIN_POSITIVE) / 3.0
+    let ssfmin = std.f64.sqrt(std.f64.MIN_POSITIVE) / eps2
+    let anorm = std.f64.max(std.f64.max(a.abs(), b.abs()), c.abs())
+    let scale: f64 = 1.0
+    let unscale: f64 = 1.0
+    if anorm > ssfmax {
+        scale = ssfmax / anorm
+        unscale = anorm / ssfmax
+    } else if anorm < ssfmin {
+        scale = ssfmin / anorm
+        unscale = anorm / ssfmin
+    }
+    let d1 = a * scale
+    let d2 = c * scale
+    let e = b * scale
+    let limit = if c.abs() < a.abs() {
+        (eps2 * d2.abs()) * d1.abs() + std.f64.MIN_POSITIVE
+    } else {
+        (eps2 * d1.abs()) * d2.abs() + std.f64.MIN_POSITIVE
+    }
+    if e.abs() * e.abs() <= limit {
+        let v1 = d1 * unscale
+        let v2 = d2 * unscale
+        if v2 < v1 {
+            return Eigen2 { small: v2, large: v1, x: 1.0, y: 0.0 }
+        }
+        return Eigen2 { small: v1, large: v2, x: 0.0, y: 1.0 }
+    }
+    let ev = dlaev2(d1, e, d2)
+    let rt1 = ev.0 * unscale
+    let rt2 = ev.1 * unscale
+    if rt2 < rt1 {
+        Eigen2 { small: rt2, large: rt1, x: ev.2, y: ev.3 }
+    } else {
+        Eigen2 { small: rt1, large: rt2, x: -ev.3, y: ev.2 }
+    }
+}
+
+/// LAPACK `DLAEV2`: `(rt1, rt2, cs1, sn1)` with `rt1` of larger absolute value and
+/// `(cs1, sn1)` its unit eigenvector for `[[a, b], [b, c]]`.
+priv fn dlaev2(a: f64, b: f64, c: f64) -> (f64, f64, f64, f64) {
+    let sm = a + c
+    let df = a - c
+    let adf = df.abs()
+    let tb = b + b
+    let ab = tb.abs()
+    let acmx: f64 = 0.0
+    let acmn: f64 = 0.0
+    if a.abs() > c.abs() {
+        acmx = a
+        acmn = c
+    } else {
+        acmx = c
+        acmn = a
+    }
+    let rt: f64 = 0.0
+    if adf > ab {
+        let q = ab / adf
+        rt = adf * std.f64.sqrt(1.0 + q * q)
+    } else if adf < ab {
+        let q = adf / ab
+        rt = ab * std.f64.sqrt(1.0 + q * q)
+    } else {
+        rt = ab * std.f64.sqrt(2.0)
+    }
+    let rt1: f64 = 0.0
+    let rt2: f64 = 0.0
+    let sgn1: i64 = 0
+    if sm < 0.0 {
+        rt1 = 0.5 * (sm - rt)
+        sgn1 = -1
+        rt2 = (acmx / rt1) * acmn - (b / rt1) * b
+    } else if sm > 0.0 {
+        rt1 = 0.5 * (sm + rt)
+        sgn1 = 1
+        rt2 = (acmx / rt1) * acmn - (b / rt1) * b
+    } else {
+        rt1 = 0.5 * rt
+        rt2 = -0.5 * rt
+        sgn1 = 1
+    }
+    let cs: f64 = 0.0
+    let sgn2: i64 = 0
+    if df >= 0.0 {
+        cs = df + rt
+        sgn2 = 1
+    } else {
+        cs = df - rt
+        sgn2 = -1
+    }
+    let acs = cs.abs()
+    let cs1: f64 = 0.0
+    let sn1: f64 = 0.0
+    if acs > ab {
+        let ct = -tb / cs
+        sn1 = 1.0 / std.f64.sqrt(1.0 + ct * ct)
+        cs1 = ct * sn1
+    } else if ab == 0.0 {
+        cs1 = 1.0
+        sn1 = 0.0
+    } else {
+        let tn = -cs / tb
+        cs1 = 1.0 / std.f64.sqrt(1.0 + tn * tn)
+        sn1 = tn * cs1
+    }
+    if sgn1 == sgn2 {
+        let tn = cs1
+        cs1 = -sn1
+        sn1 = tn
+    }
+    (rt1, rt2, cs1, sn1)
+}
+
+/// Principal axis, centre, variances and projection range of a cloud of points.
+@derive(Copy)
+pub struct PrincipalAxis {
+    /// Mean x coordinate of the points, in caller units.
+    pub center_x: f64,
+    /// Mean y coordinate of the points, in caller units.
+    pub center_y: f64,
+    /// X component of the unit principal axis (the larger-variance eigenvector).
+    pub axis_x: f64,
+    /// Y component of the unit principal axis (the larger-variance eigenvector).
+    pub axis_y: f64,
+    /// Smaller covariance variance (across the axis), divided by `n`, in squared caller units.
+    pub variance_small: f64,
+    /// Larger covariance variance (along the axis), divided by `n`, in squared caller units.
+    pub variance_large: f64,
+    /// Smallest projection of the centred points on the unit axis, in caller units.
+    pub min_projection: f64,
+    /// Largest projection of the centred points on the unit axis, in caller units.
+    pub max_projection: f64,
+}
+
+/// Principal axis of a point cloud: centre, axis, both variances and the projection range.
+///
+/// `points` is flat `[x0, y0, x1, y1, ...]` in caller units; `n` is its point count. The centre is
+/// the arithmetic mean. Each centred point `(p - centre)` contributes to the 2x2 covariance
+/// matrix, whose entries are divided by `n` (population variance, not `n - 1`). `eigh2` supplies
+/// the unit principal axis `(axis_x, axis_y)` for the larger variance and both variances in
+/// ascending order (`variance_small` across the axis, `variance_large` along it); its sign matches
+/// `numpy.linalg.eigh` 2.4.6. `min_projection` and `max_projection` are the smallest and largest
+/// dot products of the centred points with that axis, in caller units. The centring follows NumPy
+/// `mean(points, axis=0)` and subtracts the mean before forming products, so UTM-sized coordinates
+/// retain their spread.
+///
+/// One point, or points that are all exactly equal, has centre at that point, zero variances, zero
+/// projections and the axis `(0, 1)` that NumPy gives for a zero covariance matrix. An odd-length
+/// slice fails with `BadInput.OddCoordinates`, an empty slice with `BadInput.Empty`, and NaN or
+/// infinite coordinates with `BadInput.NonFinite`. Recorded oracle cases match NumPy 2.4.6 within
+/// 1e-12 relative, including grid cells and UTM-sized coordinates.
+pub fn principal_axis(points: [f64]) -> PrincipalAxis fails { BadInput } {
+    if points.len() % 2 != 0 { fail .OddCoordinates { got: points.len() } }
+    if points.len() == 0 { fail .Empty }
+    for i in 0..points.len() {
+        if !points[i].is_finite() { fail .NonFinite }
+    }
+    let n = points.len() / 2
+    let p0x = points[0]
+    let p0y = points[1]
+    let all_equal = true
+    for i in 1..n {
+        if points[i * 2] != p0x || points[i * 2 + 1] != p0y {
+            all_equal = false
+        }
+    }
+    if all_equal {
+        return PrincipalAxis {
+            center_x: p0x,
+            center_y: p0y,
+            axis_x: 0.0,
+            axis_y: 1.0,
+            variance_small: 0.0,
+            variance_large: 0.0,
+            min_projection: 0.0,
+            max_projection: 0.0,
+        }
+    }
+    let sx: f64 = 0.0
+    let sy: f64 = 0.0
+    for i in 0..n {
+        sx += points[i * 2]
+        sy += points[i * 2 + 1]
+    }
+    let nf = n.to_f64()
+    let cx = sx / nf
+    let cy = sy / nf
+    let sxx: f64 = 0.0
+    let sxy: f64 = 0.0
+    let syy: f64 = 0.0
+    for i in 0..n {
+        let dx = points[i * 2] - cx
+        let dy = points[i * 2 + 1] - cy
+        sxx += dx * dx
+        sxy += dx * dy
+        syy += dy * dy
+    }
+    let e = eigh2(sxx / nf, sxy / nf, syy / nf)?
+    let ax = e.x
+    let ay = e.y
+    let min_p = std.f64.INFINITY
+    let max_p = -std.f64.INFINITY
+    for i in 0..n {
+        let dx = points[i * 2] - cx
+        let dy = points[i * 2 + 1] - cy
+        let p = dx * ax + dy * ay
+        if p < min_p { min_p = p }
+        if p > max_p { max_p = p }
+    }
+    PrincipalAxis {
+        center_x: cx,
+        center_y: cy,
+        axis_x: ax,
+        axis_y: ay,
+        variance_small: e.small,
+        variance_large: e.large,
+        min_projection: min_p,
+        max_projection: max_p,
+    }
+}

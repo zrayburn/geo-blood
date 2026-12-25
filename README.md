@@ -27,7 +27,7 @@ non-finite cell sizes) follow each kernel's doc comment.
 | `morphology` | Binary dilate, erode, open, close and fill holes; rectangular min/max and grey opening | SciPy 1.17.1 |
 | `skeleton` | Binary-mask thinning to one-cell-wide lines | scikit-image 0.26.0 |
 | `outline` | Polygon rings around the nonzero cells of a mask, with holes and islands | Shapely 2.2.0 |
-| `vector` | Nearest line, Douglas-Peucker simplification and minimum-area rotated rectangle over coordinate slices | Shapely 2.2.0 (nearest and rectangle 1e-9, simplify 1e-12) |
+| `vector` | Nearest line, principal axis and 2x2 eigenvectors, Douglas-Peucker simplification and minimum-area rotated rectangle over coordinate slices | Shapely 2.2.0 (nearest and rectangle 1e-9, simplify 1e-12), NumPy 2.4.6 (eigh2 and principal_axis 1e-12 relative) |
 | `wasm` | WebAssembly exports for all of the above | |
 
 `geotiff.Tiff.position` distinguishes missing placement (`.Missing`), a north-up placement including one at
@@ -78,7 +78,8 @@ label `count` and write one entry per label `1..=count` into caller buffers; lab
 `first_row..end_row` and `first_col..end_col` (ends exclusive, matching `scipy.ndimage.find_objects` and
 `np.bincount`); a label with no cells has `raster.Region.empty()`, cells `0` and all bounds `0`. `label_sum`
 writes each label's value sum (`0.0` for a missing label), and a NaN in `values` makes only that label's sum NaN,
-matching `scipy.ndimage.sum`. Both scan once in `O(rows * cols + count)` and fail with
+matching `scipy.ndimage.sum`. Both reset all of `out` before scanning, so a failure never leaves an old entry, scan once in
+`O(rows * cols + count)` and fail with
 `raster.BadShape.LabelOutOfRange { cell, label, count }` when a label is below `0` or above `count`, naming the
 flat cell `cell = row * cols + col`. Their `geo_label_regions` and `geo_label_sum` WebAssembly exports return `0`
 on success and `1` on failure; `geo_label_regions` writes five `u64`s per label (`cells`, `first_row`, `end_row`,
@@ -112,6 +113,18 @@ match opened {
 `polygon.Polygons.build(coords, rings, polygons)` checks flat coordinates, ring starts and polygon starts once so repeated `locate(x, y)` queries can ask whether a point is outside, on a polygon edge, or inside a polygon. Within one polygon rings combine even-odd, so holes subtract; separate polygons combine as a union and may overlap or touch. Inside wins over edge, then the lowest polygon index wins, and a point on a border shared by two polygons is an edge of the lowest such polygon even though it lies inside their union. Unclosed rings close implicitly and edges are decided with the public exact `polygon.orient`, which `geojson` also uses. The `geo_polygon_locate_batch` WebAssembly export runs many points against one set of polygons, writing 0 outside, 1 edge or 2 inside to `places` and the polygon index to `indices` (`0xffff_ffff` when outside).
 
 `outline.trace(mask, rows, cols, mut coords, mut ring_starts, mut polygon_starts)` writes rings along unit cell edges in whole-number `(column, row)` corners, using caller-owned flat buffers; `outline.sizes` reports the exact lengths first, and a short buffer fails with `outline.BadInput.BufferTooSmall` carrying all needed and provided lengths (the `geo_outline` WebAssembly export returns code `2` and writes those lengths into its `sizes` array). Outer rings are counterclockwise with positive area, holes clockwise with negative area, rings are implicitly closed with no repeated or collinear vertices, diagonal corner contacts split polygons and keep holes separate, and polygons are ordered by their first cell in row-major order.
+
+`vector.eigh2(a, b, c)` returns the eigenvalues of `[[a, b], [b, c]]` in ascending order and the
+unit eigenvector of the larger one, with the sign `numpy.linalg.eigh` 2.4.6 gives through LAPACK
+`dsteqr`/`dlaev2`. `principal_axis(points)` centres flat `[x, y, ...]` points, builds the 2x2
+covariance with division by `n`, and returns the centre, axis, both variances in ascending order
+and the smallest and largest projection of the centred points on the axis. One point or all-equal
+points have zero variances and axis `(0, 1)`. Empty, odd-length or non-finite input fails with
+`vector.BadInput`; recorded reference cases match NumPy within `1e-12` relative, including grid
+cells and UTM-sized coordinates. The `geo_eigh2` WebAssembly export writes four `f64`s (`small`,
+`large`, `axis_x`, `axis_y`) and `geo_principal_axis` writes eight (`center_x`, `center_y`,
+`axis_x`, `axis_y`, `variance_small`, `variance_large`, `min_projection`, `max_projection`); both
+return `0` on success and `1` on failure.
 
 ## Develop
 

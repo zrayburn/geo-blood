@@ -455,8 +455,8 @@ test "percentile refuses invalid q, empty values and mismatched out" {
         raster.percentile(empty, 50.0)?
         false
     } catch {
-        raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => true,
-        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } => false,
+        raster.BadShape.EmptyValues => true,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.LabelOutOfRange { .. } => false,
     }
     assert bad
     let q2: Vec<f64> = [0.0, 50.0, 100.0]
@@ -486,8 +486,8 @@ test "percentile refuses invalid q, empty values and mismatched out" {
         raster.percentiles(empty, q1, mut out1)?
         false
     } catch {
-        raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => true,
-        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } => false,
+        raster.BadShape.EmptyValues => true,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.LabelOutOfRange { .. } => false,
     }
     assert bad
 }

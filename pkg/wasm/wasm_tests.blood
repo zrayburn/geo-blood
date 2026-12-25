@@ -82,6 +82,49 @@ test "geo_nearest_line_batch rejects malformed input" {
     assert wasm.x_nearest_line_batch(empty_points, coords, starts, mut empty_dist, mut empty_idx, mut empty_near) == 0
 }
 
+test "geo_eigh2 writes eigenvalues and signed eigenvector" {
+    let out: Vec<f64> = Vec.filled(4, 0.0f64)
+    assert wasm.x_eigh2(2.0, 1.0, 2.0, mut out) == 0
+    assert (out[0] - 1.0).abs() <= 1e-15 && (out[1] - 3.0).abs() <= 1e-15
+    let s = std.f64.sqrt(0.5)
+    assert (out[2] - s).abs() <= 1e-15 && (out[3] - s).abs() <= 1e-15
+    assert wasm.x_eigh2(2.0, -1.0, 2.0, mut out) == 0
+    assert (out[2] + s).abs() <= 1e-15 && (out[3] - s).abs() <= 1e-15
+}
+
+test "geo_eigh2 rejects non-finite input and short output" {
+    let short: Vec<f64> = Vec.filled(3, 0.0f64)
+    assert wasm.x_eigh2(1.0, 0.0, 1.0, mut short) == 1
+    let out: Vec<f64> = Vec.filled(4, 0.0f64)
+    assert wasm.x_eigh2(std.f64.NAN, 0.0, 1.0, mut out) == 1
+    assert wasm.x_eigh2(0.0, std.f64.INFINITY, 1.0, mut out) == 1
+}
+
+test "geo_principal_axis writes centre, axis, variances and projections" {
+    let pts: Vec<f64> = [0.0, 0.0, 2.0, 0.0, 2.0, 1.0, 0.0, 1.0]
+    let out: Vec<f64> = Vec.filled(8, 0.0f64)
+    assert wasm.x_principal_axis(pts, mut out) == 0
+    assert out[0] == 1.0 && out[1] == 0.5
+    assert out[2] == 1.0 && out[3] == 0.0
+    assert out[4] == 0.25 && out[5] == 1.0
+    assert out[6] == -1.0 && out[7] == 1.0
+    let repeated: Vec<f64> = [512345.6789, 4987654.321, 512345.6789, 4987654.321]
+    assert wasm.x_principal_axis(repeated, mut out) == 0
+    assert out[0] == 512345.6789 && out[1] == 4987654.321
+    assert out[2] == 0.0 && out[3] == 1.0
+    assert out[4] == 0.0 && out[5] == 0.0 && out[6] == 0.0 && out[7] == 0.0
+}
+
+test "geo_principal_axis rejects bad input and short output" {
+    let short: Vec<f64> = Vec.filled(7, 0.0f64)
+    assert wasm.x_principal_axis([0.0, 0.0, 1.0, 1.0], mut short) == 1
+    let out: Vec<f64> = Vec.filled(8, 0.0f64)
+    let empty: Vec<f64> = []
+    assert wasm.x_principal_axis(empty, mut out) == 1
+    assert wasm.x_principal_axis([1.0, 2.0, 3.0], mut out) == 1
+    assert wasm.x_principal_axis([0.0, 0.0, std.f64.NAN, 1.0], mut out) == 1
+}
+
 test "geo_label_regions writes packed cell counts and bounds" {
     let labels: Vec<i32> = [1i32, 1, 0, 4, 0, 0, 2, 0]
     let out: Vec<u64> = Vec.filled(20, 9u64)
@@ -118,8 +161,10 @@ test "geo_label_regions and geo_label_sum reject bad input" {
     assert wasm.x_label_sum(labels, values, 2, 2, 2, mut short_sums) == 1
     // Buffer lengths and shapes are checked too.
     let short_labels: Vec<i32> = [0i32, 1]
-    assert wasm.x_label_regions(short_labels, 2, 2, 1, mut regions) == 1
-    assert wasm.x_label_sum(short_labels, values, 2, 2, 1, mut sums) == 1
+    let short_regions: Vec<u64> = Vec.filled(5, 0u64)
+    let short_sums: Vec<f64> = Vec.filled(1, 0.0f64)
+    assert wasm.x_label_regions(short_labels, 2, 2, 1, mut short_regions) == 1
+    assert wasm.x_label_sum(short_labels, values, 2, 2, 1, mut short_sums) == 1
     let short_values: Vec<f64> = [1.0f64]
     assert wasm.x_label_sum(labels, short_values, 2, 2, 2, mut sums) == 1
     let empty_labels: Vec<i32> = []

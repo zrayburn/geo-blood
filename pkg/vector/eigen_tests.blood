@@ -1,0 +1,131 @@
+namespace vector.eigen_tests
+
+test "eigh2 orders eigenvalues and matches LAPACK diagonal signs" {
+    let zero = vector.eigh2(0.0, 0.0, 0.0)?
+    assert zero.small == 0.0 && zero.large == 0.0
+    assert zero.x == 0.0 && zero.y == 1.0
+    let identity = vector.eigh2(1.0, 0.0, 1.0)?
+    assert identity.small == 1.0 && identity.large == 1.0
+    assert identity.x == 0.0 && identity.y == 1.0
+    let big_a = vector.eigh2(2.0, 0.0, 1.0)?
+    assert big_a.small == 1.0 && big_a.large == 2.0
+    assert big_a.x == 1.0 && big_a.y == 0.0
+    let big_c = vector.eigh2(1.0, 0.0, 2.0)?
+    assert big_c.small == 1.0 && big_c.large == 2.0
+    assert big_c.x == 0.0 && big_c.y == 1.0
+    let neg = vector.eigh2(-1.0, 0.0, -2.0)?
+    assert neg.small == -2.0 && neg.large == -1.0
+    assert neg.x == 1.0 && neg.y == 0.0
+}
+
+test "eigh2 flips the x component with the sign of b" {
+    let pos = vector.eigh2(2.0, 1.0, 2.0)?
+    let neg = vector.eigh2(2.0, -1.0, 2.0)?
+    assert (pos.small - 1.0).abs() <= 1e-15 && (pos.large - 3.0).abs() <= 1e-15
+    assert (neg.small - 1.0).abs() <= 1e-15 && (neg.large - 3.0).abs() <= 1e-15
+    let s = std.f64.sqrt(0.5)
+    assert (pos.x - s).abs() <= 1e-15 && (pos.y - s).abs() <= 1e-15
+    assert (neg.x + s).abs() <= 1e-15 && (neg.y - s).abs() <= 1e-15
+}
+
+test "eigh2 covers negative trace and tiny off-diagonal QL/QR splits" {
+    let neg_trace = vector.eigh2(-3.0, 1.0, 1.0)?
+    assert neg_trace.small < -3.0 && neg_trace.large > 1.0
+    assert (neg_trace.x * neg_trace.x + neg_trace.y * neg_trace.y - 1.0).abs() <= 1e-15
+    let zero_diag = vector.eigh2(1.0, 1.0e-160, 0.0)?
+    assert zero_diag.small == 0.0 && zero_diag.large == 1.0
+    assert zero_diag.x == 1.0 && zero_diag.y == 0.0
+    let unequal = vector.eigh2(0.8088850788127614, 3.689543333856865e-17, 0.13653309878867698)?
+    assert unequal.x == 1.0 && unequal.y == 0.0
+}
+
+test "eigh2 scales with the matrix and matches nearly equal cases" {
+    let base = vector.eigh2(2.0, 1.0, 2.0)?
+    let small = vector.eigh2(2.0e-12, 1.0e-12, 2.0e-12)?
+    let big = vector.eigh2(2.0e12, 1.0e12, 2.0e12)?
+    assert (small.small - base.small * 1.0e-12).abs() <= 1e-27
+    assert (small.large - base.large * 1.0e-12).abs() <= 3e-27
+    assert (big.small - base.small * 1.0e12).abs() <= 1.0e-2
+    assert (big.large - base.large * 1.0e12).abs() <= 3.0
+    assert small.x == base.x && small.y == base.y
+    assert big.x == base.x && big.y == base.y
+    let tie = vector.eigh2(1.0, 1.0e-16, 1.0)?
+    assert tie.small == 1.0 && tie.large == 1.0
+    assert tie.x == 0.0 && tie.y == 1.0
+    let near = vector.eigh2(1.0, 1.0e-15, 1.0 + 1.0e-12)?
+    assert near.small < near.large
+    assert near.x > 0.0 && near.y > 0.0
+    assert (near.x * near.x + near.y * near.y - 1.0).abs() <= 1e-15
+    let s = std.f64.sqrt(0.5)
+    let huge = vector.eigh2(1.0e308, 1.0e308, 1.0e308)?
+    assert huge.small == 0.0
+    assert (huge.x - s).abs() <= 1e-15 && (huge.y - s).abs() <= 1e-15
+    let tiny = vector.eigh2(1.0e-300, 1.0e-300, 1.0e-300)?
+    assert tiny.small == 0.0
+    assert (tiny.large - 2.0e-300).abs() <= 1e-315
+    assert (tiny.x - s).abs() <= 1e-15 && (tiny.y - s).abs() <= 1e-15
+}
+
+test "principal_axis returns centre, variances, axis and projection range" {
+    let pts: Vec<f64> = [0.0, 0.0, 2.0, 0.0, 2.0, 1.0, 0.0, 1.0]
+    let p = vector.principal_axis(pts)?
+    assert p.center_x == 1.0 && p.center_y == 0.5
+    assert p.axis_x == 1.0 && p.axis_y == 0.0
+    assert p.variance_small == 0.25 && p.variance_large == 1.0
+    assert p.min_projection == -1.0 && p.max_projection == 1.0
+}
+
+test "principal_axis treats one point and all-equal points as zero covariance" {
+    let one: Vec<f64> = [512345.6789, 4987654.321]
+    let p = vector.principal_axis(one)?
+    assert p.center_x == 512345.6789 && p.center_y == 4987654.321
+    assert p.axis_x == 0.0 && p.axis_y == 1.0
+    assert p.variance_small == 0.0 && p.variance_large == 0.0
+    assert p.min_projection == 0.0 && p.max_projection == 0.0
+    let repeated: Vec<f64> = [
+        512345.6789, 4987654.321, 512345.6789, 4987654.321, 512345.6789, 4987654.321,
+        512345.6789, 4987654.321, 512345.6789, 4987654.321, 512345.6789, 4987654.321,
+        512345.6789, 4987654.321,
+    ]
+    let q = vector.principal_axis(repeated)?
+    assert q.center_x == 512345.6789 && q.center_y == 4987654.321
+    assert q.axis_x == 0.0 && q.axis_y == 1.0
+    assert q.variance_small == 0.0 && q.variance_large == 0.0
+    assert q.min_projection == 0.0 && q.max_projection == 0.0
+}
+
+test "principal_axis keeps grid-cell covariance at UTM coordinates" {
+    let pts: Vec<f64> = []
+    for r in 0..5u64 {
+        for c in 0..7u64 {
+            pts.push(500000.0 + c.to_f64() * 30.0)
+            pts.push(5000000.0 + r.to_f64() * 30.0)
+        }
+    }
+    let p = vector.principal_axis(pts)?
+    assert p.center_x == 500090.0 && p.center_y == 5000060.0
+    assert p.axis_x == 1.0 && p.axis_y == 0.0
+    assert p.variance_small == 1800.0 && p.variance_large == 3600.0
+    assert p.min_projection == -90.0 && p.max_projection == 90.0
+}
+
+test "eigh2 and principal_axis reject bad input" {
+    let nan = try { vector.eigh2(std.f64.NAN, 0.0, 1.0)?; false } catch { vector.BadInput.NonFinite {} => true, _ => ? }
+    assert nan
+    let inf = try { vector.eigh2(0.0, std.f64.INFINITY, 1.0)?; false } catch { vector.BadInput.NonFinite {} => true, _ => ? }
+    assert inf
+    let empty = try { vector.principal_axis([])?; false } catch { vector.BadInput.Empty {} => true, _ => ? }
+    assert empty
+    let odd = try { vector.principal_axis([1.0, 2.0, 3.0])?; false } catch {
+        vector.BadInput.OddCoordinates { got } => got == 3, _ => ?
+    }
+    assert odd
+    let nonfinite = try { vector.principal_axis([0.0, 0.0, std.f64.NAN, 1.0])?; false } catch {
+        vector.BadInput.NonFinite {} => true, _ => ?
+    }
+    assert nonfinite
+    let infinite = try { vector.principal_axis([0.0, 0.0, 1.0, -std.f64.INFINITY])?; false } catch {
+        vector.BadInput.NonFinite {} => true, _ => ?
+    }
+    assert infinite
+}
