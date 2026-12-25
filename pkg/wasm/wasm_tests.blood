@@ -273,3 +273,132 @@ test "geo_nearest_point_batch keeps collinear queries fast" {
     assert vertical_ns < 100_000_000u64
     assert diagonal_ns < 100_000_000u64
 }
+
+test "geo_polygon_covered_length_batch writes covered and total per line" {
+    // Two touching squares [0,4] and [4,8] in x, [0,4] in y.
+    let coords: Vec<f64> = [
+        0.0, 0.0, 4.0, 0.0, 4.0, 4.0, 0.0, 4.0,
+        4.0, 0.0, 8.0, 0.0, 8.0, 4.0, 4.0, 4.0,
+    ]
+    let rings: Vec<u64> = [0u64, 4]
+    let polygons: Vec<u64> = [0u64, 1]
+    let lines: Vec<f64> = [
+        -1.0, 2.0, 9.0, 2.0,
+        4.0, 0.0, 4.0, 4.0,
+        10.0, 10.0, 12.0, 10.0,
+        7.0, 1.0,
+    ]
+    let starts: Vec<u64> = [0u64, 2, 4, 6]
+    let covered: Vec<f64> = Vec.filled(4, 99.0f64)
+    let total: Vec<f64> = Vec.filled(4, 99.0f64)
+    let code = wasm.x_polygon_covered_length_batch(lines, starts, coords, rings, polygons, mut covered, mut total)
+    assert code == 0
+    assert (covered[0] - 8.0).abs() <= 1e-12 && (total[0] - 10.0).abs() <= 1e-12
+    assert (covered[1] - 4.0).abs() <= 1e-12 && (total[1] - 4.0).abs() <= 1e-12
+    assert covered[2] == 0.0 && (total[2] - 2.0).abs() <= 1e-12
+    assert covered[3] == 0.0 && total[3] == 0.0
+
+    let empty_lines: Vec<f64> = []
+    let empty_starts: Vec<u64> = []
+    let empty_covered: Vec<f64> = []
+    let empty_total: Vec<f64> = []
+    assert wasm.x_polygon_covered_length_batch(empty_lines, empty_starts, coords, rings, polygons, mut empty_covered, mut empty_total) == 0
+}
+
+test "geo_polygon_covered_length_batch rejects malformed input" {
+    let coords: Vec<f64> = [0.0, 0.0, 4.0, 0.0, 4.0, 4.0, 0.0, 4.0]
+    let rings: Vec<u64> = [0u64]
+    let polygons: Vec<u64> = [0u64]
+    let lines: Vec<f64> = [0.0, 0.0, 4.0, 4.0]
+    let starts: Vec<u64> = [0u64]
+    let covered: Vec<f64> = Vec.filled(1, 0.0f64)
+    let total: Vec<f64> = Vec.filled(1, 0.0f64)
+    let odd: Vec<f64> = [0.0, 0.0, 1.0]
+    assert wasm.x_polygon_covered_length_batch(odd, starts, coords, rings, polygons, mut covered, mut total) == 0xffff_ffffu32
+    let bad_start: Vec<u64> = [1u64]
+    assert wasm.x_polygon_covered_length_batch(lines, bad_start, coords, rings, polygons, mut covered, mut total) == 0xffff_ffffu32
+    let duplicate: Vec<u64> = [0u64, 0]
+    let lines2: Vec<f64> = [0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0]
+    let two_covered: Vec<f64> = Vec.filled(2, 0.0f64)
+    let two_total: Vec<f64> = Vec.filled(2, 0.0f64)
+    assert wasm.x_polygon_covered_length_batch(lines2, duplicate, coords, rings, polygons, mut two_covered, mut two_total) == 0xffff_ffffu32
+    let no_starts: Vec<u64> = []
+    assert wasm.x_polygon_covered_length_batch(lines, no_starts, coords, rings, polygons, mut covered, mut total) == 0xffff_ffffu32
+    let short: Vec<f64> = []
+    assert wasm.x_polygon_covered_length_batch(lines, starts, coords, rings, polygons, mut short, mut total) == 0xffff_ffffu32
+    let nan_line: Vec<f64> = [0.0, std.f64.NAN, 4.0, 4.0]
+    assert wasm.x_polygon_covered_length_batch(nan_line, starts, coords, rings, polygons, mut covered, mut total) == 0xffff_ffffu32
+    let bad_coords: Vec<f64> = [0.0, 0.0, 1.0, 1.0, 2.0]
+    assert wasm.x_polygon_covered_length_batch(lines, starts, bad_coords, rings, polygons, mut covered, mut total) == 0xffff_ffffu32
+    let huge_line: Vec<f64> = [0.0, 0.0, 1e101, 0.0]
+    assert wasm.x_polygon_covered_length_batch(huge_line, starts, coords, rings, polygons, mut covered, mut total) == 0xffff_ffffu32
+    let tiny_line: Vec<f64> = [0.0, 0.0, 1e-200, 0.0]
+    assert wasm.x_polygon_covered_length_batch(tiny_line, starts, coords, rings, polygons, mut covered, mut total) == 0xffff_ffffu32
+    let empty_lines: Vec<f64> = []
+    let empty_starts: Vec<u64> = []
+    let empty_out: Vec<f64> = []
+    let empty_out2: Vec<f64> = []
+    let huge_cover_coords: Vec<f64> = [0.0, 0.0, 1e101, 0.0, 1e101, 1e101, 0.0, 1e101]
+    assert wasm.x_polygon_covered_length_batch(empty_lines, empty_starts, huge_cover_coords, rings, polygons, mut empty_out, mut empty_out2) == 0xffff_ffffu32
+    let tiny_cover_coords: Vec<f64> = [0.0, 0.0, 1e-200, 0.0, 1e-200, 1e-200, 0.0, 1e-200]
+    assert wasm.x_polygon_covered_length_batch(empty_lines, empty_starts, tiny_cover_coords, rings, polygons, mut empty_out, mut empty_out2) == 0xffff_ffffu32
+}
+
+test "geo_polygon_covered_area_batch writes covered and total per feature" {
+    // Feature 0: 10x10 square partly covered by [0,4] in x -> 40 of 100.
+    // Feature 1: 10x10 square far outside -> 0 of 100.
+    // Feature 2: 10x10 square with a 2x2 hole inside the cover half -> 36 of 96.
+    let coords: Vec<f64> = [
+        0.0, 0.0, 10.0, 0.0, 10.0, 10.0, 0.0, 10.0,
+        20.0, 0.0, 30.0, 0.0, 30.0, 10.0, 20.0, 10.0,
+        0.0, 0.0, 10.0, 0.0, 10.0, 10.0, 0.0, 10.0,
+        1.0, 1.0, 3.0, 1.0, 3.0, 3.0, 1.0, 3.0,
+    ]
+    let rings: Vec<u64> = [0u64, 4, 8, 12]
+    let polygons: Vec<u64> = [0u64, 1, 2]
+    let cover_coords: Vec<f64> = [0.0, 0.0, 4.0, 0.0, 4.0, 10.0, 0.0, 10.0]
+    let cover_rings: Vec<u64> = [0u64]
+    let cover_polygons: Vec<u64> = [0u64]
+    let covered: Vec<f64> = Vec.filled(3, 99.0f64)
+    let total: Vec<f64> = Vec.filled(3, 99.0f64)
+    let code = wasm.x_polygon_covered_area_batch(
+        coords, rings, polygons, cover_coords, cover_rings, cover_polygons, 256, mut covered, mut total)
+    assert code == 0
+    assert (covered[0] - 40.0).abs() <= 1e-9 && (total[0] - 100.0).abs() <= 1e-9
+    assert covered[1] == 0.0 && (total[1] - 100.0).abs() <= 1e-9
+    assert (covered[2] - 36.0).abs() <= 0.5 && (total[2] - 96.0).abs() <= 0.5
+
+    let empty_coords: Vec<f64> = []
+    let empty_starts: Vec<u64> = []
+    let empty_covered: Vec<f64> = []
+    let empty_total: Vec<f64> = []
+    assert wasm.x_polygon_covered_area_batch(
+        empty_coords, empty_starts, empty_starts,
+        cover_coords, cover_rings, cover_polygons, 8, mut empty_covered, mut empty_total) == 0
+}
+
+test "geo_polygon_covered_area_batch rejects malformed input" {
+    let coords: Vec<f64> = [0.0, 0.0, 4.0, 0.0, 4.0, 4.0, 0.0, 4.0]
+    let rings: Vec<u64> = [0u64]
+    let polygons: Vec<u64> = [0u64]
+    let covered: Vec<f64> = Vec.filled(1, 0.0f64)
+    let total: Vec<f64> = Vec.filled(1, 0.0f64)
+    assert wasm.x_polygon_covered_area_batch(coords, rings, polygons, coords, rings, polygons, 0, mut covered, mut total) == 0xffff_ffffu32
+    let short: Vec<f64> = []
+    assert wasm.x_polygon_covered_area_batch(coords, rings, polygons, coords, rings, polygons, 8, mut short, mut total) == 0xffff_ffffu32
+    let odd: Vec<f64> = [0.0, 0.0, 1.0]
+    assert wasm.x_polygon_covered_area_batch(odd, rings, polygons, coords, rings, polygons, 8, mut covered, mut total) == 0xffff_ffffu32
+    let short_ring: Vec<f64> = [0.0, 0.0, 1.0, 1.0]
+    assert wasm.x_polygon_covered_area_batch(short_ring, rings, polygons, coords, rings, polygons, 8, mut covered, mut total) == 0xffff_ffffu32
+    let bad_cover: Vec<u64> = [1u64]
+    assert wasm.x_polygon_covered_area_batch(coords, rings, polygons, coords, rings, bad_cover, 8, mut covered, mut total) == 0xffff_ffffu32
+    let huge_poly: Vec<f64> = [0.0, 0.0, 1e101, 0.0, 1e101, 1e101, 0.0, 1e101]
+    assert wasm.x_polygon_covered_area_batch(huge_poly, rings, polygons, coords, rings, polygons, 8, mut covered, mut total) == 0xffff_ffffu32
+    let tiny_poly: Vec<f64> = [0.0, 0.0, 1e-200, 0.0, 1e-200, 1e-200, 0.0, 1e-200]
+    assert wasm.x_polygon_covered_area_batch(tiny_poly, rings, polygons, coords, rings, polygons, 8, mut covered, mut total) == 0xffff_ffffu32
+    let empty_f64: Vec<f64> = []
+    let empty_u64: Vec<u64> = []
+    let one_ring: Vec<u64> = [0u64]
+    assert wasm.x_polygon_covered_area_batch(empty_f64, empty_u64, empty_u64, huge_poly, one_ring, one_ring, 8, mut covered, mut total) == 0xffff_ffffu32
+    assert wasm.x_polygon_covered_area_batch(empty_f64, empty_u64, empty_u64, tiny_poly, one_ring, one_ring, 8, mut covered, mut total) == 0xffff_ffffu32
+}
