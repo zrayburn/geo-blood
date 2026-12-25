@@ -81,6 +81,61 @@ fn product_parts(a: f64, b: f64) -> (f64, f64) {
     (p, std.f64.fma(a, b, -p))
 }
 
+/// High-precision value of the exact sum of up to 32 finite terms via a non-overlapping
+/// expansion. Used after scaling coordinates by a power of two so products stay normal.
+fn expansion_value(terms: [f64]) -> f64 {
+    let e: [f64; 32] = [0.0f64; 32]
+    let n: u64 = 0
+    for term in terms {
+        let q = term
+        let i: u64 = 0
+        while i < n {
+            let (s, err) = two_sum(q, e[i])
+            q = s
+            e[i] = err
+            i += 1
+        }
+        e[n] = q
+        n += 1
+    }
+    let v: f64 = 0.0
+    for i in 0..n { v += e[i] }
+    v
+}
+
+/// Exact value (to f64 precision) of orientation P against directed line AB, for coordinates
+/// already scaled so products neither overflow nor underflow.
+fn orient_value_scaled(ax: f64, ay: f64, bx: f64, by: f64, px: f64, py: f64) -> f64 {
+    let (p1, e1) = product_parts(bx, py)
+    let (p2, e2) = product_parts(by, px)
+    let (p3, e3) = product_parts(by, ax)
+    let (p4, e4) = product_parts(bx, ay)
+    let (p5, e5) = product_parts(ay, px)
+    let (p6, e6) = product_parts(ax, py)
+    expansion_value([p1, e1, -p2, -e2, p3, e3, -p4, -e4, p5, e5, -p6, -e6])
+}
+
+/// Exact value (to f64 precision) of cross(B - A, D - C) for coordinates already scaled so
+/// products neither overflow nor underflow. Written as products of absolute coordinates so
+/// subtracting close scaled coordinates cannot lose bits before cancellation.
+fn cross_dirs_value_scaled(
+    ax: f64, ay: f64, bx: f64, by: f64,
+    cx: f64, cy: f64, dx: f64, dy: f64,
+) -> f64 {
+    let (p1, e1) = product_parts(bx, dy)
+    let (p2, e2) = product_parts(bx, cy)
+    let (p3, e3) = product_parts(by, dx)
+    let (p4, e4) = product_parts(by, cx)
+    let (p5, e5) = product_parts(ay, dx)
+    let (p6, e6) = product_parts(ay, cx)
+    let (p7, e7) = product_parts(ax, dy)
+    let (p8, e8) = product_parts(ax, cy)
+    expansion_value([
+        p1, e1, -p2, -e2, -p7, -e7, p8, e8,
+        -p3, -e3, p4, e4, p5, e5, -p6, -e6,
+    ])
+}
+
 priv const MIN_NORMAL: f64 = 2.2250738585072014e-308
 
 /// Power-of-two exponent of the divisor near `m`.
@@ -569,7 +624,7 @@ fn intersect_width(targets: [f64], cover: [Span]) -> f64 {
 }
 
 /// Scan-line area of one polygon of `target` covered by `cover`.
-fn covered_area_polygon(target: Polygons, poly: u64, cover: Polygons, scan_lines: u64) -> (f64, f64) {
+fn scan_area_polygon(target: Polygons, poly: u64, cover: Polygons, scan_lines: u64) -> (f64, f64) {
     let min_y = target.poly_min_y[poly]
     let max_y = target.poly_max_y[poly]
     if !(max_y > min_y) { return (0.0, 0.0) }
@@ -620,9 +675,11 @@ fn covered_area_polygon(target: Polygons, poly: u64, cover: Polygons, scan_lines
 /// `(covered, total)` lengths in caller units, with `covered` clamped to `0..=total`. An empty
 /// line, a single point and zero-length segments return `(0.0, 0.0)`. Odd coordinate counts fail
 /// `BadInput.OddCoordinates`; NaN or infinite coordinates fail `BadInput.NonFinite`. Edges whose
-/// bounding boxes cannot meet a segment are skipped before exact orientation tests. Matches
-/// Shapely 2.2.0 `line.intersection(union).length` within 1e-9 relative in the recorded oracle
-/// cases.
+/// bounding boxes cannot meet a segment are skipped before exact orientation tests. Intersection
+/// parameters scale the segment and edge coordinates by one power of two and use error-free
+/// expansions, so near-parallel edges and extreme magnitudes stay accurate for coordinates whose
+/// nonzero magnitudes span at most `2^400` (the same range as `orient`). Matches Shapely 2.2.0
+/// `line.intersection(union).length` within 1e-9 relative in the recorded oracle cases.
 pub fn Polygons.covered_length(p: Polygons, line: [f64]) -> (f64, f64) fails { BadInput } {
     if line.len() % 2 != 0 { fail .OddCoordinates { got: line.len() } }
     for i in 0..line.len() {
@@ -648,7 +705,6 @@ pub fn Polygons.covered_length(p: Polygons, line: [f64]) -> (f64, f64) fails { B
         ts.push(0.0)
         ts.push(1.0)
         spans.clear()
-        let len2 = dx * dx + dy * dy
         let sminx = if ax < bx { ax } else { bx }
         let smaxx = if ax < bx { bx } else { ax }
         let sminy = if ay < by { ay } else { by }
@@ -691,13 +747,37 @@ pub fn Polygons.covered_length(p: Polygons, line: [f64]) -> (f64, f64) fails { B
                         if emaxx < sminx || eminx > smaxx || emaxy < sminy || eminy > smaxy {
                             continue
                         }
-                        let ex_dir = ex - cx
-                        let ey_dir = ey - cy
                         let o1 = orient(ax, ay, bx, by, cx, cy)
                         let o2 = orient(ax, ay, bx, by, ex, ey)
-                        if o1 == 0 && o2 == 0 {
-                            let t0 = ((cx - ax) * dx + (cy - ay) * dy) / len2
-                            let t1 = ((ex - ax) * dx + (ey - ay) * dy) / len2
+                        let collinear = o1 == 0 && o2 == 0
+                        if !collinear {
+                            if !(o1 == 0 || o2 == 0 || (o1 > 0) != (o2 > 0)) { continue }
+                            let o3 = orient(cx, cy, ex, ey, ax, ay)
+                            let o4 = orient(cx, cy, ex, ey, bx, by)
+                            if !(o3 == 0 || o4 == 0 || (o3 > 0) != (o4 > 0)) { continue }
+                        }
+                        let m = max_abs6(ax, ay, bx, by, cx, cy)
+                        if ex.abs() > m { m = ex.abs() }
+                        if ey.abs() > m { m = ey.abs() }
+                        let s = pow2_scale(scale_exp(m))
+                        let sax = ax / s
+                        let say = ay / s
+                        let sbx = bx / s
+                        let sby = by / s
+                        let scx = cx / s
+                        let scy = cy / s
+                        let sex = ex / s
+                        let sey = ey / s
+                        if collinear {
+                            let ux = sbx - sax
+                            let uy = sby - say
+                            let use_x = ux.abs() >= uy.abs()
+                            let pcx = scx - sax
+                            let pcy = scy - say
+                            let pdx = sex - sax
+                            let pdy = sey - say
+                            let t0 = if use_x { pcx / ux } else { pcy / uy }
+                            let t1 = if use_x { pdx / ux } else { pdy / uy }
                             let lo = if t0 < t1 { t0 } else { t1 }
                             let hi = if t0 < t1 { t1 } else { t0 }
                             let clo = if lo < 0.0 { 0.0 } else { lo }
@@ -710,13 +790,10 @@ pub fn Polygons.covered_length(p: Polygons, line: [f64]) -> (f64, f64) fails { B
                             }
                             continue
                         }
-                        if !(o1 == 0 || o2 == 0 || (o1 > 0) != (o2 > 0)) { continue }
-                        let o3 = orient(cx, cy, ex, ey, ax, ay)
-                        let o4 = orient(cx, cy, ex, ey, bx, by)
-                        if !(o3 == 0 || o4 == 0 || (o3 > 0) != (o4 > 0)) { continue }
-                        let den = dx * ey_dir - dy * ex_dir
+                        let num = orient_value_scaled(scx, scy, sex, sey, sax, say)
+                        let den = cross_dirs_value_scaled(sax, say, sbx, sby, scx, scy, sex, sey)
                         if den == 0.0 { continue }
-                        let t = ((cx - ax) * ey_dir - (cy - ay) * ex_dir) / den
+                        let t = num / den
                         if t > 0.0 && t < 1.0 { ts.push(t) }
                     }
                 }
@@ -751,6 +828,24 @@ pub fn Polygons.covered_length(p: Polygons, line: [f64]) -> (f64, f64) fails { B
     (result_covered, total)
 }
 
+/// Area of one polygon in an already-built `target` set covered by `p`, and its total area.
+///
+/// Measures polygon `polygon` of `target` (rings combine even-odd, so holes subtract) against the
+/// covering polygons in `p`, using the same `scan_lines` midpoint slabs and crossings as
+/// `covered_area`. Returned areas are in caller square units; `covered` is clamped to `0..=total`.
+/// Fails `BadInput.NoScanLines` when `scan_lines == 0` and `BadInput.BadPolygons` when `polygon`
+/// is not a valid polygon index of `target`.
+pub fn Polygons.covered_area_polygon(
+    p: Polygons,
+    target: Polygons,
+    polygon: u64,
+    scan_lines: u64,
+) -> (f64, f64) fails { BadInput } {
+    if scan_lines == 0 { fail .NoScanLines }
+    if polygon >= target.poly_first_run.len() { fail .BadPolygons { polygon: polygon } }
+    scan_area_polygon(target, polygon, p, scan_lines)
+}
+
 /// Area of a polygon with holes covered by the indexed polygons, and its total area.
 ///
 /// `coords` is flat `[x0, y0, x1, y1, ...]` and `rings` gives the first vertex of each ring of one
@@ -782,5 +877,5 @@ pub fn Polygons.covered_area(
     if scan_lines == 0 { fail .NoScanLines }
     if coords.len() == 0 && rings.len() == 0 { return (0.0, 0.0) }
     let target = Polygons.build(coords, rings, [0u64])?
-    covered_area_polygon(target, 0, p, scan_lines)
+    scan_area_polygon(target, 0, p, scan_lines)
 }
