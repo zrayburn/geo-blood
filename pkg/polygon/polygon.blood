@@ -110,6 +110,20 @@ pub fn orient(ax: f64, ay: f64, bx: f64, by: f64, px: f64, py: f64) -> i32 {
     exact_sum_sign([p1, e1, -p2, -e2, p3, e3, -p4, -e4, p5, e5, -p6, -e6])
 }
 
+/// Orientation sign with the same exact fallback as `orient`, inlined on the common path.
+@inline(always)
+priv fn orient_sign(ax: f64, ay: f64, bx: f64, by: f64, px: f64, py: f64) -> i32 {
+    let left = (bx - ax) * (py - ay)
+    let right = (by - ay) * (px - ax)
+    let det = left - right
+    let sum = left.abs() + right.abs()
+    if det.abs() > 8.0 * std.f64.EPSILON * sum {
+        if det > 0.0 { 1 } else { -1 }
+    } else {
+        orient(ax, ay, bx, by, px, py)
+    }
+}
+
 priv const MAX_COORD: f64 = 1e100
 priv const MIN_COORD: f64 = 1e-120
 
@@ -131,7 +145,7 @@ fn has_small(coords: [f64]) -> bool {
 }
 
 priv const RUN: u64 = 8
-priv const GROUP: u64 = 8
+priv const GROUP: u64 = 20
 
 /// A reusable point-in-polygon index over flat coordinate slices.
 ///
@@ -400,7 +414,7 @@ fn classify_polygon(p: Polygons, poly: u64, px: f64, py: f64) -> u8 {
                 if px >= xlo { return 1 }
                 continue
             }
-            let o = orient(ax, ay, bx, by, px, py)
+            let o = orient_sign(ax, ay, bx, by, px, py)
             if o == 0 {
                 let xlo = if ax < bx { ax } else { bx }
                 if px >= xlo { return 1 }
@@ -580,12 +594,60 @@ fn scan_area_polygon(target: Polygons, poly: u64, cover: Polygons, scan_lines: u
     (covered, total_area)
 }
 
+@inline
+fn in_spans(t: f64, spans: [f64]) -> bool {
+    let k: u64 = 0
+    while k + 1 < spans.len() {
+        if t >= spans[k] && t <= spans[k + 1] { return true }
+        k += 2
+    }
+    false
+}
+
+/// Whether point at parameter `t` along the segment is covered: inside or on an edge, or
+/// within a recorded exact-collinear overlap span.
+@inline(always)
+fn point_covered(p: Polygons, ax: f64, ay: f64, dx: f64, dy: f64, t: f64, spans: [f64]) -> bool {
+    if in_spans(t, spans) { return true }
+    match p.locate(ax + t * dx, ay + t * dy) {
+        .Outside => false,
+        .Edge(_) | .Inside(_) => true,
+    }
+}
+
+/// Whether each of two points is inside or on any indexed polygon, sharing one bbox traversal.
+@inline(always)
+fn covered_pair(p: Polygons, x1: f64, y1: f64, x2: f64, y2: f64) -> (bool, bool) {
+    let (c1, c2) = (false, false)
+    let np = p.poly_first_run.len()
+    for g in 0..p.group_min_x.len() {
+        let (minx, maxx) = (p.group_min_x[g], p.group_max_x[g])
+        let (miny, maxy) = (p.group_min_y[g], p.group_max_y[g])
+        let g1 = !c1 && x1 >= minx && x1 <= maxx && y1 >= miny && y1 <= maxy
+        let g2 = !c2 && x2 >= minx && x2 <= maxx && y2 >= miny && y2 <= maxy
+        if !g1 && !g2 { continue }
+        let first = g * GROUP
+        let end = if first + GROUP < np { first + GROUP } else { np }
+        for i in first..end {
+            let (px_min, px_max) = (p.poly_min_x[i], p.poly_max_x[i])
+            let (py_min, py_max) = (p.poly_min_y[i], p.poly_max_y[i])
+            if g1 && !c1 && x1 >= px_min && x1 <= px_max && y1 >= py_min && y1 <= py_max &&
+               classify_polygon(p, i, x1, y1) != 0 { c1 = true }
+            if g2 && !c2 && x2 >= px_min && x2 <= px_max && y2 >= py_min && y2 <= py_max &&
+               classify_polygon(p, i, x2, y2) != 0 { c2 = true }
+            if c1 && c2 { return (true, true) }
+        }
+    }
+    (c1, c2)
+}
+
 /// Length of a polyline covered by the indexed polygons, and the polyline's total length.
 ///
 /// `line` is flat `[x0, y0, x1, y1, ...]` in caller units; nonzero coordinate magnitudes in the
 /// line or covering polygons must lie between `1e-120` and `1e100`. Segments are cut at edge
-/// crossings and collinear overlap ends; each piece midpoint is tested with `locate`, with
-/// `Inside` or `Edge` covered (borders count) and overlaps counted once. Returns `(covered,
+/// crossings and collinear overlap ends; each piece is tested at two interior points with
+/// `locate` (a third point decides if they disagree), with `Inside` or `Edge` covered (borders
+/// count) and overlaps counted once. Returns `(covered,
 /// total)` lengths in caller units, `covered` clamped to `0..=total`; empty, single-point and
 /// zero-length lines return `(0.0, 0.0)`. Odd coordinates fail `BadInput.OddCoordinates`,
 /// non-finite coordinates fail `BadInput.NonFinite`, coordinates above `1e100` fail
@@ -642,8 +704,8 @@ pub fn Polygons.covered_length(p: Polygons, line: [f64]) -> (f64, f64) fails { B
                            (cy < sminy && ey < sminy) || (cy > smaxy && ey > smaxy) {
                             continue
                         }
-                        let o1 = orient(ax, ay, bx, by, cx, cy)
-                        let o2 = orient(ax, ay, bx, by, ex, ey)
+                        let o1 = orient_sign(ax, ay, bx, by, cx, cy)
+                        let o2 = orient_sign(ax, ay, bx, by, ex, ey)
                         let len2 = dx * dx + dy * dy
                         if o1 == 0 && o2 == 0 {
                             let t0 = ((cx - ax) * dx + (cy - ay) * dy) / len2
@@ -669,8 +731,8 @@ pub fn Polygons.covered_length(p: Polygons, line: [f64]) -> (f64, f64) fails { B
                                 if t1 > 0.0 && t1 < 1.0 { ts.push(t1) }
                             }
                         } else if (o1 > 0) == (o2 > 0) {
-                            // Near-collinear edge: split at nearby endpoints so a rounded midpoint
-                            // cannot collapse a clearly inside or outside piece with the border.
+                            // The whole piece can lie along a near-collinear edge, where both
+                            // interior samples still round onto the border; split at edge endpoints.
                             let (s0, s1) = (
                                 dx * (cy - ay) - dy * (cx - ax),
                                 dx * (ey - ay) - dy * (ex - ax),
@@ -695,8 +757,9 @@ pub fn Polygons.covered_length(p: Polygons, line: [f64]) -> (f64, f64) fails { B
                             }
                             continue
                         }
-                        let o3 = orient(cx, cy, ex, ey, ax, ay)
-                        let o4 = orient(cx, cy, ex, ey, bx, by)
+                        if !(o1 == 0 || o2 == 0 || (o1 > 0) != (o2 > 0)) { continue }
+                        let o3 = orient_sign(cx, cy, ex, ey, ax, ay)
+                        let o4 = orient_sign(cx, cy, ex, ey, bx, by)
                         if !(o3 == 0 || o4 == 0 || (o3 > 0) != (o4 > 0)) { continue }
                         let (exd, eyd) = (ex - cx, ey - cy)
                         let den = dx * eyd - dy * exd
@@ -712,22 +775,23 @@ pub fn Polygons.covered_length(p: Polygons, line: [f64]) -> (f64, f64) fails { B
         for j in 0..ts.len() - 1 {
             let (t0, t1) = (ts[j], ts[j + 1])
             if !(t1 > t0) { continue }
-            let tm = (t0 + t1) * 0.5
-            let (px, py) = (ax + tm * dx, ay + tm * dy)
-            let on_overlap = false
-            let k: u64 = 0
-            while k + 1 < spans.len() {
-                if tm >= spans[k] && tm <= spans[k + 1] {
-                    on_overlap = true
-                    break
-                }
-                k += 2
+            let span = t1 - t0
+            let t_a = t0 + span * 0.35
+            let t_b = t0 + span * 0.7
+            let (covered_a, covered_b): (bool, bool) = if spans.len() == 0 {
+                covered_pair(p, ax + t_a * dx, ay + t_a * dy, ax + t_b * dx, ay + t_b * dy)
+            } else {
+                (
+                    point_covered(p, ax, ay, dx, dy, t_a, spans),
+                    point_covered(p, ax, ay, dx, dy, t_b, spans),
+                )
             }
-            let is_covered = match p.locate(px, py) {
-                .Outside => on_overlap,
-                .Edge(_) | .Inside(_) => true,
+            let is_covered = if covered_a == covered_b {
+                covered_a
+            } else {
+                point_covered(p, ax, ay, dx, dy, t0 + span * 0.5, spans)
             }
-            if is_covered { covered += seg_len * (t1 - t0) }
+            if is_covered { covered += seg_len * span }
         }
     }
     let result = if covered < 0.0 { 0.0 } else if covered > total { total } else { covered }
