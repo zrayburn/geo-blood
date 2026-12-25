@@ -486,6 +486,43 @@ test "covered_length handles slanted near-parallel edges and extreme finite scal
     let e = small.covered_length(small_line)?
     assert (e.0 - 1e-200).abs() <= 1e-9 * 1e-200
     assert (e.1 - 3e-200).abs() <= 1e-9 * 3e-200
+
+    // Segment differences exceed f64 range while the covered piece stays finite.
+    let near_max_coords: Vec<f64> = [1e307, 1e307, 2e307, 1e307, 2e307, 2e307, 1e307, 2e307]
+    let near_max = polygon.Polygons.build(near_max_coords, one_ring, one_poly)?
+    let near_max_line: Vec<f64> = [-1e308, 1.5e307, 1e308, 1.5e307]
+    let f = near_max.covered_length(near_max_line)?
+    assert (f.0 - 1e307).abs() <= 1e-9 * 1e307
+    assert f.1.is_infinite()
+}
+
+test "covered_area handles extreme coordinates and large-offset thin slivers" {
+    let one_ring: Vec<u64> = [0u64]
+    let one_poly: Vec<u64> = [0u64]
+    let cover_coords: Vec<f64> = [
+        -1e160, -1e160, 2e160, -1e160, 2e160, 2e160, -1e160, 2e160,
+    ]
+    let cover = polygon.Polygons.build(cover_coords, one_ring, one_poly)?
+    let tri: Vec<f64> = [0.0, 0.0, 1e160, 1e160, 1e160, 1e160 + 1e144]
+    let expected = 7.804371375789981e303
+    let coarse = cover.covered_area(tri, one_ring, 16)?
+    assert coarse.1.is_finite()
+    assert (coarse.0 - coarse.1).abs() <= 1e-9 * coarse.1
+    assert (coarse.1 - expected).abs() <= 1e-9 * expected
+    let fine = cover.covered_area(tri, one_ring, 256)?
+    assert fine.1.is_finite()
+    assert (fine.0 - fine.1).abs() <= 1e-9 * fine.1
+    assert (fine.1 - expected).abs() <= 1e-9 * expected
+
+    // At a 5e6 offset, 10 ulps of height is much smaller than the coordinate magnitude.
+    let y0 = 5000000.0
+    let y1 = y0 + 9.313225746154785e-9
+    let sliver: Vec<f64> = [500000.0, y0, 500010.0, y0, 500010.0, y1, 500000.0, y1]
+    let base = polygon.Polygons.build(sliver, one_ring, one_poly)?
+    let area = base.covered_area(sliver, one_ring, 256)?
+    let expected_area = 10.0 * 9.313225746154785e-9
+    assert (area.0 - area.1).abs() <= 1e-9 * area.1
+    assert (area.1 - expected_area).abs() <= 1e-9 * expected_area
 }
 
 test "covered_area_polygon measures one polygon from an existing target index" {
