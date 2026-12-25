@@ -128,6 +128,15 @@ priv fn sq_shift(s: Sq, exp: i64) -> Sq {
     Sq { m: s.m, e: s.e + exp }
 }
 
+/// Squared distance from `s_q` to an interval, shrunk by `slack` so rounding cannot prune a winner.
+@inline
+priv fn along_sq(lo: f64, hi: f64, s_q: f64, slack: f64) -> Sq {
+    let gap = if s_q < lo { lo - s_q } else if s_q > hi { s_q - hi } else { 0.0 }
+    let safe = if gap > slack { gap - slack } else { 0.0 }
+    let raw = sq_scaled(0.0, 0.0, safe, 0.0)
+    sq_from(raw.0, raw.1)
+}
+
 @inline
 priv fn consider(p: Points, i: u64, px: f64, py: f64, mut best: Best) {
     let raw = sq_scaled(px, py, p.points[i * 2], p.points[i * 2 + 1])
@@ -160,6 +169,7 @@ priv fn scan_along(
     ix: u64,
     s_q: f64,
     perp_sq: Sq,
+    slack: f64,
     scale2: i64,
     px: f64,
     py: f64,
@@ -168,7 +178,7 @@ priv fn scan_along(
     let lo = p.starts[ix]
     let hi = p.starts[ix + 1]
     if lo >= hi { return }
-    let along = box_sq(s_q, 0.0, p.xedges[ix], 0.0, p.xedges[ix + 1], 0.0)
+    let along = along_sq(p.xedges[ix], p.xedges[ix + 1], s_q, slack)
     let total = sq_shift(sq_add(along, perp_sq), scale2)
     if sq_clearly_greater(total, best.sq) { return }
     for k in lo..hi { consider(p, p.items[k], px, py, mut best) }
@@ -227,7 +237,13 @@ priv fn nearest_along(p: Points, px: f64, py: f64, mut best: Best) -> PointNeare
     } else {
         p_raw
     }
-    let perp_gap = p_q.abs() - p.perp_max
+    let mag = p.perp_max
+    if s_min.abs() > mag { mag = s_min.abs() }
+    if s_max.abs() > mag { mag = s_max.abs() }
+    if s_q.abs() > mag { mag = s_q.abs() }
+    if p_q.abs() > mag { mag = p_q.abs() }
+    let slack = 32.0 * 2.220446049250313e-16 * mag
+    let perp_gap = p_q.abs() - p.perp_max - slack
     let perp_floor = if perp_gap > 0.0 { perp_gap } else { 0.0 }
     let perp_raw = sq_scaled(0.0, 0.0, perp_floor, 0.0)
     let perp_sq = sq_from(perp_raw.0, perp_raw.1)
@@ -238,21 +254,21 @@ priv fn nearest_along(p: Points, px: f64, py: f64, mut best: Best) -> PointNeare
     let r: u64 = 0
     while r <= max_ring {
         if r == 0 {
-            scan_along(p, qx, s_q, perp_sq, scale2, px, py, mut best)
+            scan_along(p, qx, s_q, perp_sq, slack, scale2, px, py, mut best)
         } else {
-            if r <= qx { scan_along(p, qx - r, s_q, perp_sq, scale2, px, py, mut best) }
-            if r <= right { scan_along(p, qx + r, s_q, perp_sq, scale2, px, py, mut best) }
+            if r <= qx { scan_along(p, qx - r, s_q, perp_sq, slack, scale2, px, py, mut best) }
+            if r <= right { scan_along(p, qx + r, s_q, perp_sq, slack, scale2, px, py, mut best) }
         }
         if r == max_ring { break }
         let xlo = if r <= qx { qx - r } else { 0 }
         let xhi = if r <= right { qx + r } else { p.nx - 1 }
         let lb = Sq { m: std.f64.INFINITY, e: 0 }
         if xlo > 0 {
-            let s = box_sq(s_q, 0.0, p.xedges[xlo], 0.0, p.xedges[xlo], 0.0)
+            let s = along_sq(p.xedges[xlo], p.xedges[xlo], s_q, slack)
             if sq_less(s, lb) { lb = s }
         }
         if xhi + 1 < p.nx {
-            let s = box_sq(s_q, 0.0, p.xedges[xhi + 1], 0.0, p.xedges[xhi + 1], 0.0)
+            let s = along_sq(p.xedges[xhi + 1], p.xedges[xhi + 1], s_q, slack)
             if sq_less(s, lb) { lb = s }
         }
         if sq_clearly_greater(sq_shift(sq_add(lb, perp_sq), scale2), best.sq) { break }

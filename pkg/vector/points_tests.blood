@@ -49,6 +49,33 @@ test "Points.nearest finds the nearest point and breaks ties by index" {
     assert inf.point == 0 && inf.distance.is_nan()
 }
 
+/// A lowest-index tie must win even when the higher-index point is scanned first.
+test "Points.nearest keeps the lowest tie when a higher index is visited first" {
+    let grid: Vec<f64> = [10.0, 10.0, 0.0, 0.0, 100.0, 0.0]
+    let grid_index = vector.Points.build(grid)?
+    let grid_hit = grid_index.nearest(5.0, 5.0)
+    assert grid_hit.point == 0
+    assert (grid_hit.distance - std.f64.sqrt(50.0)).abs() <= 1e-12
+    let line: Vec<f64> = [40.0, 0.0, 0.0, 0.0, 20.0, 0.0]
+    let line_index = vector.Points.build(line)?
+    let line_hit = line_index.nearest(10.0, 0.0)
+    assert line_hit.point == 1
+    assert (line_hit.distance - 10.0).abs() <= 1e-12
+    let core: Vec<f64> = []
+    for r in 0..4u64 {
+        for c in 0..4u64 {
+            core.push(c.to_f64() / 3.0)
+            core.push(r.to_f64() / 3.0)
+        }
+    }
+    core.push(100.0)
+    core.push(0.0)
+    let outside_index = vector.Points.build(core)?
+    let outside_hit = outside_index.nearest(50.5, 0.0)
+    assert outside_hit.point == 3
+    assert (outside_hit.distance - 49.5).abs() <= 1e-9
+}
+
 /// Random sets with some repeated points agree with a full scan in both distance and index.
 test "Points.nearest matches a full scan on random sets and duplicates" {
     let state: u64 = 0x123456789abcdef0
@@ -248,6 +275,36 @@ test "Points.nearest handles near-collinear sets and off-line outliers" {
         assert got.point == want.1
         assert (got.distance - want.0).abs() <= 1e-10 * (1.0 + want.0)
     }
+}
+
+/// One-ulp collinear separations must not be pruned by rounded projection bounds.
+test "Points.nearest keeps collinear points within projection rounding" {
+    let ulp_line: Vec<f64> = [
+        0.0, 0.0,
+        1.000000000000002, 2.000000000000004,
+        1.0000000000000022, 2.0000000000000044,
+    ]
+    let ulp_index = vector.Points.build(ulp_line)?
+    let px = 1.0000000000000027
+    let py = 2.000000000000004
+    let want = full_scan(ulp_line, px, py)
+    let got = ulp_index.nearest(px, py)
+    assert got.point == 2
+    assert got.point == want.1
+    assert (got.distance - want.0).abs() <= 1.0e-24
+    let cluster: Vec<f64> = [
+        0.0, 0.0,
+        1000000.0, 2000000.0,
+        1000000.0000000002, 2000000.0000000005,
+    ]
+    let cluster_index = vector.Points.build(cluster)?
+    let cpx = 1000000.0000000005
+    let cpy = 2000000.000000001
+    let cwant = full_scan(cluster, cpx, cpy)
+    let cgot = cluster_index.nearest(cpx, cpy)
+    assert cgot.point == 2
+    assert cgot.point == cwant.1
+    assert (cgot.distance - cwant.0).abs() <= 1.0e-18
 }
 
 /// Distances stay finite and accurate at huge coordinates and do not underflow when tiny.
