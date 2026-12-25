@@ -334,6 +334,14 @@ test "geo_polygon_covered_length_batch rejects malformed input" {
     assert wasm.x_polygon_covered_length_batch(huge_line, starts, coords, rings, polygons, mut covered, mut total) == 0xffff_ffffu32
     let tiny_line: Vec<f64> = [0.0, 0.0, 1e-200, 0.0]
     assert wasm.x_polygon_covered_length_batch(tiny_line, starts, coords, rings, polygons, mut covered, mut total) == 0xffff_ffffu32
+    let empty_lines: Vec<f64> = []
+    let empty_starts: Vec<u64> = []
+    let empty_out: Vec<f64> = []
+    let empty_out2: Vec<f64> = []
+    let huge_cover_coords: Vec<f64> = [0.0, 0.0, 1e101, 0.0, 1e101, 1e101, 0.0, 1e101]
+    assert wasm.x_polygon_covered_length_batch(empty_lines, empty_starts, huge_cover_coords, rings, polygons, mut empty_out, mut empty_out2) == 0xffff_ffffu32
+    let tiny_cover_coords: Vec<f64> = [0.0, 0.0, 1e-200, 0.0, 1e-200, 1e-200, 0.0, 1e-200]
+    assert wasm.x_polygon_covered_length_batch(empty_lines, empty_starts, tiny_cover_coords, rings, polygons, mut empty_out, mut empty_out2) == 0xffff_ffffu32
 }
 
 test "geo_polygon_covered_area_batch writes covered and total per feature" {
@@ -388,4 +396,9 @@ test "geo_polygon_covered_area_batch rejects malformed input" {
     assert wasm.x_polygon_covered_area_batch(huge_poly, rings, polygons, coords, rings, polygons, 8, mut covered, mut total) == 0xffff_ffffu32
     let tiny_poly: Vec<f64> = [0.0, 0.0, 1e-200, 0.0, 1e-200, 1e-200, 0.0, 1e-200]
     assert wasm.x_polygon_covered_area_batch(tiny_poly, rings, polygons, coords, rings, polygons, 8, mut covered, mut total) == 0xffff_ffffu32
+    let empty_f64: Vec<f64> = []
+    let empty_u64: Vec<u64> = []
+    let one_ring: Vec<u64> = [0u64]
+    assert wasm.x_polygon_covered_area_batch(empty_f64, empty_u64, empty_u64, huge_poly, one_ring, one_ring, 8, mut covered, mut total) == 0xffff_ffffu32
+    assert wasm.x_polygon_covered_area_batch(empty_f64, empty_u64, empty_u64, tiny_poly, one_ring, one_ring, 8, mut covered, mut total) == 0xffff_ffffu32
 }

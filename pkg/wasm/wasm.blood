@@ -527,6 +527,9 @@ pub fn x_polygon_covered_length_batch(
     }
     try {
         let ps = polygon.Polygons.build(coords, rings, polygons)?
+        if n == 0 {
+            let _ = ps.covered_length([])?
+        }
         for i in 0..n {
             let s = starts[i]
             let e = if i + 1 < n { starts[i + 1] } else { verts }
@@ -577,6 +580,9 @@ pub fn x_polygon_covered_area_batch(
     try {
         let cover = polygon.Polygons.build(cover_coords, cover_rings, cover_polygons)?
         let target = polygon.Polygons.build(coords, rings, polygons)?
+        if n == 0 {
+            let _ = cover.covered_area([], [], scan_lines.to_u64())?
+        }
         for pi in 0..n {
             let got = cover.covered_area_polygon(target, pi, scan_lines.to_u64())?
             covered[pi] = got.0
