@@ -1818,6 +1818,25 @@ record_line_coverage(
     [(20.0, 0.0), (30.0, 5.0)],
     [inside_cover])
 
+slanted = Polygon([(0.1, 0.2), (1.3, 0.7), (1.1, 1.4), (0.1, 0.2)])
+record_line_coverage(
+    "covered_length matches Shapely on a near-parallel slanted edge",
+    [(-1.1, -0.3), (2.5, 1.2)],
+    [slanted])
+record_line_coverage(
+    "covered_length matches Shapely along a rounded slanted edge",
+    [(0.46, 0.35), (0.94, 0.55)],
+    [slanted])
+shallow = Polygon([(0.0, 0.0), (1.0, 0.3), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)])
+record_line_coverage(
+    "covered_length matches Shapely on a shallow crossing",
+    [(0.0, 0.1), (1.0, 0.1 + 1.0e-10)],
+    [shallow])
+record_line_coverage(
+    "covered_length matches Shapely on a line just off a slanted edge",
+    [(0.0, -1.0e-10), (1.0, 0.3 + 1.0e-10)],
+    [shallow])
+
 area_target = Polygon(outer, [hole_a, hole_b])
 area_cover_a = Polygon([(-3.0, -1.0), (6.0, -1.0), (6.0, 8.0), (-3.0, 8.0), (-3.0, -1.0)])
 area_cover_b = Polygon([(3.0, 3.0), (11.0, 3.0), (11.0, 11.0), (3.0, 11.0), (3.0, 3.0)])
