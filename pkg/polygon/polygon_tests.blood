@@ -508,6 +508,75 @@ test "covered_length samples two interior points instead of a rounded corner" {
     let got = square.covered_length(line)?
     assert got.0 == 0.0
     assert got.1 > 0.0
+
+    // Concrete map-scale triangle and line that only touches a corner.
+    let triangle: Vec<f64> = [
+        500473.63906576176, 3999802.912708724,
+        500450.30732896086, 3999787.9552974585,
+        500480.734011799, 3999820.182141213,
+    ]
+    let tri = polygon.Polygons.build(triangle, one_ring, one_poly)?
+    let touch: Vec<f64> = [
+        500514.6811940287, 3999839.4552697632,
+        500432.5969374948, 3999766.3701476846,
+    ]
+    let touch_got = tri.covered_length(touch)?
+    assert touch_got.0 == 0.0
+
+    // Concrete triangle line at the map-scale corner used by the issue.
+    let concrete: Vec<f64> = [
+        500028.315, 4000043.1049999995,
+        500033.2124073797, 4000044.112720674,
+        500023.42166266596, 4000042.077697836,
+    ]
+    let concrete_tri = polygon.Polygons.build(concrete, one_ring, one_poly)?
+    let concrete_line: Vec<f64> = [
+        500005.39, 4000038.34,
+        500051.24, 4000047.8699999996,
+    ]
+    let concrete_got = concrete_tri.covered_length(concrete_line)?
+    assert concrete_got.0 == 0.0
+
+    // Random lines around a map-scale corner whose rounded middle is the triangle corner.
+    let random_tri_coords: Vec<f64> = [
+        500000.0, 4000000.0, 500010.0, 4000000.0, 500000.0, 4000010.0,
+    ]
+    let random_tri = polygon.Polygons.build(random_tri_coords, one_ring, one_poly)?
+    let state: u64 = 0x9e3779b97f4a7c15
+    for _ in 0..300 {
+        state = std.u64.wrapping_add(std.u64.wrapping_mul(state, 6364136223846793005u64), 1442695040888963407u64)
+        let k = (state >> 11) % 1_000_000u64 + 1
+        state = std.u64.wrapping_add(std.u64.wrapping_mul(state, 6364136223846793005u64), 1442695040888963407u64)
+        let m = (state >> 11) % 1_000_000u64 + 1
+        let dx = k.to_f64() * 5.820766091346741e-11
+        let dy = m.to_f64() * 4.656612873077393e-10
+        let corner_line: Vec<f64> = [
+            500000.0 - dx, 4000000.0 + dy,
+            500000.0 + dx, 4000000.0 - dy,
+        ]
+        let random_got = random_tri.covered_length(corner_line)?
+        assert random_got.0 == 0.0
+    }
+
+    // A line fully inside a large polygon that touches the apex of a notch stays covered.
+    let notch_coords: Vec<f64> = [
+        500000.0, 4000000.0, 500100.0, 4000000.0, 500100.0, 4000100.0,
+        500070.0, 4000100.0, 500050.0, 4000080.0, 500030.0, 4000100.0,
+        500000.0, 4000100.0,
+    ]
+    let notch = polygon.Polygons.build(notch_coords, one_ring, one_poly)?
+    let notch_line: Vec<f64> = [500010.0, 4000080.0, 500090.0, 4000080.0]
+    let notch_got = notch.covered_length(notch_line)?
+    assert (notch_got.0 - 80.0).abs() <= 1e-9
+    assert (notch_got.1 - 80.0).abs() <= 1e-9
+
+    // A line parallel to an edge but ~70 ulps outside must not inherit the edge span.
+    let edge_tri_coords: Vec<f64> = [0.0, 0.0, 1000.0, 1000.0, 0.0, 1000.0]
+    let edge_tri = polygon.Polygons.build(edge_tri_coords, one_ring, one_poly)?
+    let offset = 6.365e-11
+    let parallel_line: Vec<f64> = [-5000.0, -5000.0 - offset, 5000.0, 5000.0 - offset]
+    let parallel_got = edge_tri.covered_length(parallel_line)?
+    assert parallel_got.0 == 0.0
 }
 
 test "covered_length and covered_area refuse coordinates outside supported range" {

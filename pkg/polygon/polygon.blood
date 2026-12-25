@@ -144,19 +144,33 @@ fn has_small(coords: [f64]) -> bool {
     false
 }
 
+@derive(Copy)
+priv struct Edge {
+    ax: f64, ay: f64, bx: f64, by: f64,
+    min_x: f64, max_x: f64, min_y: f64, max_y: f64,
+}
+
+priv fn make_edge(coords: [f64], a: u64, b: u64) -> Edge {
+    let (ax, ay) = (coords[a * 2], coords[a * 2 + 1])
+    let (bx, by) = (coords[b * 2], coords[b * 2 + 1])
+    let (min_x, max_x) = if ax < bx { (ax, bx) } else { (bx, ax) }
+    let (min_y, max_y) = if ay < by { (ay, by) } else { (by, ay) }
+    Edge { ax: ax, ay: ay, bx: bx, by: by, min_x: min_x, max_x: max_x, min_y: min_y, max_y: max_y }
+}
+
 priv const RUN: u64 = 8
 priv const GROUP: u64 = 20
 
 /// A reusable point-in-polygon index over flat coordinate slices.
 ///
 /// Built once from `coords`, `rings` and `polygons` with `Polygons.build`, the index stores every
-/// ring edge by its endpoint indices and groups each polygon's edges into consecutive runs with
-/// one bounding box per run. It also groups polygons in blocks with bounding boxes. Queries skip
-/// runs whose box cannot meet the query before testing the edges in that run. Rings within one
-/// polygon combine even-odd; separate polygons are tested independently in index order.
+/// ring edge with its endpoints and bounding box and groups each polygon's edges into consecutive
+/// runs with one bounding box per run. It also groups polygons in blocks with bounding boxes.
+/// Queries skip runs whose box cannot meet the query before testing the edges in that run. Rings
+/// within one polygon combine even-odd; separate polygons are tested independently in index order.
 pub struct Polygons {
     priv coords: view [f64],
-    priv edges: Vec<u64>,
+    priv edges: Vec<Edge>,
     priv run_first: Vec<u64>,
     priv run_count: Vec<u64>,
     priv run_min_x: Vec<f64>,
@@ -234,7 +248,7 @@ pub fn Polygons.build(coords: [f64], rings: [u64], polygons: [u64]) -> Polygons 
         }
     }
 
-    let edges: Vec<u64> = Vec.with_capacity(verts * 2)
+    let edges: Vec<Edge> = Vec.with_capacity(verts + polygons.len())
     let run_first: Vec<u64> = Vec.with_capacity(verts / RUN + polygons.len() + 1)
     let run_count: Vec<u64> = Vec.with_capacity(verts / RUN + polygons.len() + 1)
     let run_min_x: Vec<f64> = Vec.with_capacity(verts / RUN + polygons.len() + 1)
@@ -258,7 +272,7 @@ pub fn Polygons.build(coords: [f64], rings: [u64], polygons: [u64]) -> Polygons 
         let min_y = coords[first_vertex * 2 + 1]
         let max_y = min_y
 
-        let edge_start = edges.len() / 2
+        let edge_start = edges.len()
 
         for ri in rs..re {
             let vs = rings[ri]
@@ -273,51 +287,30 @@ pub fn Polygons.build(coords: [f64], rings: [u64], polygons: [u64]) -> Polygons 
             }
             let k = vs
             while k + 1 < ve {
-                edges.push(k)
-                edges.push(k + 1)
+                edges.push(make_edge(coords, k, k + 1))
                 k += 1
             }
             let last = ve - 1
             if coords[last * 2] != coords[vs * 2] || coords[last * 2 + 1] != coords[vs * 2 + 1] {
-                edges.push(last)
-                edges.push(vs)
+                edges.push(make_edge(coords, last, vs))
             }
         }
 
-        let edge_end = edges.len() / 2
+        let edge_end = edges.len()
         let first_run = run_first.len()
         let e = edge_start
         while e < edge_end {
             let left = edge_end - e
             let count = if left > RUN { RUN } else { left }
-            let a0 = edges[e * 2]
-            let b0 = edges[e * 2 + 1]
-            let rxmin = coords[a0 * 2]
-            let rxmax = rxmin
-            let xb0 = coords[b0 * 2]
-            if xb0 < rxmin { rxmin = xb0 }
-            if xb0 > rxmax { rxmax = xb0 }
-            let rmin = coords[a0 * 2 + 1]
-            let rmax = rmin
-            let yb0 = coords[b0 * 2 + 1]
-            if yb0 < rmin { rmin = yb0 }
-            if yb0 > rmax { rmax = yb0 }
+            let e0 = edges[e]
+            let (rxmin, rxmax, rmin, rmax) = (e0.min_x, e0.max_x, e0.min_y, e0.max_y)
             let t: u64 = 1
             while t < count {
-                let a = edges[(e + t) * 2]
-                let b = edges[(e + t) * 2 + 1]
-                let xa = coords[a * 2]
-                let xb = coords[b * 2]
-                if xa < rxmin { rxmin = xa }
-                if xa > rxmax { rxmax = xa }
-                if xb < rxmin { rxmin = xb }
-                if xb > rxmax { rxmax = xb }
-                let ya = coords[a * 2 + 1]
-                let yb = coords[b * 2 + 1]
-                if ya < rmin { rmin = ya }
-                if ya > rmax { rmax = ya }
-                if yb < rmin { rmin = yb }
-                if yb > rmax { rmax = yb }
+                let ed = edges[e + t]
+                if ed.min_x < rxmin { rxmin = ed.min_x }
+                if ed.max_x > rxmax { rxmax = ed.max_x }
+                if ed.min_y < rmin { rmin = ed.min_y }
+                if ed.max_y > rmax { rmax = ed.max_y }
                 t += 1
             }
             run_first.push(e)
@@ -397,28 +390,15 @@ fn classify_polygon(p: Polygons, poly: u64, px: f64, py: f64) -> u8 {
         let first_edge = p.run_first[r]
         let count = p.run_count[r]
         for j in 0..count {
-            let e = first_edge + j
-            let a = p.edges[e * 2]
-            let b = p.edges[e * 2 + 1]
-            let ax = p.coords[a * 2]
-            let ay = p.coords[a * 2 + 1]
-            let bx = p.coords[b * 2]
-            let by = p.coords[b * 2 + 1]
-            let ylo = if ay < by { ay } else { by }
-            let yhi = if ay < by { by } else { ay }
-            if py < ylo || py > yhi { continue }
-            let xhi = if ax > bx { ax } else { bx }
-            if px > xhi { continue }
+            let ed = p.edges[first_edge + j]
+            if py < ed.min_y || py > ed.max_y || px > ed.max_x { continue }
+            let (ax, ay, bx, by) = (ed.ax, ed.ay, ed.bx, ed.by)
             if ay == by {
-                let xlo = if ax < bx { ax } else { bx }
-                if px >= xlo { return 1 }
+                if px >= ed.min_x { return 1 }
                 continue
             }
             let o = orient_sign(ax, ay, bx, by, px, py)
-            if o == 0 {
-                let xlo = if ax < bx { ax } else { bx }
-                if px >= xlo { return 1 }
-            }
+            if o == 0 && px >= ed.min_x { return 1 }
             if (ay > py) != (by > py) {
                 if ay <= py {
                     if o > 0 { inside = !inside }
@@ -429,6 +409,62 @@ fn classify_polygon(p: Polygons, poly: u64, px: f64, py: f64) -> u8 {
         }
     }
     if inside { 2 } else { 0 }
+}
+
+/// Classifies two points against one polygon in a single edge traversal. Returns whether each
+/// point is covered (inside or on an edge).
+priv fn classify_pair(p: Polygons, poly: u64, x1: f64, y1: f64, x2: f64, y2: f64) -> (bool, bool) {
+    let (hit1, hit2) = (false, false)
+    let (in1, in2) = (false, false)
+    let first_run = p.poly_first_run[poly]
+    for r in first_run..first_run + p.poly_run_count[poly] {
+        let ymin = p.run_min_y[r]
+        let ymax = p.run_max_y[r]
+        let rmax = p.run_max_x[r]
+        let act1 = !hit1 && y1 >= ymin && y1 <= ymax && x1 <= rmax
+        let act2 = !hit2 && y2 >= ymin && y2 <= ymax && x2 <= rmax
+        if !act1 && !act2 { continue }
+        let first_edge = p.run_first[r]
+        for j in 0..p.run_count[r] {
+            let ed = p.edges[first_edge + j]
+            let (ax, ay) = (ed.ax, ed.ay)
+            let (bx, by) = (ed.bx, ed.by)
+            if act1 && !hit1 && y1 >= ed.min_y && y1 <= ed.max_y && x1 <= ed.max_x {
+                if ay == by {
+                    if x1 >= ed.min_x { hit1 = true }
+                } else {
+                    let o = orient_sign(ax, ay, bx, by, x1, y1)
+                    if o == 0 && x1 >= ed.min_x {
+                        hit1 = true
+                    } else if (ay > y1) != (by > y1) {
+                        if ay <= y1 {
+                            if o > 0 { in1 = !in1 }
+                        } else {
+                            if o < 0 { in1 = !in1 }
+                        }
+                    }
+                }
+            }
+            if act2 && !hit2 && y2 >= ed.min_y && y2 <= ed.max_y && x2 <= ed.max_x {
+                if ay == by {
+                    if x2 >= ed.min_x { hit2 = true }
+                } else {
+                    let o = orient_sign(ax, ay, bx, by, x2, y2)
+                    if o == 0 && x2 >= ed.min_x {
+                        hit2 = true
+                    } else if (ay > y2) != (by > y2) {
+                        if ay <= y2 {
+                            if o > 0 { in2 = !in2 }
+                        } else {
+                            if o < 0 { in2 = !in2 }
+                        }
+                    }
+                }
+            }
+            if hit1 && hit2 { return (true, true) }
+        }
+    }
+    (hit1 || in1, hit2 || in2)
 }
 
 /// Locates `(x, y)` against the indexed polygons.
@@ -482,14 +518,9 @@ fn collect_polygon_crossings(p: Polygons, poly: u64, y: f64, mut xs: Vec<f64>) {
     for r in first..first + p.poly_run_count[poly] {
         if y < p.run_min_y[r] || y >= p.run_max_y[r] { continue }
         for j in 0..p.run_count[r] {
-            let e = p.run_first[r] + j
-            let a = p.edges[e * 2] * 2
-            let b = p.edges[e * 2 + 1] * 2
-            let (ay, by) = (p.coords[a + 1], p.coords[b + 1])
-            if ay == by { continue }
-            let (ylo, yhi) = if ay < by { (ay, by) } else { (by, ay) }
-            if y < ylo || y >= yhi { continue }
-            xs.push(p.coords[a] + ((y - ay) / (by - ay)) * (p.coords[b] - p.coords[a]))
+            let ed = p.edges[p.run_first[r] + j]
+            if ed.ay == ed.by || y < ed.min_y || y >= ed.max_y { continue }
+            xs.push(ed.ax + ((y - ed.ay) / (ed.by - ed.ay)) * (ed.bx - ed.ax))
         }
     }
 }
@@ -594,49 +625,49 @@ fn scan_area_polygon(target: Polygons, poly: u64, cover: Polygons, scan_lines: u
     (covered, total_area)
 }
 
-@inline
-fn in_spans(t: f64, spans: [f64]) -> bool {
+/// Whether point at parameter `t` along a segment is covered by a candidate polygon: inside or
+/// on an edge, or within a recorded exact-collinear overlap span. Candidate polygons are those
+/// whose bounding boxes overlapped the segment's bounding box.
+@inline(always)
+priv fn point_covered(
+    p: Polygons, x: f64, y: f64, t: f64, cands: [u64], spans: [f64],
+) -> bool {
     let k: u64 = 0
     while k + 1 < spans.len() {
         if t >= spans[k] && t <= spans[k + 1] { return true }
         k += 2
     }
+    for c in 0..cands.len() {
+        let i = cands[c]
+        if x < p.poly_min_x[i] || x > p.poly_max_x[i] ||
+           y < p.poly_min_y[i] || y > p.poly_max_y[i] { continue }
+        if classify_polygon(p, i, x, y) != 0 { return true }
+    }
     false
 }
 
-/// Whether point at parameter `t` along the segment is covered: inside or on an edge, or
-/// within a recorded exact-collinear overlap span.
+/// Whether each of two points is covered by any candidate polygon.
 @inline(always)
-fn point_covered(p: Polygons, ax: f64, ay: f64, dx: f64, dy: f64, t: f64, spans: [f64]) -> bool {
-    if in_spans(t, spans) { return true }
-    match p.locate(ax + t * dx, ay + t * dy) {
-        .Outside => false,
-        .Edge(_) | .Inside(_) => true,
-    }
-}
-
-/// Whether each of two points is inside or on any indexed polygon, sharing one bbox traversal.
-@inline(always)
-fn covered_pair(p: Polygons, x1: f64, y1: f64, x2: f64, y2: f64) -> (bool, bool) {
+priv fn covered_pair_candidates(
+    p: Polygons, x1: f64, y1: f64, x2: f64, y2: f64, cands: [u64],
+) -> (bool, bool) {
     let (c1, c2) = (false, false)
-    let np = p.poly_first_run.len()
-    for g in 0..p.group_min_x.len() {
-        let (minx, maxx) = (p.group_min_x[g], p.group_max_x[g])
-        let (miny, maxy) = (p.group_min_y[g], p.group_max_y[g])
-        let g1 = !c1 && x1 >= minx && x1 <= maxx && y1 >= miny && y1 <= maxy
-        let g2 = !c2 && x2 >= minx && x2 <= maxx && y2 >= miny && y2 <= maxy
-        if !g1 && !g2 { continue }
-        let first = g * GROUP
-        let end = if first + GROUP < np { first + GROUP } else { np }
-        for i in first..end {
-            let (px_min, px_max) = (p.poly_min_x[i], p.poly_max_x[i])
-            let (py_min, py_max) = (p.poly_min_y[i], p.poly_max_y[i])
-            if g1 && !c1 && x1 >= px_min && x1 <= px_max && y1 >= py_min && y1 <= py_max &&
-               classify_polygon(p, i, x1, y1) != 0 { c1 = true }
-            if g2 && !c2 && x2 >= px_min && x2 <= px_max && y2 >= py_min && y2 <= py_max &&
-               classify_polygon(p, i, x2, y2) != 0 { c2 = true }
-            if c1 && c2 { return (true, true) }
+    for c in 0..cands.len() {
+        let i = cands[c]
+        let (minx, maxx) = (p.poly_min_x[i], p.poly_max_x[i])
+        let (miny, maxy) = (p.poly_min_y[i], p.poly_max_y[i])
+        let b1 = !c1 && x1 >= minx && x1 <= maxx && y1 >= miny && y1 <= maxy
+        let b2 = !c2 && x2 >= minx && x2 <= maxx && y2 >= miny && y2 <= maxy
+        if b1 && b2 {
+            let (r1, r2) = classify_pair(p, i, x1, y1, x2, y2)
+            if r1 { c1 = true }
+            if r2 { c2 = true }
+        } else if b1 {
+            if classify_polygon(p, i, x1, y1) != 0 { c1 = true }
+        } else if b2 {
+            if classify_polygon(p, i, x2, y2) != 0 { c2 = true }
         }
+        if c1 && c2 { return (true, true) }
     }
     (c1, c2)
 }
@@ -667,6 +698,7 @@ pub fn Polygons.covered_length(p: Polygons, line: [f64]) -> (f64, f64) fails { B
     if n < 2 { return (0.0, 0.0) }
     let (covered, total) = (0.0f64, 0.0f64)
     let (ts, spans): (Vec<f64>, Vec<f64>) = (Vec.with_capacity(16), Vec.with_capacity(4))
+    let cands: Vec<u64> = Vec.with_capacity(8)
     for i in 0..n - 1 {
         let (ax, ay, bx, by) = (line[i * 2], line[i * 2 + 1], line[i * 2 + 2], line[i * 2 + 3])
         let (dx, dy) = (bx - ax, by - ay)
@@ -677,6 +709,7 @@ pub fn Polygons.covered_length(p: Polygons, line: [f64]) -> (f64, f64) fails { B
         ts.push(0.0)
         ts.push(1.0)
         spans.clear()
+        cands.clear()
         let (sminx, smaxx) = if ax < bx { (ax, bx) } else { (bx, ax) }
         let (sminy, smaxy) = if ay < by { (ay, by) } else { (by, ay) }
         let np = p.poly_first_run.len()
@@ -688,22 +721,16 @@ pub fn Polygons.covered_length(p: Polygons, line: [f64]) -> (f64, f64) fails { B
             for pi in first..end {
                 if p.poly_max_x[pi] < sminx || p.poly_min_x[pi] > smaxx ||
                    p.poly_max_y[pi] < sminy || p.poly_min_y[pi] > smaxy { continue }
+                cands.push(pi)
                 let first_run = p.poly_first_run[pi]
                 for r in first_run..first_run + p.poly_run_count[pi] {
                     if p.run_max_x[r] < sminx || p.run_min_x[r] > smaxx ||
                        p.run_max_y[r] < sminy || p.run_min_y[r] > smaxy { continue }
                     for j in 0..p.run_count[r] {
-                        let e = p.run_first[r] + j
-                        let ia = p.edges[e * 2]
-                        let ib = p.edges[e * 2 + 1]
-                        let (cx, cy, ex, ey) = (
-                            p.coords[ia * 2], p.coords[ia * 2 + 1],
-                            p.coords[ib * 2], p.coords[ib * 2 + 1],
-                        )
-                        if (cx < sminx && ex < sminx) || (cx > smaxx && ex > smaxx) ||
-                           (cy < sminy && ey < sminy) || (cy > smaxy && ey > smaxy) {
-                            continue
-                        }
+                        let ed = p.edges[p.run_first[r] + j]
+                        if ed.max_x < sminx || ed.min_x > smaxx ||
+                           ed.max_y < sminy || ed.min_y > smaxy { continue }
+                        let (cx, cy, ex, ey) = (ed.ax, ed.ay, ed.bx, ed.by)
                         let o1 = orient_sign(ax, ay, bx, by, cx, cy)
                         let o2 = orient_sign(ax, ay, bx, by, ex, ey)
                         let len2 = dx * dx + dy * dy
@@ -730,6 +757,7 @@ pub fn Polygons.covered_length(p: Polygons, line: [f64]) -> (f64, f64) fails { B
                                 let t1 = ((ex - ax) * dx + (ey - ay) * dy) / len2
                                 if t1 > 0.0 && t1 < 1.0 { ts.push(t1) }
                             }
+                            continue
                         } else if (o1 > 0) == (o2 > 0) {
                             // The whole piece can lie along a near-collinear edge, where both
                             // interior samples still round onto the border; split at edge endpoints.
@@ -737,7 +765,7 @@ pub fn Polygons.covered_length(p: Polygons, line: [f64]) -> (f64, f64) fails { B
                                 dx * (cy - ay) - dy * (cx - ax),
                                 dx * (ey - ay) - dy * (ex - ax),
                             )
-                            let tol = 32.0 * std.f64.EPSILON
+                            let tol = std.f64.EPSILON
                             let near0 = s0.abs() <= tol * (dx.abs() * (cy - ay).abs() + dy.abs() * (cx - ax).abs())
                             let near1 = s1.abs() <= tol * (dx.abs() * (ey - ay).abs() + dy.abs() * (ex - ax).abs())
                             if near0 || near1 {
@@ -778,18 +806,21 @@ pub fn Polygons.covered_length(p: Polygons, line: [f64]) -> (f64, f64) fails { B
             let span = t1 - t0
             let t_a = t0 + span * 0.35
             let t_b = t0 + span * 0.7
+            let (xa, ya) = (ax + t_a * dx, ay + t_a * dy)
+            let (xb, yb) = (ax + t_b * dx, ay + t_b * dy)
             let (covered_a, covered_b): (bool, bool) = if spans.len() == 0 {
-                covered_pair(p, ax + t_a * dx, ay + t_a * dy, ax + t_b * dx, ay + t_b * dy)
+                covered_pair_candidates(p, xa, ya, xb, yb, cands)
             } else {
                 (
-                    point_covered(p, ax, ay, dx, dy, t_a, spans),
-                    point_covered(p, ax, ay, dx, dy, t_b, spans),
+                    point_covered(p, xa, ya, t_a, cands, spans),
+                    point_covered(p, xb, yb, t_b, cands, spans),
                 )
             }
             let is_covered = if covered_a == covered_b {
                 covered_a
             } else {
-                point_covered(p, ax, ay, dx, dy, t0 + span * 0.5, spans)
+                let tc = t0 + span * 0.5
+                point_covered(p, ax + tc * dx, ay + tc * dy, tc, cands, spans)
             }
             if is_covered { covered += seg_len * span }
         }
