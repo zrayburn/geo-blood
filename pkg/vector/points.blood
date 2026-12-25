@@ -1,0 +1,608 @@
+/// Nearest point of a point set, backed by a grid of buckets.
+///
+/// The grid uses quantile edges on each axis, so a dense cluster stays split into small
+/// buckets even when a few outliers stretch the bounding box; far outliers are checked
+/// separately. Collinear sets use a one-dimensional grid along the line's projection.
+/// Distances are compared as exact power-of-two scaled squares, like `vector.Lines`.
+namespace vector
+
+/// Result of a nearest-point query, in the coordinate units given to `Points.build`.
+@derive(Copy)
+pub struct PointNearest {
+    /// Euclidean distance from the query point to the winning point, in caller units.
+    pub distance: f64,
+    /// Zero-based index of the winning point in the original `points` slice.
+    pub point: u64,
+}
+
+/// A reusable nearest-point index over flat coordinate slices.
+///
+/// Built once from `points` with `Points.build`, the index splits each axis into buckets
+/// holding roughly equal counts of points. Queries expand rings of buckets around the query
+/// cell and skip buckets whose bounding box is farther than the best point found so far.
+/// Distances are compared as exact power-of-two scaled squares so large and tiny coordinates
+/// do not overflow or underflow, and only one square root is taken per query.
+///
+/// Answers match a full scan of `points`. Ties always go to the lowest index, unlike
+/// `scipy.spatial.cKDTree.query`, which promises no particular order among equally near
+/// points. The recorded reference cases match SciPy 1.17.1 distances.
+pub struct Points {
+    priv points: view [f64],
+    priv nx: u64,
+    priv ny: u64,
+    priv xedges: Vec<f64>,
+    priv yedges: Vec<f64>,
+    priv starts: Vec<u64>,
+    priv items: Vec<u64>,
+    priv outside: Vec<u64>,
+    priv project: bool,
+    priv origin_x: f64,
+    priv origin_y: f64,
+    priv dir_x: f64,
+    priv dir_y: f64,
+    priv perp_max: f64,
+}
+
+/// Smallest integer whose square is at least `n`, at least 1.
+@overflow(wrap)
+priv fn ceil_sqrt(n: u64) -> u64 {
+    if n <= 1 { return 1 }
+    let s = std.f64.sqrt(n.to_f64()).to_u64()
+    let r = if s == 0 { 1 } else { s }
+    if r * r < n { r + 1 } else { r }
+}
+
+/// Sorted values to `bins` cell edges of length `bins + 1`.
+priv fn build_edges(sorted: [f64], bins: u64) -> Vec<f64> {
+    let n = sorted.len()
+    let edges: Vec<f64> = Vec.with_capacity(bins + 1)
+    edges.push(sorted[0])
+    for j in 1..bins {
+        let at = j * (n / bins) + (j * (n % bins)) / bins
+        edges.push(sorted[at])
+    }
+    edges.push(sorted[n - 1])
+    edges
+}
+
+/// Cell index on one axis for `v`; edges are nondecreasing and have length `bins + 1`.
+@inline
+priv fn bin_of(edges: [f64], bins: u64, v: f64) -> u64 {
+    if bins <= 1 { return 0 }
+    let lo: u64 = 0
+    let hi: u64 = bins
+    while lo + 1 < hi {
+        let mid = lo + (hi - lo) / 2
+        if edges[mid] <= v { lo = mid } else { hi = mid }
+    }
+    lo
+}
+
+@inline
+priv fn in_fence(x: f64, y: f64, xlo: f64, xhi: f64, ylo: f64, yhi: f64) -> bool {
+    x >= xlo && x <= xhi && y >= ylo && y <= yhi
+}
+
+/// Current best point while scanning buckets.
+@derive(Copy)
+priv struct Best {
+    sq: Sq,
+    d2: f64,
+    se: i64,
+    idx: u64,
+    found: bool,
+}
+
+@inline
+priv fn sq_same(a: Sq, b: Sq) -> bool {
+    !sq_less(a, b) && !sq_less(b, a)
+}
+
+/// Lower bound sum of two non-negative scaled squares; drops terms too far below the larger.
+priv fn sq_add(a: Sq, b: Sq) -> Sq {
+    if a.m == 0.0 { return b }
+    if b.m == 0.0 { return a }
+    if a.m == std.f64.INFINITY || b.m == std.f64.INFINITY {
+        return Sq { m: std.f64.INFINITY, e: 0 }
+    }
+    let hi = a
+    let lo = b
+    if sq_less(a, b) {
+        hi = b
+        lo = a
+    }
+    let de = hi.e - lo.e
+    if de > 60 { return hi }
+    let sum_m = hi.m + mul_pow2(lo.m, -de)
+    if sum_m >= 2.0 {
+        Sq { m: sum_m * 0.5, e: hi.e + 1 }
+    } else {
+        Sq { m: sum_m, e: hi.e }
+    }
+}
+
+@inline
+priv fn consider(p: Points, i: u64, px: f64, py: f64, mut best: Best) {
+    let raw = sq_scaled(px, py, p.points[i * 2], p.points[i * 2 + 1])
+    let cand = sq_from(raw.0, raw.1)
+    if sq_less(cand, best.sq) || (sq_same(cand, best.sq) && i < best.idx) {
+        best.sq = cand
+        best.d2 = raw.0
+        best.se = raw.1
+        best.idx = i
+        best.found = true
+    }
+}
+
+/// Scan one bucket, pruning it when its box is clearly farther than the current best.
+@inline
+priv fn scan_cell(p: Points, ix: u64, iy: u64, px: f64, py: f64, mut best: Best) {
+    let c = iy * p.nx + ix
+    let lo = p.starts[c]
+    let hi = p.starts[c + 1]
+    if lo >= hi { return }
+    let sq = box_sq(px, py, p.xedges[ix], p.yedges[iy], p.xedges[ix + 1], p.yedges[iy + 1])
+    if sq_clearly_greater(sq, best.sq) { return }
+    for k in lo..hi { consider(p, p.items[k], px, py, mut best) }
+}
+
+/// Scan one bucket of a collinear projection grid, pruning along and perpendicular bounds.
+@inline
+priv fn scan_along(p: Points, ix: u64, s_q: f64, perp_sq: Sq, px: f64, py: f64, mut best: Best) {
+    let lo = p.starts[ix]
+    let hi = p.starts[ix + 1]
+    if lo >= hi { return }
+    let along = box_sq(s_q, 0.0, p.xedges[ix], 0.0, p.xedges[ix + 1], 0.0)
+    if sq_clearly_greater(sq_add(along, perp_sq), best.sq) { return }
+    for k in lo..hi { consider(p, p.items[k], px, py, mut best) }
+}
+
+/// Lower bound on the squared distance from a query to any bucket outside the square of
+/// radius `r` around `(qx, qy)`.
+priv fn outside_box(p: Points, qx: u64, qy: u64, r: u64, px: f64, py: f64) -> Sq {
+    let xlo = if r <= qx { qx - r } else { 0 }
+    let xhi = if r <= p.nx - 1 - qx { qx + r } else { p.nx - 1 }
+    let ylo = if r <= qy { qy - r } else { 0 }
+    let yhi = if r <= p.ny - 1 - qy { qy + r } else { p.ny - 1 }
+    let lb = Sq { m: std.f64.INFINITY, e: 0 }
+    if xlo > 0 {
+        let s = box_sq(px, py, p.xedges[0], p.yedges[0], p.xedges[xlo], p.yedges[p.ny])
+        if sq_less(s, lb) { lb = s }
+    }
+    if xhi + 1 < p.nx {
+        let s = box_sq(px, py, p.xedges[xhi + 1], p.yedges[0], p.xedges[p.nx], p.yedges[p.ny])
+        if sq_less(s, lb) { lb = s }
+    }
+    if ylo > 0 {
+        let s = box_sq(px, py, p.xedges[0], p.yedges[0], p.xedges[p.nx], p.yedges[ylo])
+        if sq_less(s, lb) { lb = s }
+    }
+    if yhi + 1 < p.ny {
+        let s = box_sq(px, py, p.xedges[0], p.yedges[yhi + 1], p.xedges[p.nx], p.yedges[p.ny])
+        if sq_less(s, lb) { lb = s }
+    }
+    lb
+}
+
+/// One-dimensional nearest search along a collinear projection.
+priv fn nearest_along(p: Points, px: f64, py: f64, mut best: Best) -> PointNearest {
+    let rel = scaled_delta(p.origin_x, p.origin_y, px, py)
+    let s_q = mul_pow2(rel.0 * p.dir_x + rel.1 * p.dir_y, rel.2)
+    let p_q = mul_pow2(rel.0 * (-p.dir_y) + rel.1 * p.dir_x, rel.2)
+    let perp_gap = p_q.abs() - p.perp_max
+    let perp_floor = if perp_gap > 0.0 { perp_gap } else { 0.0 }
+    let perp_raw = sq_scaled(0.0, 0.0, perp_floor, 0.0)
+    let perp_sq = sq_from(perp_raw.0, perp_raw.1)
+    let qx = bin_of(p.xedges, p.nx, s_q)
+    let right = p.nx - 1 - qx
+    let max_ring = std.num.max(qx, right)
+    let r: u64 = 0
+    while r <= max_ring {
+        if r == 0 {
+            scan_along(p, qx, s_q, perp_sq, px, py, mut best)
+        } else {
+            if r <= qx { scan_along(p, qx - r, s_q, perp_sq, px, py, mut best) }
+            if r <= right { scan_along(p, qx + r, s_q, perp_sq, px, py, mut best) }
+        }
+        if r == max_ring { break }
+        let xlo = if r <= qx { qx - r } else { 0 }
+        let xhi = if r <= right { qx + r } else { p.nx - 1 }
+        let lb = Sq { m: std.f64.INFINITY, e: 0 }
+        if xlo > 0 {
+            let s = box_sq(s_q, 0.0, p.xedges[xlo], 0.0, p.xedges[xlo], 0.0)
+            if sq_less(s, lb) { lb = s }
+        }
+        if xhi + 1 < p.nx {
+            let s = box_sq(s_q, 0.0, p.xedges[xhi + 1], 0.0, p.xedges[xhi + 1], 0.0)
+            if sq_less(s, lb) { lb = s }
+        }
+        if sq_clearly_greater(sq_add(lb, perp_sq), best.sq) { break }
+        r += 1
+    }
+    if !best.found {
+        return PointNearest { distance: std.f64.INFINITY, point: 0 }
+    }
+    let distance = mul_pow2(std.f64.sqrt(best.d2), best.se)
+    PointNearest { distance: distance, point: best.idx }
+}
+
+/// Builds a reusable nearest-point index over flat `[x0, y0, x1, y1, ...]` coordinates in
+/// caller units.
+///
+/// Validation happens here only: an odd coordinate count fails with `OddCoordinates`, an
+/// empty list with `Empty`, and NaN or infinite coordinates with `NonFinite`. The index
+/// borrows `points` for its lifetime and does no further validation during queries.
+///
+/// All equal points collapse to the first index, and a set on one line uses a
+/// one-dimensional grid along the line. A few outliers are kept out of the grid and checked
+/// directly, so they do not stretch every bucket; the grid splits each axis by point ranks
+/// inside the remaining bounds.
+pub fn Points.build(points: [f64]) -> Points fails { BadInput } {
+    if points.len() % 2 != 0 { fail .OddCoordinates { got: points.len() } }
+    if points.len() == 0 { fail .Empty }
+    for i in 0..points.len() {
+        if !points[i].is_finite() { fail .NonFinite }
+    }
+    let n = points.len() / 2
+    let minx = points[0]
+    let maxx = minx
+    let miny = points[1]
+    let maxy = miny
+    for i in 1..n {
+        let x = points[i * 2]
+        let y = points[i * 2 + 1]
+        if x < minx { minx = x }
+        if x > maxx { maxx = x }
+        if y < miny { miny = y }
+        if y > maxy { maxy = y }
+    }
+    if minx == maxx && miny == maxy {
+        let xedges: Vec<f64> = [minx, maxx]
+        let yedges: Vec<f64> = [miny, maxy]
+        let starts: Vec<u64> = [0u64, 1u64]
+        let items: Vec<u64> = [0u64]
+        let outside: Vec<u64> = []
+        return Points {
+            points: points,
+            nx: 1,
+            ny: 1,
+            xedges: xedges,
+            yedges: yedges,
+            starts: starts,
+            items: items,
+            outside: outside,
+            project: false,
+            origin_x: 0.0,
+            origin_y: 0.0,
+            dir_x: 0.0,
+            dir_y: 0.0,
+            perp_max: 0.0,
+        }
+    }
+    let xs: Vec<f64> = Vec.with_capacity(n)
+    let ys: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        xs.push(points[i * 2])
+        ys.push(points[i * 2 + 1])
+    }
+    xs.sort()
+    ys.sort()
+    let xlo_fence = minx
+    let xhi_fence = maxx
+    let ylo_fence = miny
+    let yhi_fence = maxy
+    if n >= 16 {
+        let q1x = xs[n / 4]
+        let q3x = xs[(3 * n) / 4]
+        let iqrx = q3x - q1x
+        if iqrx > 0.0 && iqrx.is_finite() {
+            xlo_fence = q1x - 2.0 * iqrx
+            xhi_fence = q3x + 2.0 * iqrx
+        }
+        let q1y = ys[n / 4]
+        let q3y = ys[(3 * n) / 4]
+        let iqry = q3y - q1y
+        if iqry > 0.0 && iqry.is_finite() {
+            ylo_fence = q1y - 2.0 * iqry
+            yhi_fence = q3y + 2.0 * iqry
+        }
+    }
+    let outside: Vec<u64> = Vec.with_capacity(8)
+    let m: u64 = 0
+    for i in 0..n {
+        if !in_fence(points[i * 2], points[i * 2 + 1], xlo_fence, xhi_fence, ylo_fence, yhi_fence) {
+            outside.push(i)
+        } else {
+            m += 1
+        }
+    }
+    let cap = if n / 8 < 64 { n / 8 } else { 64 }
+    let limit = if cap < 4 { 4 } else { cap }
+    let use_trim = outside.len() > 0 && outside.len() <= limit && m > 0
+    if !use_trim {
+        outside.clear()
+        m = n
+        xlo_fence = minx
+        xhi_fence = maxx
+        ylo_fence = miny
+        yhi_fence = maxy
+    }
+    // Find the first inlier and the first distinct inlier, to classify collinear sets.
+    let base_i: u64 = 0
+    let second_i: u64 = 0
+    let have_base = false
+    let have_second = false
+    let base_x: f64 = 0.0
+    let base_y: f64 = 0.0
+    for i in 0..n {
+        let x = points[i * 2]
+        let y = points[i * 2 + 1]
+        if !in_fence(x, y, xlo_fence, xhi_fence, ylo_fence, yhi_fence) { continue }
+        if !have_base {
+            base_i = i
+            base_x = x
+            base_y = y
+            have_base = true
+        } else if !have_second && (x != base_x || y != base_y) {
+            second_i = i
+            have_second = true
+        }
+        if have_second { break }
+    }
+    if !have_second {
+        // Every inlier has the same coordinate; the first one has the lowest index.
+        let xedges: Vec<f64> = [base_x, base_x]
+        let yedges: Vec<f64> = [base_y, base_y]
+        let starts: Vec<u64> = [0u64, 1u64]
+        let items: Vec<u64> = [base_i]
+        return Points {
+            points: points,
+            nx: 1,
+            ny: 1,
+            xedges: xedges,
+            yedges: yedges,
+            starts: starts,
+            items: items,
+            outside: outside,
+            project: false,
+            origin_x: 0.0,
+            origin_y: 0.0,
+            dir_x: 0.0,
+            dir_y: 0.0,
+            perp_max: 0.0,
+        }
+    }
+    let base_delta = scaled_delta(base_x, base_y, points[second_i * 2], points[second_i * 2 + 1])
+    let collinear = for i in 0..n {
+        let x = points[i * 2]
+        let y = points[i * 2 + 1]
+        if !in_fence(x, y, xlo_fence, xhi_fence, ylo_fence, yhi_fence) { continue }
+        let rel = scaled_delta(base_x, base_y, x, y)
+        let cross = rel.0 * base_delta.1 - rel.1 * base_delta.0
+        if cross.abs() > 1.0e-12 { break false }
+    } else { true }
+    if collinear {
+        let dlen = std.f64.sqrt(base_delta.0 * base_delta.0 + base_delta.1 * base_delta.1)
+        let dir_x = base_delta.0 / dlen
+        let dir_y = base_delta.1 / dlen
+        let along: Vec<f64> = Vec.with_capacity(m)
+        let perp_max: f64 = 0.0
+        for i in 0..n {
+            let x = points[i * 2]
+            let y = points[i * 2 + 1]
+            if !in_fence(x, y, xlo_fence, xhi_fence, ylo_fence, yhi_fence) { continue }
+            let rel = scaled_delta(base_x, base_y, x, y)
+            along.push(mul_pow2(rel.0 * dir_x + rel.1 * dir_y, rel.2))
+            let perp = mul_pow2(rel.0 * (-dir_y) + rel.1 * dir_x, rel.2).abs()
+            if perp > perp_max { perp_max = perp }
+        }
+        along.sort()
+        let xedges = build_edges(along, m)
+        let yedges: Vec<f64> = [0.0, 0.0]
+        let starts: Vec<u64> = Vec.filled(m + 1, 0u64)
+        for i in 0..n {
+            let x = points[i * 2]
+            let y = points[i * 2 + 1]
+            if !in_fence(x, y, xlo_fence, xhi_fence, ylo_fence, yhi_fence) { continue }
+            let rel = scaled_delta(base_x, base_y, x, y)
+            let s = mul_pow2(rel.0 * dir_x + rel.1 * dir_y, rel.2)
+            let ix = bin_of(xedges, m, s)
+            starts[ix + 1] += 1
+        }
+        for c in 0..m { starts[c + 1] += starts[c] }
+        let cursor: Vec<u64> = Vec.with_capacity(m)
+        for c in 0..m { cursor.push(starts[c]) }
+        let items: Vec<u64> = Vec.filled(m, 0u64)
+        for i in 0..n {
+            let x = points[i * 2]
+            let y = points[i * 2 + 1]
+            if !in_fence(x, y, xlo_fence, xhi_fence, ylo_fence, yhi_fence) { continue }
+            let rel = scaled_delta(base_x, base_y, x, y)
+            let s = mul_pow2(rel.0 * dir_x + rel.1 * dir_y, rel.2)
+            let ix = bin_of(xedges, m, s)
+            let at = cursor[ix]
+            items[at] = i
+            cursor[ix] = at + 1
+        }
+        return Points {
+            points: points,
+            nx: m,
+            ny: 1,
+            xedges: xedges,
+            yedges: yedges,
+            starts: starts,
+            items: items,
+            outside: outside,
+            project: true,
+            origin_x: base_x,
+            origin_y: base_y,
+            dir_x: dir_x,
+            dir_y: dir_y,
+            perp_max: perp_max,
+        }
+    }
+    let core_x: Vec<f64> = if use_trim {
+        let v: Vec<f64> = Vec.with_capacity(m)
+        for i in 0..n {
+            if in_fence(points[i * 2], points[i * 2 + 1], xlo_fence, xhi_fence, ylo_fence, yhi_fence) {
+                v.push(points[i * 2])
+            }
+        }
+        v.sort()
+        v
+    } else {
+        xs
+    }
+    let core_y: Vec<f64> = if use_trim {
+        let v: Vec<f64> = Vec.with_capacity(m)
+        for i in 0..n {
+            if in_fence(points[i * 2], points[i * 2 + 1], xlo_fence, xhi_fence, ylo_fence, yhi_fence) {
+                v.push(points[i * 2 + 1])
+            }
+        }
+        v.sort()
+        v
+    } else {
+        ys
+    }
+    let core_flat_x = core_x[0] == core_x[m - 1]
+    let core_flat_y = core_y[0] == core_y[m - 1]
+    let nx: u64 = if core_flat_x {
+        1
+    } else if core_flat_y {
+        m
+    } else {
+        ceil_sqrt(m)
+    }
+    let ny: u64 = if core_flat_x {
+        m
+    } else if core_flat_y {
+        1
+    } else {
+        ceil_sqrt(m)
+    }
+    let xedges = build_edges(core_x, nx)
+    let yedges = build_edges(core_y, ny)
+    let cells = nx * ny
+    let starts: Vec<u64> = Vec.filled(cells + 1, 0u64)
+    let cell_of: Vec<u64> = Vec.with_capacity(m)
+    for i in 0..n {
+        let x = points[i * 2]
+        let y = points[i * 2 + 1]
+        if !in_fence(x, y, xlo_fence, xhi_fence, ylo_fence, yhi_fence) { continue }
+        let ix = bin_of(xedges, nx, x)
+        let iy = bin_of(yedges, ny, y)
+        let c = iy * nx + ix
+        cell_of.push(c)
+        starts[c + 1] += 1
+    }
+    for c in 0..cells { starts[c + 1] += starts[c] }
+    let cursor: Vec<u64> = Vec.with_capacity(cells)
+    for c in 0..cells { cursor.push(starts[c]) }
+    let items: Vec<u64> = Vec.filled(m, 0u64)
+    let seen: u64 = 0
+    for i in 0..n {
+        let x = points[i * 2]
+        let y = points[i * 2 + 1]
+        if !in_fence(x, y, xlo_fence, xhi_fence, ylo_fence, yhi_fence) { continue }
+        let c = cell_of[seen]
+        let at = cursor[c]
+        items[at] = i
+        cursor[c] = at + 1
+        seen += 1
+    }
+    Points {
+        points: points,
+        nx: nx,
+        ny: ny,
+        xedges: xedges,
+        yedges: yedges,
+        starts: starts,
+        items: items,
+        outside: outside,
+        project: false,
+        origin_x: 0.0,
+        origin_y: 0.0,
+        dir_x: 0.0,
+        dir_y: 0.0,
+        perp_max: 0.0,
+    }
+}
+
+/// Finds the nearest indexed point to `(px, py)`.
+///
+/// Returns the Euclidean distance in the coordinate units passed to `Points.build` and the
+/// zero-based index of the winning point. Ties always go to the lowest index; SciPy's
+/// `cKDTree.query` makes no such promise. A NaN or infinite query returns distance `NaN` and
+/// point 0 without scanning. An index built from valid points always has at least one point,
+/// so the empty case is rejected in the build.
+pub fn Points.nearest(p: Points, px: f64, py: f64) -> PointNearest {
+    if !px.is_finite() || !py.is_finite() {
+        return PointNearest { distance: std.f64.NAN, point: 0 }
+    }
+    let best = Best {
+        sq: Sq { m: std.f64.INFINITY, e: 0 },
+        d2: 0.0,
+        se: 0,
+        idx: 0,
+        found: false,
+    }
+    for k in 0..p.outside.len() {
+        consider(p, p.outside[k], px, py, mut best)
+    }
+    if p.project {
+        return nearest_along(p, px, py, mut best)
+    }
+    if best.found {
+        let core = box_sq(px, py, p.xedges[0], p.yedges[0], p.xedges[p.nx], p.yedges[p.ny])
+        if sq_clearly_greater(core, best.sq) {
+            let distance = mul_pow2(std.f64.sqrt(best.d2), best.se)
+            return PointNearest { distance: distance, point: best.idx }
+        }
+    }
+    let qx = bin_of(p.xedges, p.nx, px)
+    let qy = bin_of(p.yedges, p.ny, py)
+    let right = p.nx - 1 - qx
+    let top = p.ny - 1 - qy
+    let max_ring = std.num.max(std.num.max(qx, right), std.num.max(qy, top))
+    let r: u64 = 0
+    while r <= max_ring {
+        if r == 0 {
+            scan_cell(p, qx, qy, px, py, mut best)
+        } else {
+            let xlo = if r <= qx { qx - r } else { 0 }
+            let xhi = if r <= right { qx + r } else { p.nx - 1 }
+            let ylo = if r <= qy { qy - r } else { 0 }
+            let yhi = if r <= top { qy + r } else { p.ny - 1 }
+            if r <= top {
+                let y = qy + r
+                for ix in xlo..=xhi { scan_cell(p, ix, y, px, py, mut best) }
+            }
+            if r <= qy {
+                let y = qy - r
+                for ix in xlo..=xhi { scan_cell(p, ix, y, px, py, mut best) }
+            }
+            let ys_lo = if r <= qy { qy - r + 1 } else { ylo }
+            let ys_hi = if r <= top { qy + r } else { yhi + 1 }
+            if ys_lo < ys_hi {
+                if r <= qx {
+                    let x = qx - r
+                    for iy in ys_lo..ys_hi { scan_cell(p, x, iy, px, py, mut best) }
+                }
+                if r <= right {
+                    let x = qx + r
+                    for iy in ys_lo..ys_hi { scan_cell(p, x, iy, px, py, mut best) }
+                }
+            }
+        }
+        if r == max_ring { break }
+        let lb = outside_box(p, qx, qy, r, px, py)
+        if sq_clearly_greater(lb, best.sq) { break }
+        r += 1
+    }
+    if !best.found {
+        return PointNearest { distance: std.f64.INFINITY, point: 0 }
+    }
+    let distance = mul_pow2(std.f64.sqrt(best.d2), best.se)
+    PointNearest { distance: distance, point: best.idx }
+}
