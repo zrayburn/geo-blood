@@ -1,0 +1,247 @@
+namespace polygon.tests
+
+priv fn place_code(p: polygon.Place) -> u8 {
+    match p {
+        polygon.Place.Outside => 0u8,
+        polygon.Place.Edge(_) => 1u8,
+        polygon.Place.Inside(_) => 2u8,
+    }
+}
+
+priv fn place_index(p: polygon.Place) -> u64 {
+    match p {
+        polygon.Place.Outside => 0xffff_ffff_ffff_ffffu64,
+        polygon.Place.Edge(i) => i,
+        polygon.Place.Inside(i) => i,
+    }
+}
+
+test "locate classifies inside, edge vertices, edges and outside" {
+    let coords: Vec<f64> = [0.0, 0.0, 10.0, 0.0, 10.0, 10.0, 0.0, 10.0]
+    let rings: Vec<u64> = [0u64]
+    let polygons: Vec<u64> = [0u64]
+    let ps = polygon.Polygons.build(coords, rings, polygons)?
+    assert place_code(ps.locate(5.0, 5.0)) == 2
+    assert place_index(ps.locate(5.0, 5.0)) == 0
+    let probes: Vec<(f64, f64)> = [
+        (0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0),
+        (5.0, 0.0), (10.0, 5.0), (5.0, 10.0), (0.0, 5.0),
+    ]
+    for p in probes {
+        assert place_code(ps.locate(p.0, p.1)) == 1
+        assert place_index(ps.locate(p.0, p.1)) == 0
+    }
+    assert ps.locate(-1.0, 5.0) == polygon.Place.Outside
+    assert ps.locate(11.0, 5.0) == polygon.Place.Outside
+    assert ps.locate(5.0, -0.001) == polygon.Place.Outside
+    assert ps.locate(5.0, 10.001) == polygon.Place.Outside
+}
+
+test "unclosed rings close themselves" {
+    let open: Vec<f64> = [0.0, 0.0, 10.0, 0.0, 10.0, 10.0, 0.0, 10.0]
+    let closed: Vec<f64> = [0.0, 0.0, 10.0, 0.0, 10.0, 10.0, 0.0, 10.0, 0.0, 0.0]
+    let rings: Vec<u64> = [0u64]
+    let polygons: Vec<u64> = [0u64]
+    let a = polygon.Polygons.build(open, rings, polygons)?
+    let b = polygon.Polygons.build(closed, rings, polygons)?
+    let probes: Vec<(f64, f64)> = [(5.0, 5.0), (0.0, 5.0), (10.0, 5.0), (1.0, 9.0), (-1.0, 5.0)]
+    for p in probes {
+        assert a.locate(p.0, p.1) == b.locate(p.0, p.1)
+    }
+    assert place_code(a.locate(5.0, 5.0)) == 2
+    assert place_code(a.locate(0.0, 5.0)) == 1
+}
+
+test "rings of one polygon combine even-odd so holes subtract" {
+    // Outer ring, a hole, and an island inside the hole.
+    let coords: Vec<f64> = [
+        0.0, 0.0, 12.0, 0.0, 12.0, 12.0, 0.0, 12.0,
+        2.0, 2.0, 10.0, 2.0, 10.0, 10.0, 2.0, 10.0,
+        5.0, 5.0, 7.0, 5.0, 7.0, 7.0, 5.0, 7.0,
+    ]
+    let rings: Vec<u64> = [0u64, 4, 8]
+    let polygons: Vec<u64> = [0u64]
+    let ps = polygon.Polygons.build(coords, rings, polygons)?
+    assert ps.locate(1.0, 1.0) == polygon.Place.Inside { polygon: 0 }
+    assert ps.locate(4.0, 4.0) == polygon.Place.Outside
+    assert ps.locate(6.0, 6.0) == polygon.Place.Inside { polygon: 0 }
+    assert ps.locate(5.0, 6.0) == polygon.Place.Edge { polygon: 0 }
+    assert ps.locate(2.0, 4.0) == polygon.Place.Edge { polygon: 0 }
+    assert ps.locate(0.0, 0.0) == polygon.Place.Edge { polygon: 0 }
+}
+
+test "inside wins over edge and ties go to the lowest polygon index" {
+    // poly 0: [0,2] square, poly 1: [1,3] square overlapping it.
+    let coords: Vec<f64> = [
+        0.0, 0.0, 2.0, 0.0, 2.0, 2.0, 0.0, 2.0,
+        1.0, 1.0, 3.0, 1.0, 3.0, 3.0, 1.0, 3.0,
+    ]
+    let rings: Vec<u64> = [0u64, 4]
+    let polygons: Vec<u64> = [0u64, 1]
+    let ps = polygon.Polygons.build(coords, rings, polygons)?
+    assert ps.locate(1.5, 1.5) == polygon.Place.Inside { polygon: 0 }
+    // (2.0, 1.5) is on polygon 0's right edge but inside polygon 1.
+    assert ps.locate(2.0, 1.5) == polygon.Place.Inside { polygon: 1 }
+    assert ps.locate(2.0, 2.0) == polygon.Place.Inside { polygon: 1 }
+    assert ps.locate(2.5, 1.5) == polygon.Place.Inside { polygon: 1 }
+    assert ps.locate(3.0, 3.0) == polygon.Place.Edge { polygon: 1 }
+    assert ps.locate(3.5, 1.5) == polygon.Place.Outside
+
+    // Touching squares share x = 2; the shared border is an edge of the lower index.
+    let touch_coords: Vec<f64> = [
+        0.0, 0.0, 2.0, 0.0, 2.0, 2.0, 0.0, 2.0,
+        2.0, 0.0, 4.0, 0.0, 4.0, 2.0, 2.0, 2.0,
+    ]
+    let touch = polygon.Polygons.build(touch_coords, rings, polygons)?
+    assert touch.locate(2.0, 1.0) == polygon.Place.Edge { polygon: 0 }
+    assert touch.locate(1.0, 1.0) == polygon.Place.Inside { polygon: 0 }
+    assert touch.locate(3.0, 1.0) == polygon.Place.Inside { polygon: 1 }
+}
+
+test "points level with a vertex are classified on the half-open rule" {
+    let diamond: Vec<f64> = [0.0, 5.0, 5.0, 0.0, 10.0, 5.0, 5.0, 10.0]
+    let notch: Vec<f64> = [0.0, 0.0, 4.0, 0.0, 4.0, 4.0, 2.0, 2.0, 0.0, 4.0]
+    let rings: Vec<u64> = [0u64]
+    let polygons: Vec<u64> = [0u64]
+    let d = polygon.Polygons.build(diamond, rings, polygons)?
+    assert place_code(d.locate(5.0, 5.0)) == 2
+    assert d.locate(0.0, 5.0) == polygon.Place.Edge { polygon: 0 }
+    assert d.locate(10.0, 5.0) == polygon.Place.Edge { polygon: 0 }
+    assert d.locate(-0.5, 5.0) == polygon.Place.Outside
+    assert d.locate(10.5, 5.0) == polygon.Place.Outside
+
+    let n = polygon.Polygons.build(notch, rings, polygons)?
+    assert n.locate(1.0, 2.0) == polygon.Place.Inside { polygon: 0 }
+    assert n.locate(3.0, 2.0) == polygon.Place.Inside { polygon: 0 }
+    assert n.locate(2.0, 2.0) == polygon.Place.Edge { polygon: 0 }
+    assert n.locate(0.0, 2.0) == polygon.Place.Edge { polygon: 0 }
+    assert n.locate(4.0, 2.0) == polygon.Place.Edge { polygon: 0 }
+    assert n.locate(2.0, 3.0) == polygon.Place.Outside
+    assert n.locate(0.5, 3.0) == polygon.Place.Inside { polygon: 0 }
+    assert n.locate(3.5, 3.0) == polygon.Place.Inside { polygon: 0 }
+    assert n.locate(1.0, 3.0) == polygon.Place.Edge { polygon: 0 }
+    assert n.locate(3.0, 3.0) == polygon.Place.Edge { polygon: 0 }
+}
+
+test "thin slivers and exact slanted edges classify exactly" {
+    let sliver: Vec<f64> = [0.0, 0.0, 1000000.0, 0.0, 1000000.0, 0.000001, 0.0, 0.000001]
+    let rings: Vec<u64> = [0u64]
+    let polygons: Vec<u64> = [0u64]
+    let s = polygon.Polygons.build(sliver, rings, polygons)?
+    assert s.locate(500000.0, 0.0) == polygon.Place.Edge { polygon: 0 }
+    assert s.locate(500000.0, 0.000001) == polygon.Place.Edge { polygon: 0 }
+    assert s.locate(500000.0, 0.0000005) == polygon.Place.Inside { polygon: 0 }
+    assert s.locate(500000.0, -0.0000005) == polygon.Place.Outside
+    assert s.locate(1000000.0, 0.000001) == polygon.Place.Edge { polygon: 0 }
+
+    let tri: Vec<f64> = [0.0, 0.0, 0.2, 1.4, 0.2, 0.0]
+    let t = polygon.Polygons.build(tri, rings, polygons)?
+    // This decimal-aligned point is exactly on the slanted edge in binary floating point.
+    assert t.locate(0.1, 0.7) == polygon.Place.Edge { polygon: 0 }
+    assert t.locate(0.1, 0.6999999999) == polygon.Place.Inside { polygon: 0 }
+    assert t.locate(0.1, 0.7000000001) == polygon.Place.Outside
+}
+
+test "orient reports exact signs on either side of a directed line" {
+    assert polygon.orient(0.0, 0.0, 1.0, 0.0, 0.0, 1.0) == 1
+    assert polygon.orient(0.0, 0.0, 1.0, 0.0, 0.0, -1.0) == -1
+    assert polygon.orient(0.0, 0.0, 1.0, 0.0, 0.5, 0.0) == 0
+    assert polygon.orient(0.0, 0.0, 0.2, 1.4, 0.1, 0.7) == 0
+    assert polygon.orient(0.0, 0.0, 0.2, 1.4, 0.1, 0.7000000000000001) == 1
+    assert polygon.orient(0.0, 0.0, 0.2, 1.4, 0.1, 0.6999999999999999) == -1
+    assert polygon.orient(500000.0, 5000000.0, 500001.0, 5000001.0, 500000.5, 5000000.5) == 0
+    assert polygon.orient(500000.0, 5000000.0, 500001.0, 5000001.0, 500000.5, 5000000.500001) == 1
+}
+
+test "empty polygon sets locate outside and non-finite queries are outside" {
+    let empty: Vec<f64> = []
+    let no_rings: Vec<u64> = []
+    let no_polys: Vec<u64> = []
+    let ps = polygon.Polygons.build(empty, no_rings, no_polys)?
+    assert ps.locate(0.0, 0.0) == polygon.Place.Outside
+
+    let coords: Vec<f64> = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0]
+    let rings: Vec<u64> = [0u64]
+    let polygons: Vec<u64> = [0u64]
+    let tri = polygon.Polygons.build(coords, rings, polygons)?
+    assert tri.locate(std.f64.NAN, 0.25) == polygon.Place.Outside
+    assert tri.locate(0.25, std.f64.INFINITY) == polygon.Place.Outside
+    assert tri.locate(std.f64.NEG_INFINITY, std.f64.NAN) == polygon.Place.Outside
+}
+
+test "polygon grouping preserves index order across group boundaries" {
+    let coords: Vec<f64> = []
+    let rings: Vec<u64> = []
+    let polygons: Vec<u64> = []
+    for i in 0..130u64 {
+        rings.push(i * 4)
+        polygons.push(i)
+        let x = i.to_f64() * 2.0
+        coords.push(x)
+        coords.push(0.0)
+        coords.push(x + 1.0)
+        coords.push(0.0)
+        coords.push(x + 1.0)
+        coords.push(1.0)
+        coords.push(x)
+        coords.push(1.0)
+    }
+    let ps = polygon.Polygons.build(coords, rings, polygons)?
+    assert ps.locate(63.0 * 2.0 + 0.5, 0.5) == polygon.Place.Inside { polygon: 63 }
+    assert ps.locate(64.0 * 2.0 + 0.5, 0.5) == polygon.Place.Inside { polygon: 64 }
+    assert ps.locate(129.0 * 2.0 + 0.5, 0.5) == polygon.Place.Inside { polygon: 129 }
+    assert ps.locate(64.0 * 2.0 + 1.0, 0.5) == polygon.Place.Edge { polygon: 64 }
+    assert ps.locate(64.0 * 2.0 - 0.5, 0.5) == polygon.Place.Outside
+}
+
+test "Polygons.build reports typed BadInput errors" {
+    let coords: Vec<f64> = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0]
+    let rings: Vec<u64> = [0u64]
+    let polygons: Vec<u64> = [0u64]
+    let odd = try { let _ = polygon.Polygons.build([0.0, 0.0, 1.0], rings, polygons)?; 0u64 } catch {
+        polygon.BadInput.OddCoordinates { got } => got, _ => ?,
+    }
+    assert odd == 3
+    let nan = try { let _ = polygon.Polygons.build([0.0, std.f64.NAN, 1.0, 0.0, 0.0, 1.0], rings, polygons)?; false } catch {
+        polygon.BadInput.NonFinite => true, _ => ?,
+    }
+    assert nan
+    let no_rings = try { let _ = polygon.Polygons.build(coords, [], polygons)?; false } catch {
+        polygon.BadInput.NoRings => true, _ => ?,
+    }
+    assert no_rings
+    let coords_only = try { let _ = polygon.Polygons.build(coords, [], [])?; false } catch {
+        polygon.BadInput.NoRings => true, _ => ?,
+    }
+    assert coords_only
+    let no_polys = try { let _ = polygon.Polygons.build(coords, rings, [])?; false } catch {
+        polygon.BadInput.NoPolygons => true, _ => ?,
+    }
+    assert no_polys
+    let bad_ring_start = try { let _ = polygon.Polygons.build(coords, [1u64], polygons)?; 0u64 } catch {
+        polygon.BadInput.BadRings { ring } => ring, _ => ?,
+    }
+    assert bad_ring_start == 0
+    let bad_ring_order = try { let _ = polygon.Polygons.build(coords, [0u64, 0], polygons)?; 99u64 } catch {
+        polygon.BadInput.BadRings { ring } => ring, _ => ?,
+    }
+    assert bad_ring_order == 1
+    let short = try { let _ = polygon.Polygons.build([0.0, 0.0, 1.0, 1.0], rings, polygons)?; 0u64 } catch {
+        polygon.BadInput.ShortRing { ring, points } => ring + points, _ => ?,
+    }
+    assert short == 2
+    let bad_poly_start = try { let _ = polygon.Polygons.build(coords, rings, [1u64])?; 0u64 } catch {
+        polygon.BadInput.BadPolygons { polygon } => polygon, _ => ?,
+    }
+    assert bad_poly_start == 0
+    let two_rings: Vec<f64> = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 2.0, 0.0, 3.0, 0.0, 2.0, 1.0]
+    let starts: Vec<u64> = [0u64, 3]
+    let bad_poly_order = try { let _ = polygon.Polygons.build(two_rings, starts, [0u64, 0])?; 99u64 } catch {
+        polygon.BadInput.BadPolygons { polygon } => polygon, _ => ?,
+    }
+    assert bad_poly_order == 1
+    let bad_poly_range = try { let _ = polygon.Polygons.build(two_rings, starts, [0u64, 2])?; 99u64 } catch {
+        polygon.BadInput.BadPolygons { polygon } => polygon, _ => ?,
+    }
+    assert bad_poly_range == 1
+}

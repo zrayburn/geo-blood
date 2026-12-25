@@ -394,6 +394,57 @@ pub fn x_nearest_line_batch(
     }
 }
 
+/// Batch point-in-polygon queries: many flat `[x, y]` points against one set of polygons.
+/// Validation and index construction happen once. Writes 0 outside, 1 edge and 2 inside to
+/// `places[i]`, and the zero-based polygon index to `indices[i]` (`0xffff_ffff` when outside).
+/// Returns 0 on success and `0xffff_ffff` for malformed polygon input, odd or non-finite points,
+/// or output buffers shorter than the point count.
+@export("geo_polygon_locate_batch")
+pub fn x_polygon_locate_batch(
+    points: [f64],
+    coords: [f64],
+    rings: [u64],
+    polygons: [u64],
+    mut places: [u8],
+    mut indices: [u32],
+) -> u32 {
+    if points.len() % 2 != 0 { return 0xffff_ffffu32 }
+    let n = points.len() / 2
+    if places.len() < n || indices.len() < n { return 0xffff_ffffu32 }
+    for i in 0..points.len() {
+        if !points[i].is_finite() { return 0xffff_ffffu32 }
+    }
+    try {
+        let ps = polygon.Polygons.build(coords, rings, polygons)?
+        for i in 0..n {
+            match ps.locate(points[i * 2], points[i * 2 + 1]) {
+                polygon.Place.Outside => {
+                    places[i] = 0u8
+                    indices[i] = 0xffff_ffffu32
+                },
+                polygon.Place.Edge(index) => {
+                    places[i] = 1u8
+                    indices[i] = index.to_u32()
+                },
+                polygon.Place.Inside(index) => {
+                    places[i] = 2u8
+                    indices[i] = index.to_u32()
+                },
+            }
+        }
+        0u32
+    } catch {
+        polygon.BadInput.OddCoordinates { .. }
+        | polygon.BadInput.NonFinite {}
+        | polygon.BadInput.NoRings {}
+        | polygon.BadInput.NoPolygons {}
+        | polygon.BadInput.BadRings { .. }
+        | polygon.BadInput.ShortRing { .. }
+        | polygon.BadInput.BadPolygons { .. }
+        => 0xffff_ffffu32
+    }
+}
+
 @export("geo_simplify")
 pub fn x_simplify(line: [f64], tolerance: f64, mut out: [f64]) -> u32 {
     try { vector.simplify(line, tolerance, mut out)?.to_u32() } catch {
@@ -468,6 +519,9 @@ pub fn root(flag: u32) -> u32 {
         let qd: [f64; 1] = [0.0f64; 1]
         let _ = x_nearest_line(0.0, 0.0, q, st, mut d)
         let _ = x_nearest_line_batch(q, q, st, mut qd, mut u, mut d)
+        let pl: [u8; 1] = [0u8]
+        let pi: [u32; 1] = [0u32]
+        let _ = x_polygon_locate_batch(q, q, st, st, mut pl, mut pi)
         let _ = x_simplify(q, 0.0, mut d)
         let _ = x_min_rotated_rect(q, mut d)
     }
