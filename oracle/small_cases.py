@@ -16,7 +16,7 @@ import shapely
 import tifffile
 from PIL import Image, ImageDraw
 from scipy import ndimage
-from shapely.geometry import LineString, MultiPoint, MultiPolygon, Point, Polygon, mapping
+from shapely.geometry import LineString, MultiPoint, MultiPolygon, Point, Polygon, box, mapping
 from shapely.ops import nearest_points
 from skimage.graph import MCP_Geometric
 from skimage.morphology import skeletonize
@@ -1324,6 +1324,166 @@ case("raster", "label_sum matches scipy on the output of label8", [
     "raster.label_sum(labels, values, 9, 11, count, mut out)?",
     *sum_assertions(label8_count, label8_sums),
 ])
+
+# Outline cases use their own RNG so earlier packages' recorded values do not move.
+ornng = np.random.default_rng(20261226)
+
+
+def outline_ring(coords, positive):
+    pts = [(int(round(x)), int(round(y))) for x, y in coords]
+    if pts and pts[0] == pts[-1]:
+        pts = pts[:-1]
+    area2 = sum(pts[i][0] * pts[(i + 1) % len(pts)][1] - pts[(i + 1) % len(pts)][0] * pts[i][1]
+                for i in range(len(pts)))
+    if (area2 > 0) != positive:
+        pts.reverse()
+    k = len(pts)
+    keep = []
+    for i in range(k):
+        a, b, c = pts[(i - 1) % k], pts[i], pts[(i + 1) % k]
+        d1 = ((b[0] > a[0]) - (b[0] < a[0]), (b[1] > a[1]) - (b[1] < a[1]))
+        d2 = ((c[0] > b[0]) - (c[0] < b[0]), (c[1] > b[1]) - (c[1] < b[1]))
+        if d1 != d2:
+            keep.append(b)
+    pts = keep
+    start = min(range(len(pts)), key=lambda i: pts[i])
+    return pts[start:] + pts[:start]
+
+
+def outline_edge_key(ring, cols):
+    best = None
+    n = len(ring)
+    for i in range(n):
+        x0, y0 = ring[i]
+        x1, y1 = ring[(i + 1) % n]
+        dx = (x1 > x0) - (x1 < x0)
+        dy = (y1 > y0) - (y1 < y0)
+        x, y = x0, y0
+        while (x, y) != (x1, y1):
+            nx, ny = x + dx, y + dy
+            if dx == 1 and dy == 0:
+                r0, c0, side = y, x, 0
+            elif dx == 0 and dy == 1:
+                r0, c0, side = y, x - 1, 1
+            elif dx == -1 and dy == 0:
+                r0, c0, side = y - 1, x - 1, 2
+            else:
+                r0, c0, side = y - 1, x, 3
+            key = (r0 * cols + c0) * 4 + side
+            if best is None or key < best:
+                best = key
+            x, y = nx, ny
+    return best
+
+
+def outline_reference(mask):
+    mask = np.asarray(mask, dtype=np.uint8)
+    rows, cols = mask.shape
+    cells = [box(int(c), int(r), int(c) + 1, int(r) + 1)
+             for r in range(rows) for c in range(cols) if mask[r, c] != 0]
+    polys_sh = []
+    if cells:
+        geom = shapely.union_all(cells)
+        if geom.geom_type == "Polygon":
+            polys_sh = [geom]
+        elif geom.geom_type == "MultiPolygon":
+            polys_sh = list(geom.geoms)
+        else:
+            polys_sh = [g for g in getattr(geom, "geoms", []) if g.geom_type == "Polygon"]
+    polys = []
+    for poly in polys_sh:
+        ext = outline_ring(poly.exterior.coords, True)
+        holes = [outline_ring(ring.coords, False) for ring in poly.interiors]
+        first = None
+        for r in range(rows):
+            for c in range(cols):
+                if mask[r, c] and poly.covers(Point(c + 0.5, r + 0.5)):
+                    first = r * cols + c
+                    break
+            if first is not None:
+                break
+        assert first is not None
+        holes.sort(key=lambda ring: outline_edge_key(ring, cols))
+        polys.append((first, ext, holes))
+    polys.sort(key=lambda item: item[0])
+    coords, rings, polygon_starts = [], [], []
+    for _, ext, holes in polys:
+        polygon_starts.append(len(rings))
+        for ring in [ext] + holes:
+            rings.append(len(coords) // 2)
+            for x, y in ring:
+                coords.extend([x, y])
+    return coords, rings, polygon_starts
+
+
+def outline_case(title, mask):
+    mask = np.asarray(mask, dtype=np.uint8)
+    rows, cols = mask.shape
+    want_coords, want_rings, want_polys = outline_reference(mask)
+    body = [
+        f"let mask: Vec<u8> = {lit(mask, 'u8')}",
+        f"let coords: Vec<i64> = Vec.filled({len(want_coords)}, 0i64)",
+        f"let rings: Vec<u64> = Vec.filled({len(want_rings)}, 0u64)",
+        f"let polys: Vec<u64> = Vec.filled({len(want_polys)}, 0u64)",
+        f"let sizes = outline.sizes(mask, {rows}, {cols})?",
+        f"assert sizes.coords == {len(want_coords)}u64",
+        f"assert sizes.rings == {len(want_rings)}u64",
+        f"assert sizes.polygons == {len(want_polys)}u64",
+        f"let got = outline.trace(mask, {rows}, {cols}, mut coords, mut rings, mut polys)?",
+        "assert got.coords == sizes.coords && got.rings == sizes.rings && got.polygons == sizes.polygons",
+    ]
+    if want_coords:
+        body.append(f"let want_coords: Vec<i64> = {lit(want_coords, 'i64')}")
+        body.append("assert coords == want_coords")
+    else:
+        body.append("assert coords.len() == 0")
+    if want_rings:
+        body.append(f"let want_rings: Vec<u64> = {lit(want_rings, 'u64')}")
+        body.append("assert rings == want_rings")
+    else:
+        body.append("assert rings.len() == 0")
+    if want_polys:
+        body.append(f"let want_polys: Vec<u64> = {lit(want_polys, 'u64')}")
+        body.append("assert polys == want_polys")
+    else:
+        body.append("assert polys.len() == 0")
+    case("outline", title, body)
+
+
+outline_case("outline one cell matches Shapely union of boxes", [[1]])
+outline_case("outline L shape matches Shapely and drops collinear points", [[1, 1], [1, 0]])
+outline_case("outline ring with a hole matches Shapely", [
+    [1, 1, 1],
+    [1, 0, 1],
+    [1, 1, 1],
+])
+outline_case("outline diagonal regions are separate polygons like Shapely", [
+    [1, 0],
+    [0, 1],
+])
+outline_case("outline holes meeting at a corner stay separate like Shapely", [
+    [1, 1, 1, 1],
+    [1, 0, 1, 1],
+    [1, 1, 0, 1],
+    [1, 1, 1, 1],
+])
+ring_island = np.zeros((7, 7), np.uint8)
+ring_island[1:6, 1:6] = 1
+ring_island[2:5, 2:5] = 0
+ring_island[3, 3] = 1
+outline_case("outline island inside a hole matches Shapely", ring_island)
+nested = np.zeros((9, 9), np.uint8)
+nested[1:8, 1:8] = 1
+nested[2:7, 2:7] = 0
+nested[3:6, 3:6] = 1
+nested[4, 4] = 0
+outline_case("outline island with its own hole matches Shapely", nested)
+for title, shape, density in (
+    ("outline random mask 1 matches Shapely", (5, 7), 0.45),
+    ("outline random mask 2 matches Shapely", (7, 5), 0.6),
+    ("outline random mask 3 matches Shapely", (6, 8), 0.35),
+):
+    outline_case(title, (ornng.random(shape) < density).astype(np.uint8))
 
 out = Path(sys.argv[1])
 for pkg, cases in files.items():

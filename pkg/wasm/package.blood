@@ -15,6 +15,7 @@ Package {
         Dep { name: "morphology", source: .Path { path: "../morphology" } }
         Dep { name: "skeleton", source: .Path { path: "../skeleton" } }
         Dep { name: "vector", source: .Path { path: "../vector" } }
+        Dep { name: "outline", source: .Path { path: "../outline" } }
     ]
     ffi: Ffi { symbols: ["geo_*"] }
 }

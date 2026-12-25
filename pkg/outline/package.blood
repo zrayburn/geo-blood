@@ -1,0 +1,9 @@
+Package {
+    name: "outline"
+    caps: []
+    test_caps: []
+    batches: [
+        Batch { name: "outline", include: ["pkg/outline/*.blood"], exclude: ["pkg/outline/*_tests.blood"] }
+        Batch { name: "outline_tests", marks: [.Test, .Leaf], include: ["pkg/outline/*_tests.blood"] }
+    ]
+}

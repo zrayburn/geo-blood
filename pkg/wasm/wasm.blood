@@ -517,6 +517,46 @@ pub fn x_min_rotated_rect(points: [f64], mut out: [f64]) -> u32 {
     }
 }
 
+/// Traces polygon rings for a mask. `sizes` must have at least 3 entries and receives
+/// `[coords, rings, polygons]` required lengths (also when a buffer is too small). Returns 0 on
+/// success, 1 for a bad grid/mask or short `sizes`, and 2 when an output buffer is too small.
+@export("geo_outline")
+pub fn x_outline(
+    mask: [u8],
+    rows: u32,
+    cols: u32,
+    mut coords: [i64],
+    mut ring_starts: [u64],
+    mut polygon_starts: [u64],
+    mut sizes: [f64],
+) -> u32 {
+    if sizes.len() < 3 { return 1u32 }
+    try {
+        let got = outline.trace(
+            mask,
+            rows.to_u64(),
+            cols.to_u64(),
+            mut coords,
+            mut ring_starts,
+            mut polygon_starts,
+        )?
+        sizes[0] = got.coords.to_f64()
+        sizes[1] = got.rings.to_f64()
+        sizes[2] = got.polygons.to_f64()
+        0u32
+    } catch {
+        outline.BadInput.BufferTooSmall { coords_need, rings_need, polygons_need, .. } => {
+            sizes[0] = coords_need.to_f64()
+            sizes[1] = rings_need.to_f64()
+            sizes[2] = polygons_need.to_f64()
+            2u32
+        }
+        outline.BadInput.GridOverflow {}
+        | outline.BadInput.GridTooLarge {}
+        | outline.BadInput.MaskSize { .. } => 1u32
+    }
+}
+
 /// Keep-alive anchor: a cdylib only keeps what its root reaches.
 @export("geo_root")
 pub fn root(flag: u32) -> u32 {
@@ -569,6 +609,11 @@ pub fn root(flag: u32) -> u32 {
         let _ = x_polygon_locate_batch(q, q, st, st, mut pl, mut pi)
         let _ = x_simplify(q, 0.0, mut d)
         let _ = x_min_rotated_rect(q, mut d)
+        let oc: [i64; 1] = [0i64]
+        let ors: [u64; 1] = [0u64]
+        let ops: [u64; 1] = [0u64]
+        let os: [f64; 3] = [0.0f64; 3]
+        let _ = x_outline(b, 1, 1, mut oc, mut ors, mut ops, mut os)
     }
     flag
 }

@@ -10,8 +10,8 @@ masks, UTM and vector geometry. Pure Blood, no capabilities, no C. They also bui
 with typed errors: `raster` fails with `raster.BadShape` (and accepts empty grids except an empty percentile sample),
 `costpath` with `costpath.Error`, `geotiff` with `geotiff.BadTiff`, `geojson` with `geojson.Error` (plus
 `std.json.Bad` for malformed JSON), `utm` with `utm.BadUtm`, `draw` with `draw.Error`, `morphology` with
-`morphology.BadInput`, `skeleton` with `skeleton.BadGrid`, `vector` with `vector.BadInput`, and
-`polygon` with `polygon.BadInput`; `wasm` exports translate failures to error codes. Documented
+`morphology.BadInput`, `skeleton` with `skeleton.BadGrid`, `outline` with `outline.BadInput`, `vector` with
+`vector.BadInput`, and `polygon` with `polygon.BadInput`; `wasm` exports translate failures to error codes. Documented
 exceptional inputs (such as NaN coordinates in `utm`, `raster` and `morphology`, or `edt` with
 non-finite cell sizes) follow each kernel's doc comment.
 
@@ -26,6 +26,7 @@ non-finite cell sizes) follow each kernel's doc comment.
 | `draw` | Integer-pixel polygon and line fill with Pillow's exact rules | Pillow 13.0.0 |
 | `morphology` | Binary dilate, erode, open, close and fill holes; rectangular min/max and grey opening | SciPy 1.17.1 |
 | `skeleton` | Binary-mask thinning to one-cell-wide lines | scikit-image 0.26.0 |
+| `outline` | Polygon rings around the nonzero cells of a mask, with holes and islands | Shapely 2.2.0 |
 | `vector` | Nearest line, Douglas-Peucker simplification and minimum-area rotated rectangle over coordinate slices | Shapely 2.2.0 (nearest and rectangle 1e-9, simplify 1e-12) |
 | `wasm` | WebAssembly exports for all of the above | |
 
@@ -109,6 +110,8 @@ match opened {
 `geojson.geojson_mask` requires a FeatureCollection, burns only Polygon and MultiPolygon features (other geometry types are skipped), treats a cell centre exactly on a ring edge or vertex as outside, and implicitly closes unclosed rings. It fails with `geojson.Error` when `out` does not match the grid, grid bounds or spans are non-finite or not increasing west-to-east and south-to-north, a ring has fewer than three positions, the root is not a FeatureCollection, or `rows * cols` overflows; malformed JSON still fails `std.json.Bad`.
 
 `polygon.Polygons.build(coords, rings, polygons)` checks flat coordinates, ring starts and polygon starts once so repeated `locate(x, y)` queries can ask whether a point is outside, on a polygon edge, or inside a polygon. Within one polygon rings combine even-odd, so holes subtract; separate polygons combine as a union and may overlap or touch. Inside wins over edge, then the lowest polygon index wins, and a point on a border shared by two polygons is an edge of the lowest such polygon even though it lies inside their union. Unclosed rings close implicitly and edges are decided with the public exact `polygon.orient`, which `geojson` also uses. The `geo_polygon_locate_batch` WebAssembly export runs many points against one set of polygons, writing 0 outside, 1 edge or 2 inside to `places` and the polygon index to `indices` (`0xffff_ffff` when outside).
+
+`outline.trace(mask, rows, cols, mut coords, mut ring_starts, mut polygon_starts)` writes rings along unit cell edges in whole-number `(column, row)` corners, using caller-owned flat buffers; `outline.sizes` reports the exact lengths first, and a short buffer fails with `outline.BadInput.BufferTooSmall` carrying all needed and provided lengths (the `geo_outline` WebAssembly export returns code `2` and writes those lengths into its `sizes` array). Outer rings are counterclockwise with positive area, holes clockwise with negative area, rings are implicitly closed with no repeated or collinear vertices, diagonal corner contacts split polygons and keep holes separate, and polygons are ordered by their first cell in row-major order.
 
 ## Develop
 
