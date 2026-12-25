@@ -483,6 +483,7 @@ pub fn x_polygon_locate_batch(
         | polygon.BadInput.BadRings { .. }
         | polygon.BadInput.ShortRing { .. }
         | polygon.BadInput.BadPolygons { .. }
+        | polygon.BadInput.TooLarge {}
         | polygon.BadInput.NoScanLines {}
         => 0xffff_ffffu32
     }
@@ -538,6 +539,7 @@ pub fn x_polygon_covered_length_batch(
         | polygon.BadInput.BadRings { .. }
         | polygon.BadInput.ShortRing { .. }
         | polygon.BadInput.BadPolygons { .. }
+        | polygon.BadInput.TooLarge {}
         | polygon.BadInput.NoScanLines {}
         => 0xffff_ffffu32
     }
@@ -581,6 +583,7 @@ pub fn x_polygon_covered_area_batch(
         | polygon.BadInput.BadRings { .. }
         | polygon.BadInput.ShortRing { .. }
         | polygon.BadInput.BadPolygons { .. }
+        | polygon.BadInput.TooLarge {}
         | polygon.BadInput.NoScanLines {}
         => 0xffff_ffffu32
     }
