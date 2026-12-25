@@ -198,3 +198,41 @@ test "geo_outline reports needed sizes and then fills the buffers" {
     let wrong_mask: Vec<u8> = [1u8, 0]
     assert wasm.x_outline(wrong_mask, 2, 2, mut out_c, mut out_r, mut out_p, mut sizes) == 1
 }
+
+test "geo_nearest_point_batch writes distance and index for ties and duplicates" {
+    let queries: Vec<f64> = [5.0, 5.0, 0.0, 0.0, 10.0, 0.0, 2.0, 8.0]
+    let points: Vec<f64> = [0.0, 0.0, 10.0, 0.0, 0.0, 10.0, 10.0, 10.0, 10.0, 0.0]
+    let dist: Vec<f64> = Vec.filled(4, 0.0f64)
+    let idx: Vec<u32> = Vec.filled(4, 0u32)
+    let code = wasm.x_nearest_point_batch(queries, points, mut dist, mut idx)
+    assert code == 0
+    assert idx[0] == 0
+    assert (dist[0] - std.f64.sqrt(50.0)).abs() <= 1e-12
+    assert idx[1] == 0 && dist[1] == 0.0
+    assert idx[2] == 1 && dist[2] == 0.0
+    assert idx[3] == 2
+    assert (dist[3] - std.f64.sqrt(8.0)).abs() <= 1e-12
+}
+
+test "geo_nearest_point_batch rejects malformed input" {
+    let points: Vec<f64> = [0.0, 0.0, 10.0, 0.0]
+    let queries: Vec<f64> = [1.0, 1.0]
+    let dist: Vec<f64> = Vec.filled(1, 0.0f64)
+    let idx: Vec<u32> = Vec.filled(1, 0u32)
+    let odd: Vec<f64> = [1.0]
+    assert wasm.x_nearest_point_batch(odd, points, mut dist, mut idx) == 0xffff_ffffu32
+    let short_dist: Vec<f64> = []
+    assert wasm.x_nearest_point_batch(queries, points, mut short_dist, mut idx) == 0xffff_ffffu32
+    let short_idx: Vec<u32> = []
+    assert wasm.x_nearest_point_batch(queries, points, mut dist, mut short_idx) == 0xffff_ffffu32
+    let nan_query: Vec<f64> = [std.f64.NAN, 0.0]
+    assert wasm.x_nearest_point_batch(nan_query, points, mut dist, mut idx) == 0xffff_ffffu32
+    let bad_points: Vec<f64> = [0.0, 0.0, 1.0]
+    assert wasm.x_nearest_point_batch(queries, bad_points, mut dist, mut idx) == 0xffff_ffffu32
+    let empty_points: Vec<f64> = []
+    assert wasm.x_nearest_point_batch(queries, empty_points, mut dist, mut idx) == 0xffff_ffffu32
+    let empty_queries: Vec<f64> = []
+    let empty_dist: Vec<f64> = []
+    let empty_idx: Vec<u32> = []
+    assert wasm.x_nearest_point_batch(empty_queries, points, mut empty_dist, mut empty_idx) == 0
+}
