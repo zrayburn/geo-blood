@@ -469,6 +469,26 @@ test "covered_length handles slanted near-parallel edges" {
     assert (c.0 - 0.3333333334444445).abs() <= 1e-9 * 0.3333333334444445
     assert (c.1 - 1.0).abs() <= 1e-9
 
+    // Near-collinear edges are split at their vertices, so extension past the polygon
+    // cannot be classified from a midpoint that falls on the rounded border.
+    let concave_coords: Vec<f64> = [0.0, 0.0, 4.0, 0.0, 4.0, 3.9, 2.0, 2.2, 0.0, 4.0]
+    let concave = polygon.Polygons.build(concave_coords, one_ring, one_poly)?
+    let past_vertex: Vec<f64> = [1.0, 1.3500000000000003, 5.0, 4.75]
+    let d = concave.covered_length(past_vertex)?
+    assert (d.0 - 3.9373214245220063).abs() <= 1e-9 * 3.9373214245220063
+    assert d.0 < d.1
+    let start_inside_coords: Vec<f64> = [
+        -0.706221226444439, 1.3126688037173766, -4.04680476617607, 2.7265815079228215,
+        -4.660156660276396, 0.974804077430361, -8.804483563760755, 0.2141240050158316,
+        -7.8305074384657125, -0.7787824310076016, -8.524721654075453, -1.214413718403605,
+        -6.113439513213759, -2.0805215313627103, -3.904536216315446, -2.5965424121271408,
+        -0.2466178672052952, -1.2844959535397478,
+    ]
+    let start_inside = polygon.Polygons.build(start_inside_coords, one_ring, one_poly)?
+    let along_edge: Vec<f64> = [-4.966832607326559, 0.09891536218413077, -3.740128819125907, 3.6024702231690515]
+    let e = start_inside.covered_length(along_edge)?
+    assert (e.0 - 2.784076256490338).abs() <= 1e-9 * 2.784076256490338
+    assert (e.1 - 3.7121016753204508).abs() <= 1e-9 * 3.7121016753204508
 }
 
 test "covered_length and covered_area refuse coordinates outside supported range" {
