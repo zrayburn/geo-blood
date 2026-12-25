@@ -966,6 +966,216 @@ record_mrr("min_rotated_rect matches Shapely on collinear points",
 record_mrr("min_rotated_rect matches Shapely on an axis-aligned square",
            [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)])
 
+# Polygon cases use their own RNG and explicit probes so earlier packages do not move.
+prng = np.random.default_rng(20261226)
+
+
+def flat_points(pts):
+    return [float(v) for p in pts for v in p]
+
+
+def polygon_input(polys, open_rings=False):
+    coords = []
+    rings = []
+    poly_starts = []
+    for poly in polys:
+        poly_starts.append(len(rings))
+        for ring in [poly.exterior, *poly.interiors]:
+            pts = [(float(x), float(y)) for x, y in ring.coords]
+            if open_rings and len(pts) > 1 and pts[-1] == pts[0]:
+                pts = pts[:-1]
+            rings.append(len(coords) // 2)
+            coords.extend(flat_points(pts))
+    return coords, rings, poly_starts
+
+
+def shapely_place(polys, x, y):
+    pt = Point(float(x), float(y))
+    for i, poly in enumerate(polys):
+        if poly.contains(pt):
+            return 2, i
+    for i, poly in enumerate(polys):
+        if poly.covers(pt):
+            return 1, i
+    return 0, 0
+
+
+def ring_probes(ring):
+    pts = [(float(x), float(y)) for x, y in ring.coords]
+    out = []
+    for a, b in zip(pts, pts[1:]):
+        out.append(a)
+        out.append(((a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5))
+    return out
+
+
+def record_locate(title, polys, points, open_rings=False):
+    for poly in polys:
+        assert poly.is_valid, title
+    coords, rings, poly_starts = polygon_input(polys, open_rings)
+    want_place = []
+    want_poly = []
+    counts = [0, 0, 0]
+    for x, y in points:
+        place, idx = shapely_place(polys, x, y)
+        want_place.append(place)
+        want_poly.append(idx)
+        counts[place] += 1
+    assert counts[0] > 0 and counts[1] > 0 and counts[2] > 0, (title, counts)
+    case("polygon", title, [
+        f"let coords: Vec<f64> = {lit(coords, 'f64')}",
+        f"let rings: Vec<u64> = {lit(rings, 'u64')}",
+        f"let polygons: Vec<u64> = {lit(poly_starts, 'u64')}",
+        f"let points: Vec<f64> = {lit(flat_points(points), 'f64')}",
+        f"let want_place: Vec<u8> = {lit(want_place, 'u8')}",
+        f"let want_poly: Vec<u64> = {lit(want_poly, 'u64')}",
+        "let ps = polygon.Polygons.build(coords, rings, polygons)?",
+        "for i in 0..want_place.len() {",
+        "    let got = ps.locate(points[i * 2], points[i * 2 + 1])",
+        "    match got {",
+        "        polygon.Place.Outside => assert want_place[i] == 0u8,",
+        "        polygon.Place.Edge(index) => {",
+        "            assert want_place[i] == 1u8",
+        "            assert index == want_poly[i]",
+        "        },",
+        "        polygon.Place.Inside(index) => {",
+        "            assert want_place[i] == 2u8",
+        "            assert index == want_poly[i]",
+        "        },",
+        "    }",
+        "}",
+    ])
+
+
+outer = [(0.0, 0.0), (10.0, 0.0), (12.0, 6.0), (8.0, 12.0), (0.0, 10.0), (-1.0, 4.0)]
+hole_a = [(2.0, 2.0), (4.0, 2.0), (4.0, 4.0), (2.0, 4.0), (2.0, 2.0)]
+hole_b = [(6.0, 6.0), (9.0, 7.0), (7.0, 9.0), (6.0, 6.0)]
+poly = Polygon(outer, [hole_a, hole_b])
+level_probes = []
+for ring in [poly.exterior, *poly.interiors]:
+    for vx, vy in list(ring.coords)[:-1]:
+        level_probes.extend([(vx, vy), (vx - 0.5, vy), (vx + 0.5, vy),
+                             (vx - 0.125, vy), (vx + 0.125, vy)])
+probes = (
+    ring_probes(poly.exterior)
+    + ring_probes(poly.interiors[0])
+    + ring_probes(poly.interiors[1])
+    + level_probes
+    + [(0.5, 0.5), (5.0, 1.0), (8.0, 3.0), (1.0, 8.0), (5.5, 9.5),
+       (3.0, 3.0), (7.5, 7.5), (-2.0, 5.0), (13.0, 5.0), (5.0, 12.5)]
+)
+record_locate("locate matches Shapely on a polygon with two holes, vertices, edges and level probes", [poly], probes)
+
+
+def pr_ring(cx, cy, rx, ry, n, phase):
+    pts = []
+    for i in range(n):
+        angle = phase + (i + (float(prng.random()) - 0.5) * 0.5) * (2.0 * np.pi / n)
+        scale = 0.86 + 0.28 * float(prng.random())
+        pts.append((round(cx + rx * scale * np.cos(angle), 5),
+                    round(cy + ry * scale * np.sin(angle), 5)))
+    pts.append(pts[0])
+    return pts
+
+
+wavy = Polygon(pr_ring(0.0, 0.0, 3.0, 2.5, 13, 0.2), [pr_ring(0.4, -0.2, 0.9, 0.7, 7, 0.5)])
+wavy_probes = (
+    ring_probes(wavy.exterior)
+    + ring_probes(wavy.interiors[0])
+    + [(float(prng.uniform(-3.6, 3.6)), float(prng.uniform(-3.1, 3.1))) for _ in range(40)]
+)
+for vx, vy in list(wavy.exterior.coords)[:-1] + list(wavy.interiors[0].coords)[:-1]:
+    wavy_probes.extend([(vx - 0.2, vy), (vx + 0.2, vy)])
+record_locate("locate matches Shapely on a wavy polygon with a hole and level probes", [wavy], wavy_probes)
+
+sliver = Polygon([(0.0, 0.0), (1.0, 0.0), (0.0, 1.0e-9)])
+sliver_probes = (
+    ring_probes(sliver.exterior)
+    + [(0.25, 1.0e-10), (0.75, 1.0e-10), (0.5, 5.0e-10),
+       (0.5, 5.1e-10), (0.5, 4.9e-10), (2.0, 0.0), (-1.0, 0.0)]
+)
+for y in [0.0, 1.0e-9]:
+    for x in [-1.0, 0.0, 0.25, 0.5, 0.75, 1.0, 2.0]:
+        sliver_probes.append((x, y))
+record_locate("locate matches Shapely on a thin sliver and points level with its vertices", [sliver], sliver_probes)
+
+tiny_sliver = Polygon([(0.1, 0.1), (0.1 + 1.0e-9, 0.1), (0.1, 0.1 + 1.0e-12)])
+tiny_probes = (
+    ring_probes(tiny_sliver.exterior)
+    + [(0.1 + 2.0e-10, 0.1 + 2.0e-13), (0.1 + 5.0e-10, 0.1 + 1.0e-13),
+       (0.2, 0.2), (0.1 - 1.0e-6, 0.1), (0.1, 0.1 + 1.0e-6)]
+)
+record_locate("locate matches Shapely on a tiny thin sliver", [tiny_sliver], tiny_probes)
+
+utm_outer = [(500000.0, 5000000.0), (500120.0, 5000000.0), (500150.0, 5000080.0),
+             (500050.0, 5000120.0), (499970.0, 5000060.0)]
+utm_hole = [(500030.0, 5000030.0), (500080.0, 5000030.0), (500080.0, 5000070.0),
+            (500030.0, 5000070.0)]
+utm_poly = Polygon(utm_outer, [utm_hole])
+utm_probes = (
+    ring_probes(utm_poly.exterior)
+    + ring_probes(utm_poly.interiors[0])
+    + [(500000.5, 5000000.5), (500010.0, 5000050.0), (500110.0, 5000040.0),
+       (500055.0, 5000050.0), (499960.0, 5000060.0), (500160.0, 5000080.0),
+       (500050.0, 5000130.0)]
+)
+for vx, vy in (list(utm_poly.exterior.coords)[:-1]
+               + list(utm_poly.interiors[0].coords)[:-1]):
+    utm_probes.extend([(vx, vy), (vx - 10.0, vy), (vx + 10.0, vy),
+                       (vx - 0.001, vy), (vx + 0.001, vy)])
+record_locate("locate matches Shapely at UTM-sized metre coordinates", [utm_poly], utm_probes)
+
+utm_sliver = Polygon([(500000.0, 5000000.0), (500001.0, 5000000.0),
+                      (500000.0, 5000000.0 + 1.0e-7)])
+utm_sliver_probes = (
+    ring_probes(utm_sliver.exterior)
+    + [(500000.5, 5000000.0 + 1.0e-8), (500000.5, 5000000.0 + 5.0e-8),
+       (500000.5, 5000000.0 + 5.1e-8), (500000.5, 5000000.0 + 4.9e-8)]
+)
+for y in [5000000.0, 5000000.0 + 1.0e-7]:
+    for x in [499999.0, 500000.0, 500000.5, 500001.0, 500002.0]:
+        utm_sliver_probes.append((x, y))
+record_locate("locate matches Shapely on a thin sliver at UTM-sized coordinates",
+              [utm_sliver], utm_sliver_probes)
+
+deg_outer = [(-93.02, 32.01), (-92.95, 32.0), (-92.91, 32.05), (-92.96, 32.09), (-93.03, 32.07)]
+deg_hole = [(-92.99, 32.03), (-92.97, 32.03), (-92.97, 32.05), (-92.99, 32.05)]
+deg_poly = Polygon(deg_outer, [deg_hole])
+deg_probes = (
+    ring_probes(deg_poly.exterior)
+    + ring_probes(deg_poly.interiors[0])
+    + [(-93.01, 32.03), (-92.94, 32.06), (-92.98, 32.04),
+       (-92.90, 32.05), (-93.04, 32.05), (-92.96, 32.10)]
+)
+for vx, vy in (list(deg_poly.exterior.coords)[:-1]
+               + list(deg_poly.interiors[0].coords)[:-1]):
+    deg_probes.extend([(vx, vy), (vx - 0.001, vy), (vx + 0.001, vy),
+                       (vx - 0.000001, vy), (vx + 0.000001, vy)])
+record_locate("locate matches Shapely at degree-sized coordinates", [deg_poly], deg_probes)
+
+touch_a = Polygon([(0.0, 0.0), (2.0, 0.0), (2.0, 2.0), (0.0, 2.0), (0.0, 0.0)])
+touch_b = Polygon([(2.0, 0.0), (4.0, 0.0), (4.0, 2.0), (2.0, 2.0), (2.0, 0.0)])
+overlap = Polygon([(1.0, 1.0), (3.0, 1.0), (3.0, 3.0), (1.0, 3.0), (1.0, 1.0)])
+set_probes = (
+    ring_probes(touch_a.exterior)
+    + ring_probes(touch_b.exterior)
+    + ring_probes(overlap.exterior)
+    + [(1.0, 0.5), (3.0, 0.5), (2.0, 0.5), (2.0, 1.0), (2.0, 1.5),
+       (2.0, 2.0), (2.0, 2.5), (2.5, 2.5), (1.5, 1.5), (-1.0, 1.0), (5.0, 1.0)]
+)
+record_locate("locate matches Shapely on touching and overlapping polygons",
+              [touch_a, touch_b, overlap], set_probes)
+
+open_tri = [(0.0, 0.0), (6.0, 0.0), (3.0, 1.5), (5.0, 5.0), (1.0, 5.0)]
+open_hole = [(2.0, 0.8), (4.0, 0.8), (3.0, 1.2)]
+open_poly = Polygon(open_tri, [open_hole])
+open_probes = (
+    ring_probes(open_poly.exterior)
+    + ring_probes(open_poly.interiors[0])
+    + [(3.0, 0.3), (3.0, 1.0), (3.0, 3.0), (-1.0, 3.0), (7.0, 3.0), (3.0, 6.0)]
+)
+record_locate("locate closes unclosed rings like Shapely", [open_poly], open_probes, open_rings=True)
+
 out = Path(sys.argv[1])
 for pkg, cases in files.items():
     p = out / "pkg" / pkg

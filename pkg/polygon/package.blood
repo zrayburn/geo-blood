@@ -1,0 +1,9 @@
+Package {
+    name: "polygon"
+    caps: []
+    test_caps: []
+    batches: [
+        Batch { name: "polygon", include: ["pkg/polygon/*.blood"], exclude: ["pkg/polygon/*_tests.blood"] }
+        Batch { name: "polygon_tests", marks: [.Test, .Leaf], include: ["pkg/polygon/*_tests.blood"] }
+    ]
+}

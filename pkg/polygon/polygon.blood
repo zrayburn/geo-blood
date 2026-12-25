@@ -1,0 +1,405 @@
+/// Point-in-polygon location against a set of polygons with even-odd rings.
+///
+/// Coordinates are x, y pairs in caller units (for example metres or degrees). A ring whose last
+/// vertex differs from its first is implicitly closed, as in `geojson`. Rings within one polygon
+/// combine even-odd, so holes subtract; separate polygons combine as a union and may overlap or
+/// touch. A point on an edge shared by two polygons is on the edge, not inside either polygon,
+/// even though it is inside their union.
+namespace polygon
+
+/// Why `Polygons.build` refused its input.
+@derive(Copy, Eq, Show)
+pub enum BadInput {
+    /// The flat coordinate slice had an odd length `got`, so it could not be read as x, y pairs.
+    OddCoordinates { got: u64 },
+    /// A coordinate was NaN or infinite.
+    NonFinite,
+    /// `rings` was empty while coordinates or polygons were supplied.
+    NoRings,
+    /// `polygons` was empty while rings were supplied.
+    NoPolygons,
+    /// The ring start at index `ring` was out of range, did not start at 0, or did not increase.
+    BadRings { ring: u64 },
+    /// The ring at index `ring` had `points` vertices; a ring needs at least 3.
+    ShortRing { ring: u64, points: u64 },
+    /// The polygon start at index `polygon` was out of range, did not start at 0, or did not increase.
+    BadPolygons { polygon: u64 },
+}
+
+/// Where a query point lies relative to a set of polygons. `Polygons.locate` prefers `Inside`
+/// over `Edge`, then the lowest polygon index.
+@derive(Copy, Eq, Show)
+pub enum Place {
+    /// The point is strictly outside every polygon.
+    Outside,
+    /// The point lies exactly on a ring edge or vertex of the polygon with this zero-based index.
+    Edge { polygon: u64 },
+    /// The point is strictly inside the polygon with this zero-based index.
+    Inside { polygon: u64 },
+}
+
+/// Error-free sum of two f64 values: `(s, err)` with `s + err == a + b` exactly.
+@inline
+fn two_sum(a: f64, b: f64) -> (f64, f64) {
+    let s = a + b
+    let bb = s - a
+    let err = (a - (s - bb)) + (b - bb)
+    (s, err)
+}
+
+/// Exact sign (-1, 0 or 1) of the sum of twelve finite f64 terms via a non-overlapping expansion.
+fn exact_sum_sign(terms: [f64; 12]) -> i32 {
+    let e: [f64; 12] = [0.0f64; 12]
+    let n: u64 = 0
+    for term in terms {
+        let q = term
+        let i: u64 = 0
+        while i < n {
+            let (s, err) = two_sum(q, e[i])
+            q = s
+            e[i] = err
+            i += 1
+        }
+        e[n] = q
+        n += 1
+    }
+    let i = n
+    while i > 0 {
+        i -= 1
+        if e[i] > 0.0 { return 1 }
+        if e[i] < 0.0 { return -1 }
+    }
+    0
+}
+
+/// Splits `a * b` into the rounded product and its exact rounding error.
+@inline
+fn product_parts(a: f64, b: f64) -> (f64, f64) {
+    let p = a * b
+    (p, std.f64.fma(a, b, -p))
+}
+
+/// Exact orientation sign of P against the directed line AB: `1` for left, `-1` for right, and
+/// `0` when the three points are exactly collinear. Coordinates are in caller units. The fast
+/// error bound avoids expansion arithmetic away from the edge; near-edge and on-edge points use
+/// exact expansion arithmetic, so the side of an edge is decided without rounding. All six
+/// coordinates must be finite; with NaN or infinite input the sign is unspecified.
+pub fn orient(ax: f64, ay: f64, bx: f64, by: f64, px: f64, py: f64) -> i32 {
+    let left = (bx - ax) * (py - ay)
+    let right = (by - ay) * (px - ax)
+    let det = left - right
+    let sum = std.f64.abs(left) + std.f64.abs(right)
+    if std.f64.abs(det) > 8.0 * std.f64.EPSILON * sum {
+        if det > 0.0 { return 1 }
+        return -1
+    }
+    let (p1, e1) = product_parts(bx, py)
+    let (p2, e2) = product_parts(by, px)
+    let (p3, e3) = product_parts(by, ax)
+    let (p4, e4) = product_parts(bx, ay)
+    let (p5, e5) = product_parts(ay, px)
+    let (p6, e6) = product_parts(ax, py)
+    exact_sum_sign([p1, e1, -p2, -e2, p3, e3, -p4, -e4, p5, e5, -p6, -e6])
+}
+
+priv const RUN: u64 = 64
+priv const GROUP: u64 = 64
+
+/// A reusable point-in-polygon index over flat coordinate slices.
+///
+/// Built once from `coords`, `rings` and `polygons` with `Polygons.build`, the index stores every
+/// ring edge by its endpoint indices and groups each polygon's edges into consecutive runs with
+/// one y range per run. It also groups polygons in blocks with bounding boxes. Queries skip runs
+/// whose y range does not contain the point before testing the edges in that run. Rings within
+/// one polygon combine even-odd; separate polygons are tested independently in index order.
+pub struct Polygons {
+    priv coords: view [f64],
+    priv edges: Vec<u64>,
+    priv run_first: Vec<u64>,
+    priv run_count: Vec<u64>,
+    priv run_min_y: Vec<f64>,
+    priv run_max_y: Vec<f64>,
+    priv poly_first_run: Vec<u64>,
+    priv poly_run_count: Vec<u64>,
+    priv poly_min_x: Vec<f64>,
+    priv poly_min_y: Vec<f64>,
+    priv poly_max_x: Vec<f64>,
+    priv poly_max_y: Vec<f64>,
+    priv group_min_x: Vec<f64>,
+    priv group_min_y: Vec<f64>,
+    priv group_max_x: Vec<f64>,
+    priv group_max_y: Vec<f64>,
+}
+
+/// Builds a reusable point-in-polygon index, checking the input once.
+///
+/// `coords` is flat `[x0, y0, x1, y1, ...]` in caller units. `rings` gives the first vertex of
+/// each ring: ring `i` runs from vertex `rings[i]` to vertex `rings[i + 1]` (the last ring ends
+/// at `coords.len() / 2`). Each ring needs at least 3 vertices and is implicitly closed when its
+/// last vertex differs from its first. `polygons` gives the first ring of each polygon: polygon
+/// `i` owns rings `polygons[i] .. polygons[i + 1]` (the last polygon owns the remaining rings),
+/// and rings within a polygon combine even-odd. Separate polygons combine as a union and may
+/// overlap or touch.
+///
+/// Validation happens here only: odd coordinates fail with `OddCoordinates`, NaN or infinite
+/// coordinates with `NonFinite`, invalid or non-increasing ring starts with `BadRings`, a ring
+/// with fewer than 3 vertices with `ShortRing`, and invalid or non-increasing polygon starts
+/// with `BadPolygons`. Rings without polygons fail with `NoPolygons`; polygons without rings, or
+/// coordinates without rings, fail with `NoRings`. An entirely empty input (empty `coords`,
+/// `rings` and `polygons`) is a valid empty polygon set whose queries are all outside. The index
+/// borrows `coords` for its lifetime and does no further validation during queries.
+pub fn Polygons.build(coords: [f64], rings: [u64], polygons: [u64]) -> Polygons fails { BadInput } {
+    if coords.len() % 2 != 0 { fail .OddCoordinates { got: coords.len() } }
+    for i in 0..coords.len() {
+        if !coords[i].is_finite() { fail .NonFinite }
+    }
+    let verts = coords.len() / 2
+    if rings.len() == 0 {
+        if polygons.len() != 0 || verts != 0 { fail .NoRings }
+    } else {
+        for i in 0..rings.len() {
+            let s = rings[i]
+            if i == 0 {
+                if s != 0 { fail .BadRings { ring: i } }
+            } else if s <= rings[i - 1] {
+                fail .BadRings { ring: i }
+            }
+            if s >= verts { fail .BadRings { ring: i } }
+        }
+        for i in 0..rings.len() {
+            let s = rings[i]
+            let e = if i + 1 < rings.len() { rings[i + 1] } else { verts }
+            let points = e - s
+            if points < 3 { fail .ShortRing { ring: i, points: points } }
+        }
+        if polygons.len() == 0 { fail .NoPolygons }
+        for i in 0..polygons.len() {
+            let s = polygons[i]
+            if i == 0 {
+                if s != 0 { fail .BadPolygons { polygon: i } }
+            } else if s <= polygons[i - 1] {
+                fail .BadPolygons { polygon: i }
+            }
+            if s >= rings.len() { fail .BadPolygons { polygon: i } }
+        }
+    }
+
+    let edges: Vec<u64> = Vec.with_capacity(verts * 2)
+    let run_first: Vec<u64> = Vec.with_capacity(verts / RUN + polygons.len() + 1)
+    let run_count: Vec<u64> = Vec.with_capacity(verts / RUN + polygons.len() + 1)
+    let run_min_y: Vec<f64> = Vec.with_capacity(verts / RUN + polygons.len() + 1)
+    let run_max_y: Vec<f64> = Vec.with_capacity(verts / RUN + polygons.len() + 1)
+    let poly_first_run: Vec<u64> = Vec.with_capacity(polygons.len())
+    let poly_run_count: Vec<u64> = Vec.with_capacity(polygons.len())
+    let poly_min_x: Vec<f64> = Vec.with_capacity(polygons.len())
+    let poly_min_y: Vec<f64> = Vec.with_capacity(polygons.len())
+    let poly_max_x: Vec<f64> = Vec.with_capacity(polygons.len())
+    let poly_max_y: Vec<f64> = Vec.with_capacity(polygons.len())
+
+    let np = polygons.len()
+    for pi in 0..np {
+        let rs = polygons[pi]
+        let re = if pi + 1 < np { polygons[pi + 1] } else { rings.len() }
+        let first_vertex = rings[rs]
+        let min_x = coords[first_vertex * 2]
+        let max_x = min_x
+        let min_y = coords[first_vertex * 2 + 1]
+        let max_y = min_y
+
+        let edge_start = edges.len() / 2
+
+        for ri in rs..re {
+            let vs = rings[ri]
+            let ve = if ri + 1 < rings.len() { rings[ri + 1] } else { verts }
+            for vi in vs..ve {
+                let vx = coords[vi * 2]
+                let vy = coords[vi * 2 + 1]
+                if vx < min_x { min_x = vx }
+                if vx > max_x { max_x = vx }
+                if vy < min_y { min_y = vy }
+                if vy > max_y { max_y = vy }
+            }
+            let k = vs
+            while k + 1 < ve {
+                edges.push(k)
+                edges.push(k + 1)
+                k += 1
+            }
+            let last = ve - 1
+            if coords[last * 2] != coords[vs * 2] || coords[last * 2 + 1] != coords[vs * 2 + 1] {
+                edges.push(last)
+                edges.push(vs)
+            }
+        }
+
+        let edge_end = edges.len() / 2
+        let first_run = run_first.len()
+        let e = edge_start
+        while e < edge_end {
+            let left = edge_end - e
+            let count = if left > RUN { RUN } else { left }
+            let a0 = edges[e * 2]
+            let b0 = edges[e * 2 + 1]
+            let rmin = coords[a0 * 2 + 1]
+            let rmax = rmin
+            let yb0 = coords[b0 * 2 + 1]
+            if yb0 < rmin { rmin = yb0 }
+            if yb0 > rmax { rmax = yb0 }
+            let t: u64 = 1
+            while t < count {
+                let a = edges[(e + t) * 2]
+                let b = edges[(e + t) * 2 + 1]
+                let ya = coords[a * 2 + 1]
+                let yb = coords[b * 2 + 1]
+                if ya < rmin { rmin = ya }
+                if ya > rmax { rmax = ya }
+                if yb < rmin { rmin = yb }
+                if yb > rmax { rmax = yb }
+                t += 1
+            }
+            run_first.push(e)
+            run_count.push(count)
+            run_min_y.push(rmin)
+            run_max_y.push(rmax)
+            e += count
+        }
+        poly_first_run.push(first_run)
+        poly_run_count.push(run_first.len() - first_run)
+        poly_min_x.push(min_x)
+        poly_min_y.push(min_y)
+        poly_max_x.push(max_x)
+        poly_max_y.push(max_y)
+    }
+
+    let groups = (np + GROUP - 1) / GROUP
+    let group_min_x: Vec<f64> = Vec.with_capacity(groups)
+    let group_min_y: Vec<f64> = Vec.with_capacity(groups)
+    let group_max_x: Vec<f64> = Vec.with_capacity(groups)
+    let group_max_y: Vec<f64> = Vec.with_capacity(groups)
+    let g: u64 = 0
+    while g < groups {
+        let first = g * GROUP
+        let end = if first + GROUP < np { first + GROUP } else { np }
+        let g_min_x = poly_min_x[first]
+        let g_max_x = poly_max_x[first]
+        let g_min_y = poly_min_y[first]
+        let g_max_y = poly_max_y[first]
+        for i in first + 1..end {
+            if poly_min_x[i] < g_min_x { g_min_x = poly_min_x[i] }
+            if poly_max_x[i] > g_max_x { g_max_x = poly_max_x[i] }
+            if poly_min_y[i] < g_min_y { g_min_y = poly_min_y[i] }
+            if poly_max_y[i] > g_max_y { g_max_y = poly_max_y[i] }
+        }
+        group_min_x.push(g_min_x)
+        group_min_y.push(g_min_y)
+        group_max_x.push(g_max_x)
+        group_max_y.push(g_max_y)
+        g += 1
+    }
+
+    Polygons {
+        coords: coords,
+        edges: edges,
+        run_first: run_first,
+        run_count: run_count,
+        run_min_y: run_min_y,
+        run_max_y: run_max_y,
+        poly_first_run: poly_first_run,
+        poly_run_count: poly_run_count,
+        poly_min_x: poly_min_x,
+        poly_min_y: poly_min_y,
+        poly_max_x: poly_max_x,
+        poly_max_y: poly_max_y,
+        group_min_x: group_min_x,
+        group_min_y: group_min_y,
+        group_max_x: group_max_x,
+        group_max_y: group_max_y,
+    }
+}
+
+/// Classifies a point against one polygon: 0 outside, 1 on an edge or vertex, 2 inside.
+/// Rings of the polygon combine even-odd; horizontal edges only test whether the point lies on them.
+fn classify_polygon(p: Polygons, poly: u64, px: f64, py: f64) -> u8 {
+    let first_run = p.poly_first_run[poly]
+    let end_run = first_run + p.poly_run_count[poly]
+    let inside = false
+    for r in first_run..end_run {
+        if py < p.run_min_y[r] || py > p.run_max_y[r] { continue }
+        let first_edge = p.run_first[r]
+        let count = p.run_count[r]
+        for j in 0..count {
+            let e = first_edge + j
+            let a = p.edges[e * 2]
+            let b = p.edges[e * 2 + 1]
+            let ax = p.coords[a * 2]
+            let ay = p.coords[a * 2 + 1]
+            let bx = p.coords[b * 2]
+            let by = p.coords[b * 2 + 1]
+            let ylo = if ay < by { ay } else { by }
+            let yhi = if ay < by { by } else { ay }
+            if py < ylo || py > yhi { continue }
+            if ay == by {
+                let xlo = if ax < bx { ax } else { bx }
+                let xhi = if ax < bx { bx } else { ax }
+                if px >= xlo && px <= xhi { return 1 }
+                continue
+            }
+            let o = orient(ax, ay, bx, by, px, py)
+            if o == 0 {
+                let xlo = if ax < bx { ax } else { bx }
+                let xhi = if ax < bx { bx } else { ax }
+                if px >= xlo && px <= xhi { return 1 }
+            }
+            if (ay > py) != (by > py) {
+                if ay <= py {
+                    if o > 0 { inside = !inside }
+                } else {
+                    if o < 0 { inside = !inside }
+                }
+            }
+        }
+    }
+    if inside { 2 } else { 0 }
+}
+
+/// Locates `(x, y)` against the indexed polygons.
+///
+/// Coordinates are in the same units as `Polygons.build`. Returns `Place.Inside` for the lowest
+/// polygon index that strictly contains the point, otherwise `Place.Edge` for the lowest polygon
+/// index whose ring edge or vertex holds the point, otherwise `Place.Outside`. Inside wins over
+/// an edge even when that edge belongs to a lower-numbered polygon. Within one polygon, rings
+/// combine even-odd so holes subtract; separate polygons are a union and may overlap or touch.
+/// A point on a border shared by two polygons is `Place.Edge` of the lowest such polygon, not
+/// inside either polygon, even though it is inside their union.
+///
+/// Edge and vertex tests use exact orientation, including horizontal edges. A NaN or infinite
+/// query coordinate returns `Place.Outside`, and an empty polygon set has no inside or edge.
+pub fn Polygons.locate(p: Polygons, x: f64, y: f64) -> Place {
+    if !x.is_finite() || !y.is_finite() { return .Outside }
+    let np = p.poly_first_run.len()
+    let groups = p.group_min_x.len()
+    let edge_poly: u64 = 0
+    let has_edge = false
+    for g in 0..groups {
+        if x < p.group_min_x[g] || x > p.group_max_x[g] ||
+           y < p.group_min_y[g] || y > p.group_max_y[g] {
+            continue
+        }
+        let first = g * GROUP
+        let end = if first + GROUP < np { first + GROUP } else { np }
+        for i in first..end {
+            if x < p.poly_min_x[i] || x > p.poly_max_x[i] ||
+               y < p.poly_min_y[i] || y > p.poly_max_y[i] {
+                continue
+            }
+            let c = classify_polygon(p, i, x, y)
+            if c == 2 { return .Inside { polygon: i } }
+            if c == 1 && !has_edge {
+                has_edge = true
+                edge_poly = i
+            }
+        }
+    }
+    if has_edge { return .Edge { polygon: edge_poly } }
+    .Outside
+}
