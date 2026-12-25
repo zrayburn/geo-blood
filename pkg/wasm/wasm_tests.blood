@@ -14,6 +14,52 @@ test "geo_nearest_line_batch writes distance line and nearest point" {
     assert idx[2] == 1 && dist[2] == 2.0 && near[4] == 20.0 && near[5] == 3.0
 }
 
+test "geo_polygon_locate_batch writes place and polygon index" {
+    // Two touching squares: points cover inside, shared border, an edge and outside.
+    let points: Vec<f64> = [2.0, 2.0, 4.0, 2.0, 6.0, 2.0, 5.0, 0.0, 9.0, 2.0]
+    let coords: Vec<f64> = [
+        0.0, 0.0, 4.0, 0.0, 4.0, 4.0, 0.0, 4.0,
+        4.0, 0.0, 8.0, 0.0, 8.0, 4.0, 4.0, 4.0,
+    ]
+    let rings: Vec<u64> = [0u64, 4]
+    let polygons: Vec<u64> = [0u64, 1]
+    let places: Vec<u8> = Vec.filled(5, 9u8)
+    let indices: Vec<u32> = Vec.filled(5, 9u32)
+    let code = wasm.x_polygon_locate_batch(points, coords, rings, polygons, mut places, mut indices)
+    assert code == 0
+    let want_places: Vec<u8> = [2u8, 1, 2, 1, 0]
+    let want_indices: Vec<u32> = [0u32, 0, 1, 1, 0xffff_ffff]
+    assert places == want_places
+    assert indices == want_indices
+}
+
+test "geo_polygon_locate_batch rejects malformed input" {
+    let coords: Vec<f64> = [0.0, 0.0, 4.0, 0.0, 4.0, 4.0, 0.0, 4.0]
+    let rings: Vec<u64> = [0u64]
+    let polygons: Vec<u64> = [0u64]
+    let points: Vec<f64> = [2.0, 2.0]
+    let places: Vec<u8> = Vec.filled(1, 0u8)
+    let indices: Vec<u32> = Vec.filled(1, 0u32)
+    let odd: Vec<f64> = [2.0]
+    assert wasm.x_polygon_locate_batch(odd, coords, rings, polygons, mut places, mut indices) == 0xffff_ffffu32
+    let short_places: Vec<u8> = []
+    assert wasm.x_polygon_locate_batch(points, coords, rings, polygons, mut short_places, mut indices) == 0xffff_ffffu32
+    let short_indices: Vec<u32> = []
+    assert wasm.x_polygon_locate_batch(points, coords, rings, polygons, mut places, mut short_indices) == 0xffff_ffffu32
+    let nan_point: Vec<f64> = [std.f64.NAN, 0.0]
+    assert wasm.x_polygon_locate_batch(nan_point, coords, rings, polygons, mut places, mut indices) == 0xffff_ffffu32
+    let bad_coords: Vec<f64> = [0.0, 0.0, 1.0, 1.0, 2.0]
+    assert wasm.x_polygon_locate_batch(points, bad_coords, rings, polygons, mut places, mut indices) == 0xffff_ffffu32
+    let short_ring: Vec<f64> = [0.0, 0.0, 1.0, 1.0]
+    assert wasm.x_polygon_locate_batch(points, short_ring, rings, polygons, mut places, mut indices) == 0xffff_ffffu32
+    let bad_polygons: Vec<u64> = [1u64]
+    assert wasm.x_polygon_locate_batch(points, coords, rings, bad_polygons, mut places, mut indices) == 0xffff_ffffu32
+    let empty_points: Vec<f64> = []
+    let empty_places: Vec<u8> = []
+    let empty_indices: Vec<u32> = []
+    assert wasm.x_polygon_locate_batch(empty_points, coords, rings, polygons, mut empty_places, mut empty_indices) == 0
+}
+
 test "geo_nearest_line_batch rejects malformed input" {
     let coords: Vec<f64> = [0.0, 0.0, 10.0, 0.0]
     let starts: Vec<u64> = [0u64]
