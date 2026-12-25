@@ -484,6 +484,7 @@ pub fn x_polygon_locate_batch(
         | polygon.BadInput.ShortRing { .. }
         | polygon.BadInput.BadPolygons { .. }
         | polygon.BadInput.TooLarge {}
+        | polygon.BadInput.TooSmall {}
         | polygon.BadInput.NoScanLines {}
         => 0xffff_ffffu32
     }
@@ -492,8 +493,11 @@ pub fn x_polygon_locate_batch(
 /// Batch line coverage: many flat polylines against one set of polygons, built and validated
 /// once. `lines` is flat `[x, y]` pairs and `starts` gives the first vertex of each line (strictly
 /// increasing, starting at 0); a one-vertex line measures 0. Writes `covered[i]` and `total[i]`
-/// lengths for line `i`. Returns 0 on success and `0xffff_ffff` for malformed polygon input,
-/// odd or non-finite lines, invalid line starts, or output buffers shorter than the line count.
+/// lengths for line `i`. Nonzero coordinate magnitudes must lie between `1e-120` and `1e100`;
+/// results are only as accurate as moving each input coordinate by a few units in the last place,
+/// and near-parallel crossings are inherently uncertain. Returns 0 on success and `0xffff_ffff`
+/// for malformed polygon input, bad coordinate ranges, odd or non-finite lines, invalid line
+/// starts, or output buffers shorter than the line count.
 @export("geo_polygon_covered_length_batch")
 pub fn x_polygon_covered_length_batch(
     lines: [f64],
@@ -540,6 +544,7 @@ pub fn x_polygon_covered_length_batch(
         | polygon.BadInput.ShortRing { .. }
         | polygon.BadInput.BadPolygons { .. }
         | polygon.BadInput.TooLarge {}
+        | polygon.BadInput.TooSmall {}
         | polygon.BadInput.NoScanLines {}
         => 0xffff_ffffu32
     }
@@ -549,8 +554,11 @@ pub fn x_polygon_covered_length_batch(
 /// layout as `Polygons.build`, one entry in `polygons` per measured feature) against one set of
 /// covering polygons. Validation and both indexes are built once. For each feature, writes its
 /// covered and total area using `scan_lines` horizontal slabs to `covered[i]` and `total[i]`.
-/// Returns 0 on success and `0xffff_ffff` for malformed coordinates, rings or polygons, zero
-/// scan lines, or output buffers shorter than the feature count.
+/// Nonzero coordinate magnitudes must lie between `1e-120` and `1e100`; results are only as
+/// accurate as moving each input coordinate by a few units in the last place, and near-parallel
+/// crossings and sub-ulp slab offsets are inherently uncertain. Returns 0 on success and
+/// `0xffff_ffff` for malformed coordinates, rings or polygons, bad coordinate ranges, zero scan
+/// lines, or output buffers shorter than the feature count.
 @export("geo_polygon_covered_area_batch")
 pub fn x_polygon_covered_area_batch(
     coords: [f64],
@@ -584,6 +592,7 @@ pub fn x_polygon_covered_area_batch(
         | polygon.BadInput.ShortRing { .. }
         | polygon.BadInput.BadPolygons { .. }
         | polygon.BadInput.TooLarge {}
+        | polygon.BadInput.TooSmall {}
         | polygon.BadInput.NoScanLines {}
         => 0xffff_ffffu32
     }

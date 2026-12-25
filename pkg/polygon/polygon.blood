@@ -26,6 +26,8 @@ pub enum BadInput {
     BadPolygons { polygon: u64 },
     /// A coordinate used by `covered_length` or `covered_area` had absolute value above `1e100`.
     TooLarge,
+    /// A nonzero coordinate used by `covered_length` or `covered_area` had absolute value below `1e-120`.
+    TooSmall,
     /// `covered_area` was given zero scan lines.
     NoScanLines,
 }
@@ -109,11 +111,21 @@ pub fn orient(ax: f64, ay: f64, bx: f64, by: f64, px: f64, py: f64) -> i32 {
 }
 
 priv const MAX_COORD: f64 = 1e100
+priv const MIN_COORD: f64 = 1e-120
 
 /// True when any coordinate has absolute value above `MAX_COORD`.
 fn has_large(coords: [f64]) -> bool {
     for i in 0..coords.len() {
         if coords[i].abs() > MAX_COORD { return true }
+    }
+    false
+}
+
+/// True when any nonzero coordinate has absolute value below `MIN_COORD`.
+fn has_small(coords: [f64]) -> bool {
+    for i in 0..coords.len() {
+        let a = coords[i].abs()
+        if a != 0.0 && a < MIN_COORD { return true }
     }
     false
 }
@@ -148,6 +160,7 @@ pub struct Polygons {
     priv group_max_x: Vec<f64>,
     priv group_max_y: Vec<f64>,
     priv too_large: bool,
+    priv too_small: bool,
 }
 
 /// Builds a reusable point-in-polygon index, checking the input once.
@@ -169,10 +182,12 @@ pub struct Polygons {
 /// borrows `coords` for its lifetime and does no further validation during queries.
 pub fn Polygons.build(coords: [f64], rings: [u64], polygons: [u64]) -> Polygons fails { BadInput } {
     if coords.len() % 2 != 0 { fail .OddCoordinates { got: coords.len() } }
-    let too_large = false
+    let (too_large, too_small) = (false, false)
     for i in 0..coords.len() {
         if !coords[i].is_finite() { fail .NonFinite }
-        if coords[i].abs() > MAX_COORD { too_large = true }
+        let a = coords[i].abs()
+        if a > MAX_COORD { too_large = true }
+        if a != 0.0 && a < MIN_COORD { too_small = true }
     }
     let verts = coords.len() / 2
     if rings.len() == 0 {
@@ -353,6 +368,7 @@ pub fn Polygons.build(coords: [f64], rings: [u64], polygons: [u64]) -> Polygons 
         group_max_x: group_max_x,
         group_max_y: group_max_y,
         too_large: too_large,
+        too_small: too_small,
     }
 }
 
@@ -566,20 +582,25 @@ fn scan_area_polygon(target: Polygons, poly: u64, cover: Polygons, scan_lines: u
 
 /// Length of a polyline covered by the indexed polygons, and the polyline's total length.
 ///
-/// `line` is flat `[x0, y0, x1, y1, ...]` in caller units, with absolute coordinates at most
-/// `1e100`. Segments are cut at edge crossings and collinear overlap ends; each piece midpoint is
-/// tested with `locate`, with `Inside` or `Edge` covered (borders count) and overlaps counted
-/// once. Returns `(covered, total)` lengths in caller units, `covered` clamped to `0..=total`;
-/// empty, single-point and zero-length lines return `(0.0, 0.0)`. Odd coordinates fail
-/// `BadInput.OddCoordinates`, non-finite coordinates fail `BadInput.NonFinite`, and coordinates
-/// above `1e100` fail `BadInput.TooLarge`. Matches Shapely 2.2.0
-/// `line.intersection(union).length` within 1e-9 relative in the recorded oracle cases.
+/// `line` is flat `[x0, y0, x1, y1, ...]` in caller units; nonzero coordinate magnitudes in the
+/// line or covering polygons must lie between `1e-120` and `1e100`. Segments are cut at edge
+/// crossings and collinear overlap ends; each piece midpoint is tested with `locate`, with
+/// `Inside` or `Edge` covered (borders count) and overlaps counted once. Returns `(covered,
+/// total)` lengths in caller units, `covered` clamped to `0..=total`; empty, single-point and
+/// zero-length lines return `(0.0, 0.0)`. Odd coordinates fail `BadInput.OddCoordinates`,
+/// non-finite coordinates fail `BadInput.NonFinite`, coordinates above `1e100` fail
+/// `BadInput.TooLarge`, and nonzero magnitudes below `1e-120` fail `BadInput.TooSmall`. Results
+/// are only as accurate as moving each input coordinate by a few units in the last place:
+/// crossing positions use f64, so near-parallel crossings are inherently uncertain. Matches
+/// Shapely 2.2.0 `line.intersection(union).length` within 1e-9 relative in the recorded oracle
+/// cases.
 pub fn Polygons.covered_length(p: Polygons, line: [f64]) -> (f64, f64) fails { BadInput } {
     if line.len() % 2 != 0 { fail .OddCoordinates { got: line.len() } }
     for i in 0..line.len() {
         if !line[i].is_finite() { fail .NonFinite }
     }
     if has_large(line) || p.too_large { fail .TooLarge }
+    if has_small(line) || p.too_small { fail .TooSmall }
     let n = line.len() / 2
     if n < 2 { return (0.0, 0.0) }
     let (covered, total) = (0.0f64, 0.0f64)
@@ -681,36 +702,48 @@ pub fn Polygons.covered_length(p: Polygons, line: [f64]) -> (f64, f64) fails { B
 /// Area of polygon `polygon` of an already-built `target` set covered by `p`, and its total area.
 ///
 /// Uses the same scan-line slabs as `covered_area`, with areas in caller square units. Fails
-/// `BadInput.NoScanLines`, `BadInput.BadPolygons` for an invalid index, or `BadInput.TooLarge`
-/// when target or cover coordinates exceed `1e100` in absolute value.
+/// `BadInput.NoScanLines`, `BadInput.BadPolygons` for an invalid index, `BadInput.TooLarge` when
+/// target or cover coordinates exceed `1e100`, and `BadInput.TooSmall` when a nonzero coordinate
+/// is below `1e-120` in absolute value. Results are only as accurate as moving each input
+/// coordinate by a few units in the last place; near-parallel crossings and sub-ulp slab offsets
+/// are inherently uncertain.
 pub fn Polygons.covered_area_polygon(
     p: Polygons, target: Polygons, polygon: u64, scan_lines: u64,
 ) -> (f64, f64) fails { BadInput } {
     if scan_lines == 0 { fail .NoScanLines }
     if polygon >= target.poly_first_run.len() { fail .BadPolygons { polygon: polygon } }
     if p.too_large || target.too_large { fail .TooLarge }
+    if p.too_small || target.too_small { fail .TooSmall }
     scan_area_polygon(target, polygon, p, scan_lines)
 }
 
 /// Area of a polygon with holes covered by the indexed polygons, and its total area.
 ///
 /// `coords` is flat `[x0, y0, x1, y1, ...]` and `rings` gives the first vertex of each ring of one
-/// polygon in `Polygons.build` layout (holes subtract even-odd). `scan_lines` must be at least 1:
-/// the y range is split into equal slabs, and each slab measures covered and total width at its
+/// polygon in `Polygons.build` layout (holes subtract even-odd); nonzero coordinate magnitudes in
+/// target or cover must lie between `1e-120` and `1e100`. `scan_lines` must be at least 1: the y
+/// range is split into equal slabs, and each slab measures covered and total width at its
 /// midpoint y from edge crossings, with overlapping cover counted once. Error is of order
 /// `height * (sum |dx|) / scan_lines`; 256 scan lines are within 1% of the polygon area in the
 /// recorded cases. Returns `(covered, total)` areas in caller square units, `covered` clamped to
 /// `0..=total`; empty targets return `(0.0, 0.0)`. Odd coordinates fail
 /// `BadInput.OddCoordinates`, non-finite coordinates fail `BadInput.NonFinite`, ring errors fail
-/// `BadInput.NoRings`/`BadRings`/`ShortRing`, zero scan lines fail `BadInput.NoScanLines`, and
-/// coordinates above `1e100` fail `BadInput.TooLarge`. Matches Shapely 2.2.0
-/// `polygon.intersection(union).area` within 1% of the polygon area at 256 scan lines in the
-/// recorded oracle cases.
+/// `BadInput.NoRings`/`BadRings`/`ShortRing`, zero scan lines fail `BadInput.NoScanLines`,
+/// coordinates above `1e100` fail `BadInput.TooLarge`, and nonzero magnitudes below `1e-120`
+/// fail `BadInput.TooSmall`. Results are only as accurate as moving each input coordinate by a
+/// few units in the last place; near-parallel crossings and sub-ulp slab offsets are inherently
+/// uncertain. Matches Shapely 2.2.0 `polygon.intersection(union).area` within 1% of the polygon
+/// area at 256 scan lines in the recorded oracle cases.
 pub fn Polygons.covered_area(
     p: Polygons, coords: [f64], rings: [u64], scan_lines: u64,
 ) -> (f64, f64) fails { BadInput } {
     if scan_lines == 0 { fail .NoScanLines }
+    if coords.len() % 2 != 0 { fail .OddCoordinates { got: coords.len() } }
+    for i in 0..coords.len() {
+        if !coords[i].is_finite() { fail .NonFinite }
+    }
     if has_large(coords) || p.too_large { fail .TooLarge }
+    if has_small(coords) || p.too_small { fail .TooSmall }
     if coords.len() == 0 && rings.len() == 0 { return (0.0, 0.0) }
     let target = Polygons.build(coords, rings, [0u64])?
     scan_area_polygon(target, 0, p, scan_lines)

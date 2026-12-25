@@ -471,7 +471,7 @@ test "covered_length handles slanted near-parallel edges" {
 
 }
 
-test "covered_length and covered_area refuse coordinates above 1e100" {
+test "covered_length and covered_area refuse coordinates outside supported range" {
     let one_ring: Vec<u64> = [0u64]
     let one_poly: Vec<u64> = [0u64]
     let square: Vec<f64> = [0.0, 0.0, 10.0, 0.0, 10.0, 10.0, 0.0, 10.0]
@@ -498,6 +498,34 @@ test "covered_length and covered_area refuse coordinates above 1e100" {
         polygon.BadInput.TooLarge => true, _ => ?,
     }
     assert big_cover_area
+
+    let tiny_line: Vec<f64> = [-1e-200, 5e-201, 2e-200, 5e-201]
+    let small_line = try { let _ = ps.covered_length(tiny_line)?; false } catch {
+        polygon.BadInput.TooSmall => true, _ => ?,
+    }
+    assert small_line
+    let tiny_poly: Vec<f64> = [0.0, 0.0, 1e-200, 0.0, 1e-200, 1e-200, 0.0, 1e-200]
+    let small_target_err = try { let _ = ps.covered_area(tiny_poly, one_ring, 8)?; false } catch {
+        polygon.BadInput.TooSmall => true, _ => ?,
+    }
+    assert small_target_err
+    let tiny_cover = polygon.Polygons.build(tiny_poly, one_ring, one_poly)?
+    let small_cover_err = try { let _ = tiny_cover.covered_length(line)?; false } catch {
+        polygon.BadInput.TooSmall => true, _ => ?,
+    }
+    assert small_cover_err
+    // Coordinates at the lower boundary of the supported range still measure length.
+    let min_square: Vec<f64> = [0.0, 0.0, 2e-120, 0.0, 2e-120, 2e-120, 0.0, 2e-120]
+    let min_ps = polygon.Polygons.build(min_square, one_ring, one_poly)?
+    let min_line: Vec<f64> = [-2e-120, 1e-120, 4e-120, 1e-120]
+    let min_got = min_ps.covered_length(min_line)?
+    assert (min_got.0 - 2e-120).abs() <= 1e-9 * 2e-120
+    assert (min_got.1 - 6e-120).abs() <= 1e-9 * 6e-120
+    let inf_target: Vec<f64> = [0.0, 0.0, std.f64.INFINITY, 0.0, 1.0, 1.0]
+    let nonfinite = try { let _ = ps.covered_area(inf_target, [0u64], 8)?; false } catch {
+        polygon.BadInput.NonFinite => true, _ => ?,
+    }
+    assert nonfinite
 }
 
 test "covered_area_polygon measures one polygon from an existing target index" {
