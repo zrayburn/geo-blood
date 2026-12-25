@@ -1,4 +1,4 @@
-/// Nearest point of a point set, backed by sorted slabs of small runs.
+/// Nearest point of a point set, backed by a small balanced k-d tree.
 namespace vector
 
 /// Result of a nearest-point query, in the coordinate units given to `Points.build`.
@@ -12,11 +12,12 @@ pub struct PointNearest {
 
 /// A reusable nearest-point index over flat coordinate slices.
 ///
-/// Built once from `points` with `Points.build`, the index sorts points by x into slabs and
-/// each slab by y into runs of about sixteen points, storing the tight bounding box of every
-/// slab and run. Queries visit slabs outward in x and skip a slab or run when its box cannot
-/// beat the best distance found; each box fits its actual points, so lines, equal points and
-/// outliers need no special cases. Distances are compared as scaled squares like `Lines`.
+/// Built once from `points` with `Points.build`, the index splits points at the median of
+/// their wider-extent axis until each leaf holds about 32 points, storing the tight bounding box
+/// of every node and leaf. Queries walk the nearer child first and skip any node whose box
+/// cannot beat the best distance found; every box fits its actual points, so vertical and
+/// diagonal lines, equal points and outliers need no special cases. Ordinary-range queries use
+/// direct squared distances; extreme coordinates use the scaled squares of `Lines`.
 ///
 /// Answers match a full scan of `points`. Ties always go to the lowest index, unlike
 /// `scipy.spatial.cKDTree.query`, which promises no particular order among equally near
@@ -25,23 +26,34 @@ pub struct PointNearest {
 pub struct Points {
     priv points: view [f64],
     priv items: Vec<u64>,
-    priv run_starts: Vec<u64>,
-    priv run_boxes: Vec<f64>,
-    priv slab_runs: Vec<u64>,
-    priv slab_boxes: Vec<f64>,
+    priv node_lo: Vec<u64>,
+    priv node_hi: Vec<u64>,
+    priv node_left: Vec<u64>,
+    priv node_right: Vec<u64>,
+    priv boxes: Vec<f64>,
+    priv fast_safe: bool,
 }
 
-priv const SLAB_SIZE: u64 = 128
-priv const RUN_SIZE: u64 = 16
+priv const LEAF_SIZE: u64 = 32
+priv const NO_CHILD: u64 = 0xffff_ffff_ffff_ffff
 
 @derive(Copy, Ord)
 priv struct Item { x: f64, y: f64, i: u64 }
 
-@derive(Copy, Ord)
-priv struct Row { y: f64, x: f64, i: u64 }
-
 @derive(Copy)
 priv struct Best { sq: Sq, d2: f64, se: i64, idx: u64 }
+
+@inline
+priv fn axis(e: Item, by_x: bool) -> f64 { if by_x { e.x } else { e.y } }
+
+@inline
+priv fn median3(a: f64, b: f64, c: f64) -> f64 {
+    if a <= b {
+        if b <= c { b } else if a <= c { c } else { a }
+    } else {
+        if a <= c { a } else if b <= c { c } else { b }
+    }
+}
 
 @inline
 priv fn consider(p: Points, i: u64, px: f64, py: f64, mut best: Best) {
@@ -56,43 +68,24 @@ priv fn consider(p: Points, i: u64, px: f64, py: f64, mut best: Best) {
 }
 
 @inline
-priv fn scan_run(p: Points, r: u64, px: f64, py: f64, mut best: Best) {
-    for k in p.run_starts[r]..p.run_starts[r + 1] { consider(p, p.items[k], px, py, mut best) }
+priv fn box_at(p: Points, node: u64, px: f64, py: f64) -> Sq {
+    let b = node * 4
+    box_sq(px, py, p.boxes[b], p.boxes[b + 1], p.boxes[b + 2], p.boxes[b + 3])
 }
 
 @inline
-priv fn x_gap(p: Points, idx: u64, px: f64) -> f64 {
-    let b = idx * 4
-    if px < p.slab_boxes[b] { p.slab_boxes[b] - px }
-    else if px > p.slab_boxes[b + 2] { px - p.slab_boxes[b + 2] } else { 0.0 }
+priv fn raw_box(px: f64, py: f64, minx: f64, miny: f64, maxx: f64, maxy: f64) -> f64 {
+    let qx = if px < minx { minx } else if px > maxx { maxx } else { px }
+    let qy = if py < miny { miny } else if py > maxy { maxy } else { py }
+    let dx = qx - px
+    let dy = qy - py
+    dx * dx + dy * dy
 }
 
-priv fn scan_slab(p: Points, s: u64, px: f64, py: f64, mut best: Best) {
-    let first = p.slab_runs[s]
-    let last = p.slab_runs[s + 1]
-    let nearest: u64 = first
-    let ygap: f64 = 0.0
-    let xgap: f64 = 0.0
-    for r in first..last {
-        let b = r * 4
-        let g = if py < p.run_boxes[b + 1] { p.run_boxes[b + 1] - py }
-            else if py > p.run_boxes[b + 3] { py - p.run_boxes[b + 3] } else { 0.0 }
-        let xg = if px < p.run_boxes[b] { p.run_boxes[b] - px }
-            else if px > p.run_boxes[b + 2] { px - p.run_boxes[b + 2] } else { 0.0 }
-        if r == first || g < ygap || (g == ygap && xg < xgap) {
-            nearest = r; ygap = g; xgap = xg
-        }
-    }
-    let nb = nearest * 4
-    let nsq = box_sq(px, py, p.run_boxes[nb], p.run_boxes[nb + 1], p.run_boxes[nb + 2], p.run_boxes[nb + 3])
-    if !sq_clearly_greater(nsq, best.sq) { scan_run(p, nearest, px, py, mut best) }
-    for r in first..last {
-        if r != nearest {
-            let b = r * 4
-            let sq = box_sq(px, py, p.run_boxes[b], p.run_boxes[b + 1], p.run_boxes[b + 2], p.run_boxes[b + 3])
-            if !sq_clearly_greater(sq, best.sq) { scan_run(p, r, px, py, mut best) }
-        }
-    }
+@inline
+priv fn box_raw(p: Points, node: u64, px: f64, py: f64) -> f64 {
+    let b = node * 4
+    raw_box(px, py, p.boxes[b], p.boxes[b + 1], p.boxes[b + 2], p.boxes[b + 3])
 }
 
 /// Builds a reusable nearest-point index over flat `[x0, y0, x1, y1, ...]` coordinates in
@@ -104,9 +97,16 @@ priv fn scan_slab(p: Points, s: u64, px: f64, py: f64, mut best: Best) {
 pub fn Points.build(points: [f64]) -> Points fails { BadInput } {
     if points.len() % 2 != 0 { fail .OddCoordinates { got: points.len() } }
     if points.len() == 0 { fail .Empty }
+    let max_abs: f64 = 0.0
+    let min_abs: f64 = std.f64.INFINITY
     for i in 0..points.len() {
-        if !points[i].is_finite() { fail .NonFinite }
+        let v = points[i]
+        if !v.is_finite() { fail .NonFinite }
+        let a = v.abs()
+        if a > max_abs { max_abs = a }
+        if a != 0.0 && a < min_abs { min_abs = a }
     }
+    let fast_safe = max_abs == 0.0 || (min_abs >= 1.0e-100 && max_abs <= 1.0e150)
     let n = points.len() / 2
     let entries: Vec<Item> = Vec.with_capacity(n)
     for i in 0..n {
@@ -123,60 +123,115 @@ pub fn Points.build(points: [f64]) -> Points fails { BadInput } {
         }
     }
     let m = uniq.len()
-    let items: Vec<u64> = Vec.with_capacity(m)
-    let run_starts: Vec<u64> = [0u64]
-    let run_boxes: Vec<f64> = Vec.with_capacity((m / RUN_SIZE + 1) * 4)
-    let slab_runs: Vec<u64> = [0u64]
-    let slab_boxes: Vec<f64> = Vec.with_capacity((m / SLAB_SIZE + 1) * 4)
-    let s_start: u64 = 0
-    while s_start < m {
-        let s_end = if s_start + SLAB_SIZE < m { s_start + SLAB_SIZE } else { m }
-        let e0 = uniq[s_start]
-        let minx = e0.x
-        let maxx = e0.x
-        let miny = e0.y
-        let maxy = e0.y
-        let rows: Vec<Row> = Vec.with_capacity(s_end - s_start)
-        for k in s_start..s_end {
-            let e = uniq[k]
-            if e.x < minx { minx = e.x }
-            if e.x > maxx { maxx = e.x }
-            if e.y < miny { miny = e.y }
-            if e.y > maxy { maxy = e.y }
-            rows.push(Row { y: e.y, x: e.x, i: e.i })
-        }
-        for v in [minx, miny, maxx, maxy] { slab_boxes.push(v) }
-        rows.sort()
-        let r_start: u64 = 0
-        while r_start < rows.len() {
-            let r_end = if r_start + RUN_SIZE < rows.len() { r_start + RUN_SIZE } else { rows.len() }
-            let r0 = rows[r_start]
-            let rminx = r0.x
-            let rmaxx = r0.x
-            let rminy = r0.y
-            let rmaxy = r0.y
-            for k in r_start..r_end {
-                let e = rows[k]
-                items.push(e.i)
-                if e.x < rminx { rminx = e.x }
-                if e.x > rmaxx { rmaxx = e.x }
-                if e.y < rminy { rminy = e.y }
-                if e.y > rmaxy { rmaxy = e.y }
+    let node_lo: Vec<u64> = [0u64]
+    let node_hi: Vec<u64> = [m]
+    let node_left: Vec<u64> = [NO_CHILD]
+    let node_right: Vec<u64> = [NO_CHILD]
+    let idx: u64 = 0
+    while idx < node_lo.len() {
+        let lo = node_lo[idx]
+        let hi = node_hi[idx]
+        if hi - lo > LEAF_SIZE {
+            let e0 = uniq[lo]
+            let minx = e0.x
+            let maxx = e0.x
+            let miny = e0.y
+            let maxy = e0.y
+            for k in lo + 1..hi {
+                let e = uniq[k]
+                if e.x < minx { minx = e.x }
+                if e.x > maxx { maxx = e.x }
+                if e.y < miny { miny = e.y }
+                if e.y > maxy { maxy = e.y }
             }
-            for v in [rminx, rminy, rmaxx, rmaxy] { run_boxes.push(v) }
-            run_starts.push(items.len())
-            r_start = r_end
+            let by_x = maxx - minx >= maxy - miny
+            let target = lo + (hi - lo) / 2
+            let a = lo
+            let b = hi
+            while a < b {
+                let mid = a + (b - a) / 2
+                let pivot = median3(axis(uniq[a], by_x), axis(uniq[mid], by_x), axis(uniq[b - 1], by_x))
+                let lt = a
+                let i = a
+                let gt = b
+                while i < gt {
+                    let v = axis(uniq[i], by_x)
+                    if v < pivot {
+                        let tmp = uniq[i]; uniq[i] = uniq[lt]; uniq[lt] = tmp
+                        lt += 1; i += 1
+                    } else if v > pivot {
+                        gt -= 1
+                        let tmp = uniq[i]; uniq[i] = uniq[gt]; uniq[gt] = tmp
+                    } else { i += 1 }
+                }
+                if target < lt { b = lt }
+                else if target >= gt { a = gt }
+                else { break }
+            }
+            let left = node_lo.len()
+            let right = left + 1
+            node_left[idx] = left
+            node_right[idx] = right
+            node_lo.push(lo)
+            node_hi.push(target)
+            node_left.push(NO_CHILD)
+            node_right.push(NO_CHILD)
+            node_lo.push(target)
+            node_hi.push(hi)
+            node_left.push(NO_CHILD)
+            node_right.push(NO_CHILD)
         }
-        slab_runs.push(run_starts.len() - 1)
-        s_start = s_end
+        idx += 1
     }
+    let boxes: Vec<f64> = Vec.filled(node_lo.len() * 4, 0.0)
+    for node in 0..node_lo.len() {
+        if node_left[node] == NO_CHILD {
+            let lo = node_lo[node]
+            let hi = node_hi[node]
+            let e0 = uniq[lo]
+            let minx = e0.x
+            let maxx = e0.x
+            let miny = e0.y
+            let maxy = e0.y
+            for k in lo + 1..hi {
+                let e = uniq[k]
+                if e.x < minx { minx = e.x }
+                if e.x > maxx { maxx = e.x }
+                if e.y < miny { miny = e.y }
+                if e.y > maxy { maxy = e.y }
+            }
+            let b = node * 4
+            boxes[b] = minx
+            boxes[b + 1] = miny
+            boxes[b + 2] = maxx
+            boxes[b + 3] = maxy
+        }
+    }
+    for j in 1..node_lo.len() {
+        let node = node_lo.len() - 1 - j
+        let left = node_left[node]
+        if left != NO_CHILD {
+            let right = node_right[node]
+            let b = node * 4
+            let lb = left * 4
+            let rb = right * 4
+            boxes[b] = if boxes[lb] < boxes[rb] { boxes[lb] } else { boxes[rb] }
+            boxes[b + 1] = if boxes[lb + 1] < boxes[rb + 1] { boxes[lb + 1] } else { boxes[rb + 1] }
+            boxes[b + 2] = if boxes[lb + 2] > boxes[rb + 2] { boxes[lb + 2] } else { boxes[rb + 2] }
+            boxes[b + 3] = if boxes[lb + 3] > boxes[rb + 3] { boxes[lb + 3] } else { boxes[rb + 3] }
+        }
+    }
+    let items: Vec<u64> = Vec.with_capacity(m)
+    for k in 0..m { items.push(uniq[k].i) }
     Points {
         points: points,
         items: items,
-        run_starts: run_starts,
-        run_boxes: run_boxes,
-        slab_runs: slab_runs,
-        slab_boxes: slab_boxes,
+        node_lo: node_lo,
+        node_hi: node_hi,
+        node_left: node_left,
+        node_right: node_right,
+        boxes: boxes,
+        fast_safe: fast_safe,
     }
 }
 
@@ -191,45 +246,88 @@ pub fn Points.nearest(p: Points, px: f64, py: f64) -> PointNearest {
     if !px.is_finite() || !py.is_finite() {
         return PointNearest { distance: std.f64.NAN, point: 0 }
     }
-    let best = Best { sq: Sq { m: std.f64.INFINITY, e: 0 }, d2: 0.0, se: 0, idx: 0 }
-    let slabs = p.slab_runs.len() - 1
-    let lo: u64 = 0
-    let hi: u64 = slabs
-    while lo < hi {
-        let mid = lo + (hi - lo) / 2
-        if p.slab_boxes[mid * 4 + 2] < px { lo = mid + 1 } else { hi = mid }
+    let pa = px.abs()
+    let pb = py.abs()
+    if p.fast_safe && (px == 0.0 || pa >= 1.0e-100) && (py == 0.0 || pb >= 1.0e-100) &&
+        pa <= 1.0e150 && pb <= 1.0e150 {
+        return nearest_fast(p, px, py)
     }
-    let left: i64 = lo.to_i64() - 1
-    let right: i64 = lo.to_i64()
-    let total = slabs.to_i64()
-    while left >= 0 || right < total {
-        let use_left = false
-        let idx: u64 = 0
-        let gap: f64 = 0.0
-        if left < 0 {
-            idx = right.to_u64(); gap = x_gap(p, idx, px)
-        } else if right >= total {
-            idx = left.to_u64(); gap = x_gap(p, idx, px); use_left = true
+    nearest_scaled(p, px, py)
+}
+
+priv fn nearest_fast(p: Points, px: f64, py: f64) -> PointNearest {
+    let best: f64 = std.f64.INFINITY
+    let limit: f64 = std.f64.INFINITY
+    let best_idx: u64 = 0
+    let nodes: [u64; 64] = [0u64; 64]
+    let bounds: [f64; 64] = [0.0f64; 64]
+    let pts = p.points
+    let boxes = p.boxes.view_of()
+    let lefts = p.node_left.view_of()
+    let rights = p.node_right.view_of()
+    let los = p.node_lo.view_of()
+    let his = p.node_hi.view_of()
+    let its = p.items.view_of()
+    let sp: u64 = 1
+    bounds[0] = raw_box(px, py, boxes[0], boxes[1], boxes[2], boxes[3])
+    while sp > 0 {
+        sp -= 1
+        let node = nodes[sp]
+        if bounds[sp] > limit { continue }
+        let left = lefts[node]
+        if left == NO_CHILD {
+            for k in los[node]..his[node] {
+                let i = its[k]
+                let dx = pts[i * 2] - px
+                let dy = pts[i * 2 + 1] - py
+                let d2 = dx * dx + dy * dy
+                if d2 < best || (d2 == best && i < best_idx) {
+                    best = d2; best_idx = i; limit = d2 * (1.0 + 1.0e-9)
+                }
+            }
         } else {
-            let li = left.to_u64()
-            let ri = right.to_u64()
-            let lgap = x_gap(p, li, px)
-            let rgap = x_gap(p, ri, px)
-            if lgap <= rgap { idx = li; gap = lgap; use_left = true }
-            else { idx = ri; gap = rgap }
-        }
-        if gap > 0.0 {
-            let raw = sq_scaled(0.0, 0.0, gap, 0.0)
-            let xsq = sq_from(raw.0, raw.1)
-            if sq_clearly_greater(xsq, best.sq) {
-                if use_left { left = -1 } else { right = total }
-                continue
+            let right = rights[node]
+            let lb = left * 4
+            let rb = right * 4
+            let lsq = raw_box(px, py, boxes[lb], boxes[lb + 1], boxes[lb + 2], boxes[lb + 3])
+            let rsq = raw_box(px, py, boxes[rb], boxes[rb + 1], boxes[rb + 2], boxes[rb + 3])
+            if lsq <= rsq {
+                nodes[sp] = right; bounds[sp] = rsq; sp += 1
+                nodes[sp] = left; bounds[sp] = lsq; sp += 1
+            } else {
+                nodes[sp] = left; bounds[sp] = lsq; sp += 1
+                nodes[sp] = right; bounds[sp] = rsq; sp += 1
             }
         }
-        let b = idx * 4
-        let sb = box_sq(px, py, p.slab_boxes[b], p.slab_boxes[b + 1], p.slab_boxes[b + 2], p.slab_boxes[b + 3])
-        if !sq_clearly_greater(sb, best.sq) { scan_slab(p, idx, px, py, mut best) }
-        if use_left { left -= 1 } else { right += 1 }
+    }
+    PointNearest { distance: std.f64.sqrt(best), point: best_idx }
+}
+
+priv fn nearest_scaled(p: Points, px: f64, py: f64) -> PointNearest {
+    let best = Best { sq: Sq { m: std.f64.INFINITY, e: 0 }, d2: 0.0, se: 0, idx: 0 }
+    let nodes: [u64; 64] = [0u64; 64]
+    let bounds: [Sq; 64] = [Sq { m: std.f64.INFINITY, e: 0 }; 64]
+    let sp: u64 = 1
+    bounds[0] = box_at(p, 0, px, py)
+    while sp > 0 {
+        sp -= 1
+        let node = nodes[sp]
+        if sq_clearly_greater(bounds[sp], best.sq) { continue }
+        let left = p.node_left[node]
+        if left == NO_CHILD {
+            for k in p.node_lo[node]..p.node_hi[node] { consider(p, p.items[k], px, py, mut best) }
+        } else {
+            let right = p.node_right[node]
+            let lsq = box_at(p, left, px, py)
+            let rsq = box_at(p, right, px, py)
+            if sq_less(lsq, rsq) {
+                nodes[sp] = right; bounds[sp] = rsq; sp += 1
+                nodes[sp] = left; bounds[sp] = lsq; sp += 1
+            } else {
+                nodes[sp] = left; bounds[sp] = lsq; sp += 1
+                nodes[sp] = right; bounds[sp] = rsq; sp += 1
+            }
+        }
     }
     let distance = mul_pow2(std.f64.sqrt(best.d2), best.se)
     PointNearest { distance: distance, point: best.idx }

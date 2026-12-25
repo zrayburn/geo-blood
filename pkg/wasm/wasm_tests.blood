@@ -236,3 +236,40 @@ test "geo_nearest_point_batch rejects malformed input" {
     let empty_idx: Vec<u32> = []
     assert wasm.x_nearest_point_batch(empty_queries, points, mut empty_dist, mut empty_idx) == 0
 }
+
+test "geo_nearest_point_batch keeps collinear queries fast" {
+    let n: u64 = 5000
+    let vertical: Vec<f64> = Vec.with_capacity(n * 2)
+    let vq: Vec<f64> = Vec.with_capacity(n * 2)
+    for i in 0..n {
+        vertical.push(-2.0)
+        vertical.push(i.to_f64() * 0.25)
+        vq.push(-2.0)
+        vq.push((n - 1 - i).to_f64() * 0.25)
+    }
+    let dist: Vec<f64> = Vec.filled(n, 0.0f64)
+    let idx: Vec<u32> = Vec.filled(n, 0u32)
+    let t0 = std.perf.now_ns()
+    let code = wasm.x_nearest_point_batch(vq, vertical, mut dist, mut idx)
+    let vertical_ns = std.perf.now_ns() - t0
+    assert code == 0
+    assert idx[0] == (n - 1).to_u32() && dist[0] == 0.0
+    let diagonal: Vec<f64> = Vec.with_capacity(n * 2)
+    let dq: Vec<f64> = Vec.with_capacity(n * 2)
+    let state: u64 = 0x123456789abcdef0
+    for i in 0..n {
+        let t = -500.0 + i.to_f64() * 1000.0 / (n - 1).to_f64()
+        diagonal.push(t)
+        diagonal.push(t)
+        state = std.u64.wrapping_add(std.u64.wrapping_mul(state, 6364136223846793005u64), 1442695040888963407u64)
+        dq.push(-500.0 + (state >> 11).to_f64() / 9007199254740992.0 * 1000.0)
+        state = std.u64.wrapping_add(std.u64.wrapping_mul(state, 6364136223846793005u64), 1442695040888963407u64)
+        dq.push(-500.0 + (state >> 11).to_f64() / 9007199254740992.0 * 1000.0)
+    }
+    let t1 = std.perf.now_ns()
+    let code2 = wasm.x_nearest_point_batch(dq, diagonal, mut dist, mut idx)
+    let diagonal_ns = std.perf.now_ns() - t1
+    assert code2 == 0
+    assert vertical_ns < 100_000_000u64
+    assert diagonal_ns < 100_000_000u64
+}
