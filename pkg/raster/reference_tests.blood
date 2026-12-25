@@ -250,3 +250,81 @@ test "percentiles propagate NaN like numpy.percentile" {
         assert got.is_nan()
     }
 }
+
+test "label_regions matches scipy with gaps, border regions and one-cell regions" {
+    let labels: Vec<i32> = [1i32, 1, 0, 0, 4, 0, 1, 0, 0, 4, 0, 0, 0, 6, 0, 0, 2, 0, 0, 0]
+    let out: Vec<raster.Region> = Vec.filled(7, raster.Region.empty())
+    raster.label_regions(labels, 4, 5, 7, mut out)?
+    let want_cells: Vec<u64> = [3u64, 1, 0, 2, 0, 1, 0]
+    let want_first_row: Vec<u64> = [0u64, 3, 0, 0, 0, 2, 0]
+    let want_end_row: Vec<u64> = [2u64, 4, 0, 2, 0, 3, 0]
+    let want_first_col: Vec<u64> = [0u64, 1, 0, 4, 0, 3, 0]
+    let want_end_col: Vec<u64> = [2u64, 2, 0, 5, 0, 4, 0]
+    for i in 0..out.len() {
+        assert out[i].cells == want_cells[i]
+        assert out[i].first_row == want_first_row[i]
+        assert out[i].end_row == want_end_row[i]
+        assert out[i].first_col == want_first_col[i]
+        assert out[i].end_col == want_end_col[i]
+    }
+}
+
+test "label_sum matches scipy with gaps, border regions and one-cell regions" {
+    let labels: Vec<i32> = [1i32, 1, 0, 0, 4, 0, 1, 0, 0, 4, 0, 0, 0, 6, 0, 0, 2, 0, 0, 0]
+    let values: Vec<f64> = [1.5f64, 2.5, 1000.0, 1000.0, std.f64.NAN, 3.0, -1.0, 1000.0, 1000.0, 5.0, 1000.0, 1000.0, 1000.0, 7.0, 1000.0, 1000.0, 11.0, 1000.0, 1000.0, 1000.0]
+    let out: Vec<f64> = Vec.filled(7, 0.0f64)
+    raster.label_sum(labels, values, 4, 5, 7, mut out)?
+    let want: Vec<f64> = [3.0f64, 11.0, 0.0, std.f64.NAN, 0.0, 7.0, 0.0]
+    for i in 0..want.len() {
+        if want[i].is_nan() {
+            assert out[i].is_nan()
+        } else {
+            assert (out[i] - want[i]).abs() <= 1e-12
+        }
+    }
+}
+
+test "label_regions match scipy on the output of label8" {
+    let mask: Vec<u8> = [0u8, 1, 0, 1, 0, 0, 1, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 1, 1, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 0, 1, 0, 0, 0, 0, 1, 0, 1, 0, 1, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 0, 0, 1, 1, 0, 1, 1, 1, 1, 0, 0, 1]
+    let want_labels: Vec<i32> = [0i32, 1, 0, 2, 0, 0, 3, 3, 0, 0, 0, 1, 0, 0, 0, 0, 0, 3, 3, 3, 3, 0, 0, 0, 4, 4, 0, 0, 0, 3, 3, 0, 0, 0, 0, 0, 4, 4, 4, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 4, 0, 5, 0, 5, 5, 0, 0, 0, 0, 0, 0, 0, 5, 0, 5, 5, 0, 6, 0, 0, 0, 0, 5, 0, 5, 0, 5, 6, 0, 6, 0, 5, 0, 5, 0, 5, 0, 0, 0, 6, 6, 0, 5, 5, 5, 5, 0, 0, 7]
+    let labels: Vec<i32> = Vec.filled(99, 0i32)
+    let got_count = raster.label8(mask, 9, 11, mut labels)?
+    assert got_count == 7u32
+    assert labels == want_labels
+    let count = got_count.to_u64()
+    let out: Vec<raster.Region> = Vec.filled(count, raster.Region.empty())
+    raster.label_regions(labels, 9, 11, count, mut out)?
+    let want_cells: Vec<u64> = [2u64, 1, 8, 6, 17, 5, 1]
+    let want_first_row: Vec<u64> = [0u64, 0, 0, 2, 3, 6, 8]
+    let want_end_row: Vec<u64> = [2u64, 1, 3, 5, 9, 9, 9]
+    let want_first_col: Vec<u64> = [0u64, 3, 6, 2, 4, 0, 10]
+    let want_end_col: Vec<u64> = [2u64, 4, 10, 6, 11, 3, 11]
+    for i in 0..out.len() {
+        assert out[i].cells == want_cells[i]
+        assert out[i].first_row == want_first_row[i]
+        assert out[i].end_row == want_end_row[i]
+        assert out[i].first_col == want_first_col[i]
+        assert out[i].end_col == want_end_col[i]
+    }
+}
+
+test "label_sum matches scipy on the output of label8" {
+    let mask: Vec<u8> = [0u8, 1, 0, 1, 0, 0, 1, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 1, 1, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 0, 1, 0, 0, 0, 0, 1, 0, 1, 0, 1, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 0, 0, 1, 1, 0, 1, 1, 1, 1, 0, 0, 1]
+    let want_labels: Vec<i32> = [0i32, 1, 0, 2, 0, 0, 3, 3, 0, 0, 0, 1, 0, 0, 0, 0, 0, 3, 3, 3, 3, 0, 0, 0, 4, 4, 0, 0, 0, 3, 3, 0, 0, 0, 0, 0, 4, 4, 4, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 4, 0, 5, 0, 5, 5, 0, 0, 0, 0, 0, 0, 0, 5, 0, 5, 5, 0, 6, 0, 0, 0, 0, 5, 0, 5, 0, 5, 6, 0, 6, 0, 5, 0, 5, 0, 5, 0, 0, 0, 6, 6, 0, 5, 5, 5, 5, 0, 0, 7]
+    let values: Vec<f64> = [-2.483f64, 21.052, -32.063, -16.399, 2.198, 4.55, -3.899, 27.227, 33.212, 20.019, -11.411, -48.927, 6.129, 11.449, 23.184, 42.117, -25.089, -32.275, -2.398, -20.328, 12.118, -2.374, -15.996, 13.726, -32.141, 33.537, 17.031, -14.538, -2.496, -30.617, -20.542, 6.673, -15.003, 3.331, -5.545, 18.644, -8.164, 8.503, -22.422, -11.125, -8.328, 9.607, -29.983, 14.49, -28.465, 14.919, -25.502, -12.492, -5.961, 27.763, 0.154, 12.108, -5.477, -24.65, 39.164, -6.973, -0.689, -10.05, -46.1, -25.822, 0.18, 15.016, -11.378, -11.582, 16.201, -6.849, -14.647, -25.656, -2.722, 27.335, 0.158, 35.753, -24.812, -13.85, -17.199, -1.8, 20.455, 30.618, -10.889, 40.331, 6.745, -30.641, -5.38, -15.701, -36.187, 46.616, -13.809, -3.609, 37.213, 4.017, 21.813, -0.62, 10.494, 21.639, 11.802, -11.331, -26.754, 35.967, -8.053]
+    let labels: Vec<i32> = Vec.filled(99, 0i32)
+    let got_count = raster.label8(mask, 9, 11, mut labels)?
+    assert got_count == 7u32
+    assert labels == want_labels
+    let count = got_count.to_u64()
+    let out: Vec<f64> = Vec.filled(count, 0.0f64)
+    raster.label_sum(labels, values, 9, 11, count, mut out)?
+    let want: Vec<f64> = [-27.875f64, -16.399, -70.714, 7.076000000000004, 50.408, 71.123, -8.053]
+    for i in 0..want.len() {
+        if want[i].is_nan() {
+            assert out[i].is_nan()
+        } else {
+            assert (out[i] - want[i]).abs() <= 1e-12
+        }
+    }
+}
