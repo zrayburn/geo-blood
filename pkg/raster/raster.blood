@@ -243,10 +243,11 @@ pub fn Region.empty() -> Region {
 /// cell index `cell = row * cols + col`, value and `count`. All work is `O(rows * cols + count)`
 /// with no rescan per label, including for thousands of small regions.
 ///
-/// `labels` and `out` must have exactly `rows * cols` and `count` entries respectively. An empty
-/// grid with empty `labels` is valid: every entry of `out` becomes `Region.empty()`.
-/// Shapes whose `rows * cols` overflows or exceeds `u32.MAX` fail with `BadShape`. On failure
-/// other than a length or shape error, entries already visited may have been written.
+/// `labels` and `out` must have exactly `rows * cols` and `count` entries respectively. All of
+/// `out` is reset to `Region.empty()` before the scan, so after a failure no entry keeps its old
+/// value. An empty grid with empty `labels` is valid: every entry of `out` becomes
+/// `Region.empty()`. Shapes whose `rows * cols` overflows or exceeds `u32.MAX` fail with
+/// `BadShape`.
 @overflow(wrap)
 pub fn label_regions(labels: [i32], rows: u64, cols: u64, count: u64, mut out: [Region]) fails { BadShape } {
     let n = shape(rows, cols)?
@@ -296,11 +297,11 @@ pub fn label_regions(labels: [i32], rows: u64, cols: u64, count: u64, mut out: [
 ///
 /// A label below `0` or above `count` fails with `BadShape.LabelOutOfRange`, naming its flat cell
 /// index `cell = row * cols + col`, value and `count`. `labels` and `values` must each have
-/// exactly `rows * cols` entries and `out` exactly `count` entries. An empty grid with empty
-/// `labels` and `values` is valid and sets every entry of `out` to `0.0`. Shapes whose
+/// exactly `rows * cols` entries and `out` exactly `count` entries. All of `out` is reset to
+/// `0.0` before the scan, so after a failure no entry keeps its old value. An empty grid with
+/// empty `labels` and `values` is valid and sets every entry of `out` to `0.0`. Shapes whose
 /// `rows * cols` overflows or exceeds `u32.MAX` fail with `BadShape`. Work is
-/// `O(rows * cols + count)` with no rescan per label. On a label-range failure, entries already
-/// visited may have been written.
+/// `O(rows * cols + count)` with no rescan per label.
 @overflow(wrap)
 pub fn label_sum(labels: [i32], values: [f64], rows: u64, cols: u64, count: u64, mut out: [f64]) fails { BadShape } {
     let n = shape(rows, cols)?

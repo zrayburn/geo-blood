@@ -118,8 +118,10 @@ test "geo_label_regions and geo_label_sum reject bad input" {
     assert wasm.x_label_sum(labels, values, 2, 2, 2, mut short_sums) == 1
     // Buffer lengths and shapes are checked too.
     let short_labels: Vec<i32> = [0i32, 1]
-    assert wasm.x_label_regions(short_labels, 2, 2, 1, mut regions) == 1
-    assert wasm.x_label_sum(short_labels, values, 2, 2, 1, mut sums) == 1
+    let short_regions: Vec<u64> = Vec.filled(5, 0u64)
+    let short_sums: Vec<f64> = Vec.filled(1, 0.0f64)
+    assert wasm.x_label_regions(short_labels, 2, 2, 1, mut short_regions) == 1
+    assert wasm.x_label_sum(short_labels, values, 2, 2, 1, mut short_sums) == 1
     let short_values: Vec<f64> = [1.0f64]
     assert wasm.x_label_sum(labels, short_values, 2, 2, 2, mut sums) == 1
     let empty_labels: Vec<i32> = []
