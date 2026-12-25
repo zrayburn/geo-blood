@@ -28,6 +28,17 @@ test "eigh2 flips the x component with the sign of b" {
     assert (neg.x + s).abs() <= 1e-15 && (neg.y - s).abs() <= 1e-15
 }
 
+test "eigh2 covers negative trace and tiny off-diagonal QL/QR splits" {
+    let neg_trace = vector.eigh2(-3.0, 1.0, 1.0)?
+    assert neg_trace.small < -3.0 && neg_trace.large > 1.0
+    assert (neg_trace.x * neg_trace.x + neg_trace.y * neg_trace.y - 1.0).abs() <= 1e-15
+    let zero_diag = vector.eigh2(1.0, 1.0e-160, 0.0)?
+    assert zero_diag.small == 0.0 && zero_diag.large == 1.0
+    assert zero_diag.x == 1.0 && zero_diag.y == 0.0
+    let unequal = vector.eigh2(0.8088850788127614, 3.689543333856865e-17, 0.13653309878867698)?
+    assert unequal.x == 1.0 && unequal.y == 0.0
+}
+
 test "eigh2 scales with the matrix and matches nearly equal cases" {
     let base = vector.eigh2(2.0, 1.0, 2.0)?
     let small = vector.eigh2(2.0e-12, 1.0e-12, 2.0e-12)?

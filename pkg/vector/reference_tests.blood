@@ -227,6 +227,358 @@ test "eigh2 matches numpy scaled by 1e12" {
     assert close_rel(e.y, 0.3826834323650897)
 }
 
+test "eigh2 matches numpy with negative trace and positive off-diagonal" {
+    let e = vector.eigh2(-3.0, 1.0, 1.0)?
+    assert close_rel(e.small, -3.23606797749979)
+    assert close_rel(e.large, 1.2360679774997896)
+    assert close_rel(e.x, -0.22975292054736116)
+    assert close_rel(e.y, -0.9732489894677301)
+}
+
+test "eigh2 matches numpy with negative trace and negative off-diagonal" {
+    let e = vector.eigh2(-2.0, -1.5, 0.5)?
+    assert close_rel(e.small, -2.702562418976664)
+    assert close_rel(e.large, 1.2025624189766635)
+    assert close_rel(e.x, 0.42415539624972365)
+    assert close_rel(e.y, -0.9055894212236802)
+}
+
+test "eigh2 matches numpy with tiny b above the outer split threshold and one zero diagonal" {
+    let e = vector.eigh2(1.0, 1e-160, 0.0)?
+    assert close_rel(e.small, 0.0)
+    assert close_rel(e.large, 1.0)
+    assert close_rel(e.x, 1.0)
+    assert close_rel(e.y, 0.0)
+}
+
+test "eigh2 matches numpy with tiny b above the outer split threshold on unequal diagonals" {
+    let e = vector.eigh2(0.8088850788127614, 3.689543333856865e-17, 0.13653309878867698)?
+    assert close_rel(e.small, 0.13653309878867698)
+    assert close_rel(e.large, 0.8088850788127614)
+    assert close_rel(e.x, 1.0)
+    assert close_rel(e.y, 0.0)
+}
+
+test "eigh2 matches numpy on random near-diagonal matrix 0" {
+    let e = vector.eigh2(-118.41906484931783, 4.742774920662167e-15, -14.212959944430132)?
+    assert close_rel(e.small, -118.41906484931783)
+    assert close_rel(e.large, -14.212959944430132)
+    assert close_rel(e.x, -4.55134075397123e-17)
+    assert close_rel(e.y, -1.0)
+}
+
+test "eigh2 matches numpy on random near-diagonal matrix 1" {
+    let e = vector.eigh2(-573.4960302346225, 2.921827224327964e-169, 0.0)?
+    assert close_rel(e.small, -573.4960302346225)
+    assert close_rel(e.large, 0.0)
+    assert close_rel(e.x, 0.0)
+    assert close_rel(e.y, 1.0)
+}
+
+test "eigh2 matches numpy on random near-diagonal matrix 2" {
+    let e = vector.eigh2(0.0, -7.996264943729408e-142, 0.0)?
+    assert close_rel(e.small, -7.996264943729406e-142)
+    assert close_rel(e.large, 7.996264943729406e-142)
+    assert close_rel(e.x, -0.7071067811865475)
+    assert close_rel(e.y, 0.7071067811865475)
+}
+
+test "eigh2 matches numpy on random near-diagonal matrix 3" {
+    let e = vector.eigh2(3.389798061114082e-07, -1.7068414739110948e-19, 4.7314611650318137e-07)?
+    assert close_rel(e.small, 3.389798061114082e-07)
+    assert close_rel(e.large, 4.7314611650318137e-07)
+    assert close_rel(e.x, -1.272183358793293e-12)
+    assert close_rel(e.y, 1.0)
+}
+
+test "eigh2 matches numpy on random near-diagonal matrix 4" {
+    let e = vector.eigh2(-110.90713539410544, -1.2753759250259832e-07, -110.90713539412798)?
+    assert close_rel(e.small, -110.9071355216543)
+    assert close_rel(e.large, -110.90713526657912)
+    assert close_rel(e.x, -0.7071380204354698)
+    assert close_rel(e.y, 0.7070755405574464)
+}
+
+test "eigh2 matches numpy on random near-diagonal matrix 5" {
+    let e = vector.eigh2(-1702615.9775358962, 24054796.45656484, -4907137.506967266)?
+    assert close_rel(e.small, -27412976.46257196)
+    assert close_rel(e.large, 20803222.978068803)
+    assert close_rel(e.x, -0.7302265101469965)
+    assert close_rel(e.y, -0.6832051257701003)
+}
+
+test "eigh2 matches numpy on random near-diagonal matrix 6" {
+    let e = vector.eigh2(-0.13024595238963518, -1.0809767683169054e-15, -0.09903863012530219)?
+    assert close_rel(e.small, -0.13024595238963518)
+    assert close_rel(e.large, -0.09903863012530219)
+    assert close_rel(e.x, 3.4638562038767394e-14)
+    assert close_rel(e.y, -1.0)
+}
+
+test "eigh2 matches numpy on random near-diagonal matrix 7" {
+    let e = vector.eigh2(-5.053569530794802, -2.547474099851894e-16, 7.057731075593566)?
+    assert close_rel(e.small, -5.053569530794802)
+    assert close_rel(e.large, 7.057731075593566)
+    assert close_rel(e.x, 0.0)
+    assert close_rel(e.y, 1.0)
+}
+
+test "eigh2 matches numpy on random near-diagonal matrix 8" {
+    let e = vector.eigh2(1.0583504118905668e-11, -1.6487240191669425e-27, -6.432387087310986e-12)?
+    assert close_rel(e.small, -6.432387087310986e-12)
+    assert close_rel(e.large, 1.0583504118905668e-11)
+    assert close_rel(e.x, -1.0)
+    assert close_rel(e.y, 9.689319232157474e-17)
+}
+
+test "eigh2 matches numpy on random near-diagonal matrix 9" {
+    let e = vector.eigh2(4946.5902454840525, 6.72129774850443e-160, 0.0)?
+    assert close_rel(e.small, 0.0)
+    assert close_rel(e.large, 4946.5902454840525)
+    assert close_rel(e.x, 1.0)
+    assert close_rel(e.y, 0.0)
+}
+
+test "eigh2 matches numpy on random near-diagonal matrix 10" {
+    let e = vector.eigh2(0.0, 1.4967033309560654e-156, 0.0)?
+    assert close_rel(e.small, -1.4967033309560654e-156)
+    assert close_rel(e.large, 1.4967033309560654e-156)
+    assert close_rel(e.x, 0.7071067811865475)
+    assert close_rel(e.y, 0.7071067811865475)
+}
+
+test "eigh2 matches numpy on random near-diagonal matrix 11" {
+    let e = vector.eigh2(1501876528.0502148, -0.0012349241458530621, 375273242.1481607)?
+    assert close_rel(e.small, 375273242.1481607)
+    assert close_rel(e.large, 1501876528.0502148)
+    assert close_rel(e.x, -1.0)
+    assert close_rel(e.y, 1.0961481839317354e-12)
+}
+
+test "eigh2 matches numpy on random near-diagonal matrix 12" {
+    let e = vector.eigh2(-4.670922486766138e-13, -8.199224480123826e-21, -4.670922486755783e-13)?
+    assert close_rel(e.small, -4.670922568753205e-13)
+    assert close_rel(e.large, -4.670922404768716e-13)
+    assert close_rel(e.x, 0.7070844554828146)
+    assert close_rel(e.y, -0.7071291061854061)
+}
+
+test "eigh2 matches numpy on random near-diagonal matrix 13" {
+    let e = vector.eigh2(-1.357339377842532e-10, 9.258761757984544e-11, -2.0025550256221907e-10)?
+    assert close_rel(e.small, -2.6604177525119866e-10)
+    assert close_rel(e.large, -6.99476650952736e-11)
+    assert close_rel(e.x, -0.8151790202908397)
+    assert close_rel(e.y, -0.5792090856311449)
+}
+
+test "eigh2 matches numpy on random near-diagonal matrix 14" {
+    let e = vector.eigh2(-1390093.9130641562, 1.2476358987434933e-10, -341679.00044715457)?
+    assert close_rel(e.small, -1390093.9130641562)
+    assert close_rel(e.large, -341679.00044715457)
+    assert close_rel(e.x, -1.1900211297349882e-16)
+    assert close_rel(e.y, -1.0)
+}
+
+test "eigh2 matches numpy on random near-diagonal matrix 15" {
+    let e = vector.eigh2(-0.00786672544200409, -2.235609914863631e-19, 0.020339303302888575)?
+    assert close_rel(e.small, -0.00786672544200409)
+    assert close_rel(e.large, 0.020339303302888575)
+    assert close_rel(e.x, 0.0)
+    assert close_rel(e.y, 1.0)
+}
+
+test "eigh2 matches numpy on random near-diagonal matrix 16" {
+    let e = vector.eigh2(1.2659512466964813, 1.284967569675995e-15, -7.129838512896189)?
+    assert close_rel(e.small, -7.129838512896189)
+    assert close_rel(e.large, 1.2659512466964813)
+    assert close_rel(e.x, -1.0)
+    assert close_rel(e.y, -1.5304904082523577e-16)
+}
+
+test "eigh2 matches numpy on random near-diagonal matrix 17" {
+    let e = vector.eigh2(-12720.128415836987, -5.183066730082607e-166, 0.0)?
+    assert close_rel(e.small, -12720.128415836987)
+    assert close_rel(e.large, 0.0)
+    assert close_rel(e.x, 0.0)
+    assert close_rel(e.y, 1.0)
+}
+
+test "eigh2 matches numpy on random near-diagonal matrix 18" {
+    let e = vector.eigh2(0.0, -1.795223239668961e-164, 0.0)?
+    assert close_rel(e.small, -1.795223239668961e-164)
+    assert close_rel(e.large, 1.795223239668961e-164)
+    assert close_rel(e.x, -0.7071067811865475)
+    assert close_rel(e.y, 0.7071067811865475)
+}
+
+test "eigh2 matches numpy on random near-diagonal matrix 19" {
+    let e = vector.eigh2(0.1422808646718604, 5.457913901154472e-13, 0.04825844907602911)?
+    assert close_rel(e.small, 0.04825844907602911)
+    assert close_rel(e.large, 0.1422808646718604)
+    assert close_rel(e.x, -1.0)
+    assert close_rel(e.y, -5.804907124079953e-12)
+}
+
+test "eigh2 matches numpy on random near-diagonal matrix 20" {
+    let e = vector.eigh2(-0.08733989648667967, 9.469394911552377e-16, -0.08733989648598454)?
+    assert close_rel(e.small, -0.08733989648667968)
+    assert close_rel(e.large, -0.08733989648598453)
+    assert close_rel(e.x, -0.0013622550159671717)
+    assert close_rel(e.y, -0.9999990721302053)
+}
+
+test "eigh2 matches numpy on random near-diagonal matrix 21" {
+    let e = vector.eigh2(-7594.398585530699, -5243.830156825008, -9799.815826143766)?
+    assert close_rel(e.small, -14055.625752499707)
+    assert close_rel(e.large, -3338.588659174757)
+    assert close_rel(e.x, -0.7764618785036139)
+    assert close_rel(e.y, 0.630164225603643)
+}
+
+test "eigh2 matches numpy on random near-diagonal matrix 22" {
+    let e = vector.eigh2(-1421596552.1406038, 0.0022829786768195793, -201104928.12662476)?
+    assert close_rel(e.small, -1421596552.1406038)
+    assert close_rel(e.large, -201104928.12662476)
+    assert close_rel(e.x, -1.870540224857316e-12)
+    assert close_rel(e.y, -1.0)
+}
+
+test "eigh2 matches numpy on random near-diagonal matrix 23" {
+    let e = vector.eigh2(-47455.1040855113, -4.7745586192767735e-12, -123515.03109384754)?
+    assert close_rel(e.small, -123515.03109384754)
+    assert close_rel(e.large, -47455.1040855113)
+    assert close_rel(e.x, 1.0)
+    assert close_rel(e.y, 0.0)
+}
+
+test "eigh2 matches numpy on random near-diagonal matrix 24" {
+    let e = vector.eigh2(2.922043642942108e-11, 7.823455120559859e-27, -1.95793104085217e-11)?
+    assert close_rel(e.small, -1.95793104085217e-11)
+    assert close_rel(e.large, 2.922043642942108e-11)
+    assert close_rel(e.x, -1.0)
+    assert close_rel(e.y, -1.6031753497698406e-16)
+}
+
+test "eigh2 matches numpy on random near-diagonal matrix 25" {
+    let e = vector.eigh2(-7.748459400685035e-11, 1.1473006753225861e-179, 0.0)?
+    assert close_rel(e.small, -7.748459400685035e-11)
+    assert close_rel(e.large, 0.0)
+    assert close_rel(e.x, 0.0)
+    assert close_rel(e.y, 1.0)
+}
+
+test "eigh2 matches numpy on random near-diagonal matrix 26" {
+    let e = vector.eigh2(0.0, 3.4767143917063597e-174, 0.0)?
+    assert close_rel(e.small, -3.476714391706359e-174)
+    assert close_rel(e.large, 3.476714391706359e-174)
+    assert close_rel(e.x, 0.7071067811865475)
+    assert close_rel(e.y, 0.7071067811865475)
+}
+
+test "eigh2 matches numpy on random near-diagonal matrix 27" {
+    let e = vector.eigh2(-40995347022.84719, 0.0032175432937236615, -723519766781.5176)?
+    assert close_rel(e.small, -723519766781.5176)
+    assert close_rel(e.large, -40995347022.84719)
+    assert close_rel(e.x, -1.0)
+    assert close_rel(e.y, -4.714180475566475e-15)
+}
+
+test "eigh2 matches numpy on random near-diagonal matrix 28" {
+    let e = vector.eigh2(2107079721248.2063, -0.000522863017531714, 2107079721248.5183)?
+    assert close_rel(e.small, 2107079721248.2063)
+    assert close_rel(e.large, 2107079721248.5183)
+    assert close_rel(e.x, -0.0016757730035143394)
+    assert close_rel(e.y, 0.9999985958914346)
+}
+
+test "eigh2 matches numpy on random near-diagonal matrix 29" {
+    let e = vector.eigh2(-3.166865772521506e-09, -2.6317033491109108e-08, -1.8709045059863326e-08)?
+    assert close_rel(e.small, -3.837836514385734e-08)
+    assert close_rel(e.large, 1.6502454311472507e-08)
+    assert close_rel(e.x, -0.8009989846107675)
+    assert close_rel(e.y, 0.5986657052583853)
+}
+
+test "eigh2 matches numpy on random near-diagonal matrix 30" {
+    let e = vector.eigh2(-909335.6793536625, -5.361711945279148e-07, -16097.401728675108)?
+    assert close_rel(e.small, -909335.6793536625)
+    assert close_rel(e.large, -16097.401728675108)
+    assert close_rel(e.x, 6.002555062390846e-13)
+    assert close_rel(e.y, -1.0)
+}
+
+test "eigh2 matches numpy on random near-diagonal matrix 31" {
+    let e = vector.eigh2(1.8873125505577357e-10, 6.8476431762816495e-28, 1.5582738464462514e-10)?
+    assert close_rel(e.small, 1.5582738464462514e-10)
+    assert close_rel(e.large, 1.8873125505577357e-10)
+    assert close_rel(e.x, 1.0)
+    assert close_rel(e.y, 0.0)
+}
+
+test "eigh2 matches numpy on random near-diagonal matrix 32" {
+    let e = vector.eigh2(-77043246210.29391, -9.720841811439361e-05, 1321770522123.1907)?
+    assert close_rel(e.small, -77043246210.29391)
+    assert close_rel(e.large, 1321770522123.1907)
+    assert close_rel(e.x, -6.949346676091524e-17)
+    assert close_rel(e.y, 1.0)
+}
+
+test "eigh2 matches numpy on random near-diagonal matrix 33" {
+    let e = vector.eigh2(-2042764111335.9258, -1.0960006014177847e-159, 0.0)?
+    assert close_rel(e.small, -2042764111335.9258)
+    assert close_rel(e.large, 0.0)
+    assert close_rel(e.x, 0.0)
+    assert close_rel(e.y, 1.0)
+}
+
+test "eigh2 matches numpy on random near-diagonal matrix 34" {
+    let e = vector.eigh2(0.0, 1.113387483270753e-171, 0.0)?
+    assert close_rel(e.small, -1.1133874832707528e-171)
+    assert close_rel(e.large, 1.1133874832707528e-171)
+    assert close_rel(e.x, 0.7071067811865475)
+    assert close_rel(e.y, 0.7071067811865475)
+}
+
+test "eigh2 matches numpy on random near-diagonal matrix 35" {
+    let e = vector.eigh2(0.007887167800804742, -7.17916398685234e-17, -0.013496512770546532)?
+    assert close_rel(e.small, -0.013496512770546532)
+    assert close_rel(e.large, 0.007887167800804742)
+    assert close_rel(e.x, -1.0)
+    assert close_rel(e.y, 3.3573097778455433e-15)
+}
+
+test "eigh2 matches numpy on random near-diagonal matrix 36" {
+    let e = vector.eigh2(6.126267873944186e-05, -2.1365142165802787e-14, 6.126267873943512e-05)?
+    assert close_rel(e.small, 6.126267871807336e-05)
+    assert close_rel(e.large, 6.126267876080362e-05)
+    assert close_rel(e.x, -0.7071625098695539)
+    assert close_rel(e.y, 0.7070510481110915)
+}
+
+test "eigh2 matches numpy on random near-diagonal matrix 37" {
+    let e = vector.eigh2(-2.054769305380668e-09, -1.533127385192039e-09, -1.4472485192624268e-09)?
+    assert close_rel(e.small, -3.313938838971239e-09)
+    assert close_rel(e.large, -1.880789856718559e-10)
+    assert close_rel(e.x, 0.6346837107221529)
+    assert close_rel(e.y, -0.7727720151143922)
+}
+
+test "eigh2 matches numpy on random near-diagonal matrix 38" {
+    let e = vector.eigh2(-1.3587498071919946e-06, 3.395240682262734e-19, -6.815221764103671e-05)?
+    assert close_rel(e.small, -6.815221764103671e-05)
+    assert close_rel(e.large, -1.3587498071919946e-06)
+    assert close_rel(e.x, -1.0)
+    assert close_rel(e.y, -5.083192701880261e-15)
+}
+
+test "eigh2 matches numpy on random near-diagonal matrix 39" {
+    let e = vector.eigh2(17882.75485406269, -1.2220778603288837e-12, 8305.726150196208)?
+    assert close_rel(e.small, 8305.726150196208)
+    assert close_rel(e.large, 17882.75485406269)
+    assert close_rel(e.x, 1.0)
+    assert close_rel(e.y, 0.0)
+}
+
 test "principal_axis matches numpy on grid cells at UTM coordinates" {
     let pts: Vec<f64> = [500000.0f64, 5000000.0, 500030.0, 5000000.0, 500060.0, 5000000.0, 500090.0, 5000000.0, 500120.0, 5000000.0, 500150.0, 5000000.0, 500180.0, 5000000.0, 500000.0, 5000030.0, 500030.0, 5000030.0, 500060.0, 5000030.0, 500090.0, 5000030.0, 500120.0, 5000030.0, 500150.0, 5000030.0, 500180.0, 5000030.0, 500000.0, 5000060.0, 500030.0, 5000060.0, 500060.0, 5000060.0, 500090.0, 5000060.0, 500120.0, 5000060.0, 500150.0, 5000060.0, 500180.0, 5000060.0, 500000.0, 5000090.0, 500030.0, 5000090.0, 500060.0, 5000090.0, 500090.0, 5000090.0, 500120.0, 5000090.0, 500150.0, 5000090.0, 500180.0, 5000090.0, 500000.0, 5000120.0, 500030.0, 5000120.0, 500060.0, 5000120.0, 500090.0, 5000120.0, 500120.0, 5000120.0, 500150.0, 5000120.0, 500180.0, 5000120.0]
     let p = vector.principal_axis(pts)?
@@ -290,4 +642,27 @@ test "principal_axis matches numpy for all equal points at UTM coordinates" {
     assert close_rel(p.variance_large, 0.0)
     assert close_rel(p.min_projection, 0.0)
     assert close_rel(p.max_projection, 0.0)
+}
+
+test "principal_axis matches numpy on 100,000 points around UTM coordinates" {
+    let n: u64 = 100000
+    let state: u64 = 0x9e3779b97f4a7c15
+    let pts: Vec<f64> = Vec.with_capacity(n * 2)
+    for _ in 0..n {
+        state = std.u64.wrapping_add(std.u64.wrapping_mul(state, 6364136223846793005u64), 1442695040888963407u64)
+        let dx = (((state >> 11).to_f64() / 9007199254740992.0) - 0.5) * 200.0
+        state = std.u64.wrapping_add(std.u64.wrapping_mul(state, 6364136223846793005u64), 1442695040888963407u64)
+        let dy = (((state >> 11).to_f64() / 9007199254740992.0) - 0.5) * 50.0
+        pts.push(500000.0 + dx)
+        pts.push(5000000.0 + dy)
+    }
+    let p = vector.principal_axis(pts)?
+    assert close_rel(p.center_x, 499999.92441337014)
+    assert close_rel(p.center_y, 4999999.9215899445)
+    assert close_rel(p.axis_x, -0.9999998676061777)
+    assert close_rel(p.axis_y, 0.0005145751907323475)
+    assert close_rel(p.variance_small, 207.7404280323288)
+    assert close_rel(p.variance_large, 3332.9720806110236)
+    assert close_rel(p.min_projection, -100.0831571175151)
+    assert close_rel(p.max_projection, 99.93135990467282)
 }

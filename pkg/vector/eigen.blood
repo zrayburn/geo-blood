@@ -26,9 +26,11 @@ pub struct Eigen2 {
 ///
 /// Returns both eigenvalues in ascending order (`small <= large`) and the unit eigenvector
 /// `(x, y)` for `large`. The sign follows LAPACK `dsteqr`/`dlaev2`, and therefore
-/// `numpy.linalg.eigh` 2.4.6. A zero or relatively negligible `b`
-/// (`|b| <= sqrt(|a|) * sqrt(|c|) * 2^-53`) treats the matrix as diagonal: `a` and `c` keep their
-/// order, so equal diagonals give the axis `(0, 1)`, matching NumPy for a zero matrix. NaN or
+/// `numpy.linalg.eigh` 2.4.6. A zero or negligible `b` is treated as diagonal using `dsteqr`'s
+/// two tests: an outer relative test `|b| <= sqrt(|a|) * sqrt(|c|) * 2^-53` before scaling, and
+/// an inner squared test `b^2 <= 2^-106 * |a| * |c| + SAFMIN` (`SAFMIN =
+/// 2.2250738585072014e-308`) on the scaled entries. Diagonal input keeps the order of `a` and
+/// `c`, so equal diagonals give the axis `(0, 1)`, matching NumPy for a zero matrix. NaN or
 /// infinite `a`, `b` or `c` fails with `BadInput.NonFinite`. Recorded oracle cases match NumPy
 /// 2.4.6 within 1e-12 relative, sign included.
 pub fn eigh2(a: f64, b: f64, c: f64) -> Eigen2 fails { BadInput } {
@@ -44,8 +46,9 @@ pub fn eigh2(a: f64, b: f64, c: f64) -> Eigen2 fails { BadInput } {
         }
         return Eigen2 { small: a, large: c, x: 0.0, y: 1.0 }
     }
+    let eps2 = LAPACK_EPS * LAPACK_EPS
     let ssfmax = std.f64.sqrt(1.0 / std.f64.MIN_POSITIVE) / 3.0
-    let ssfmin = std.f64.sqrt(std.f64.MIN_POSITIVE) / (LAPACK_EPS * LAPACK_EPS)
+    let ssfmin = std.f64.sqrt(std.f64.MIN_POSITIVE) / eps2
     let anorm = std.f64.max(std.f64.max(a.abs(), b.abs()), c.abs())
     let scale: f64 = 1.0
     let unscale: f64 = 1.0
@@ -56,7 +59,23 @@ pub fn eigh2(a: f64, b: f64, c: f64) -> Eigen2 fails { BadInput } {
         scale = ssfmin / anorm
         unscale = anorm / ssfmin
     }
-    let ev = dlaev2(a * scale, b * scale, c * scale)
+    let d1 = a * scale
+    let d2 = c * scale
+    let e = b * scale
+    let limit = if c.abs() < a.abs() {
+        (eps2 * d2.abs()) * d1.abs() + std.f64.MIN_POSITIVE
+    } else {
+        (eps2 * d1.abs()) * d2.abs() + std.f64.MIN_POSITIVE
+    }
+    if e.abs() * e.abs() <= limit {
+        let v1 = d1 * unscale
+        let v2 = d2 * unscale
+        if v2 < v1 {
+            return Eigen2 { small: v2, large: v1, x: 1.0, y: 0.0 }
+        }
+        return Eigen2 { small: v1, large: v2, x: 0.0, y: 1.0 }
+    }
+    let ev = dlaev2(d1, e, d2)
     let rt1 = ev.0 * unscale
     let rt2 = ev.1 * unscale
     if rt2 < rt1 {

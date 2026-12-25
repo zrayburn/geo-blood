@@ -1515,6 +1515,53 @@ record_eigh2("eigh2 matches numpy with nearly equal eigenvalues", 1.0, 1.0e-8, 1
 record_eigh2("eigh2 matches numpy when b is below the diagonal split tolerance", 1.0, 1.0e-16, 1.0)
 record_eigh2("eigh2 matches numpy scaled by 1e-12", 2.0e-12, 1.0e-12, 2.0e-12)
 record_eigh2("eigh2 matches numpy scaled by 1e12", 3.0e12, -1.0e12, 1.0e12)
+record_eigh2("eigh2 matches numpy with negative trace and positive off-diagonal", -3.0, 1.0, 1.0)
+record_eigh2("eigh2 matches numpy with negative trace and negative off-diagonal", -2.0, -1.5, 0.5)
+record_eigh2(
+    "eigh2 matches numpy with tiny b above the outer split threshold and one zero diagonal",
+    1.0, 1.0e-160, 0.0)
+record_eigh2(
+    "eigh2 matches numpy with tiny b above the outer split threshold on unequal diagonals",
+    0.8088850788127614, 3.689543333856865e-17, 0.13653309878867698)
+
+eigh_rng = np.random.default_rng(20261231)
+for case_index in range(40):
+    scale = 10.0 ** int(eigh_rng.integers(-12, 13))
+    kind = case_index % 8
+    if kind == 0:
+        a = float(eigh_rng.normal()) * scale
+        c = float(eigh_rng.normal()) * scale
+        b = (float(eigh_rng.choice([-1.0, 1.0]))
+             * np.sqrt(abs(a * c)) * 2.0 ** -53 * float(eigh_rng.uniform(0.25, 4.0)))
+    elif kind == 1:
+        a = float(eigh_rng.normal()) * scale
+        c = 0.0
+        b = float(eigh_rng.normal()) * scale * 10.0 ** (-int(eigh_rng.integers(160, 180)))
+    elif kind == 2:
+        a = 0.0
+        c = 0.0
+        b = float(eigh_rng.normal()) * scale * 10.0 ** (-int(eigh_rng.integers(150, 180)))
+    elif kind == 3:
+        a = float(eigh_rng.normal()) * scale
+        c = float(eigh_rng.normal()) * scale
+        b = float(eigh_rng.normal()) * scale * 10.0 ** (-int(eigh_rng.integers(10, 18)))
+    elif kind == 4:
+        a = float(eigh_rng.normal()) * scale
+        c = a + float(eigh_rng.normal()) * scale * 1.0e-12
+        b = float(eigh_rng.normal()) * scale * 10.0 ** (-int(eigh_rng.integers(8, 17)))
+    elif kind == 5:
+        a = -abs(float(eigh_rng.normal())) * scale
+        c = -abs(float(eigh_rng.normal())) * scale
+        b = float(eigh_rng.normal()) * scale
+    elif kind == 6:
+        a = -abs(float(eigh_rng.normal())) * scale
+        c = -abs(float(eigh_rng.normal())) * scale
+        b = float(eigh_rng.normal()) * scale * 10.0 ** (-int(eigh_rng.integers(10, 18)))
+    else:
+        a = float(eigh_rng.normal()) * scale
+        c = float(eigh_rng.normal()) * scale
+        b = float(eigh_rng.normal()) * scale * 1.0e-16
+    record_eigh2(f"eigh2 matches numpy on random near-diagonal matrix {case_index}", a, b, c)
 
 
 def principal_axis_reference(pts, all_equal=False):
@@ -1583,6 +1630,45 @@ equal_pts = [(512345.6789, 4987654.321)] * 7
 record_principal_axis(
     "principal_axis matches numpy for all equal points at UTM coordinates",
     equal_pts, all_equal=True)
+
+
+def principal_axis_lcg_points(count):
+    mask = (1 << 64) - 1
+    state = 0x9E3779B97F4A7C15
+    pts = []
+    for _ in range(count):
+        state = (state * 6364136223846793005 + 1442695040888963407) & mask
+        dx = ((state >> 11) / 9007199254740992.0 - 0.5) * 200.0
+        state = (state * 6364136223846793005 + 1442695040888963407) & mask
+        dy = ((state >> 11) / 9007199254740992.0 - 0.5) * 50.0
+        pts.append((500000.0 + dx, 5000000.0 + dy))
+    return pts
+
+
+large_pts = principal_axis_lcg_points(100000)
+(cx, cy, ax, ay, var_small, var_large, min_p, max_p) = principal_axis_reference(large_pts)
+case("vector", "principal_axis matches numpy on 100,000 points around UTM coordinates", [
+    "let n: u64 = 100000",
+    "let state: u64 = 0x9e3779b97f4a7c15",
+    "let pts: Vec<f64> = Vec.with_capacity(n * 2)",
+    "for _ in 0..n {",
+    "    state = std.u64.wrapping_add(std.u64.wrapping_mul(state, 6364136223846793005u64), 1442695040888963407u64)",
+    "    let dx = (((state >> 11).to_f64() / 9007199254740992.0) - 0.5) * 200.0",
+    "    state = std.u64.wrapping_add(std.u64.wrapping_mul(state, 6364136223846793005u64), 1442695040888963407u64)",
+    "    let dy = (((state >> 11).to_f64() / 9007199254740992.0) - 0.5) * 50.0",
+    "    pts.push(500000.0 + dx)",
+    "    pts.push(5000000.0 + dy)",
+    "}",
+    "let p = vector.principal_axis(pts)?",
+    f"assert close_rel(p.center_x, {cx!r})",
+    f"assert close_rel(p.center_y, {cy!r})",
+    f"assert close_rel(p.axis_x, {ax!r})",
+    f"assert close_rel(p.axis_y, {ay!r})",
+    f"assert close_rel(p.variance_small, {var_small!r})",
+    f"assert close_rel(p.variance_large, {var_large!r})",
+    f"assert close_rel(p.min_projection, {min_p!r})",
+    f"assert close_rel(p.max_projection, {max_p!r})",
+])
 
 if "vector" in files:
     files["vector"].insert(0,
