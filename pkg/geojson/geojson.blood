@@ -85,72 +85,10 @@ fn mark_horizontal(g: Grid, x0: f64, x1: f64, y: f64, mut flip: Vec<u8>, mut lo:
     if r + 1 > hi { hi = r + 1 }
 }
 
-/// Error-free sum of two f64 values: `(s, err)` with `s + err == a + b` exactly.
-@inline
-fn two_sum(a: f64, b: f64) -> (f64, f64) {
-    let s = a + b
-    let bb = s - a
-    let err = (a - (s - bb)) + (b - bb)
-    (s, err)
-}
-
-/// Exact sign (-1, 0 or 1) of the sum of twelve finite f64 terms via a non-overlapping expansion.
-fn exact_sum_sign(terms: [f64; 12]) -> i32 {
-    let e: [f64; 12] = [0.0f64; 12]
-    let n: u64 = 0
-    for term in terms {
-        let q = term
-        let i: u64 = 0
-        while i < n {
-            let (s, err) = two_sum(q, e[i])
-            q = s
-            e[i] = err
-            i += 1
-        }
-        e[n] = q
-        n += 1
-    }
-    let i = n
-    while i > 0 {
-        i -= 1
-        if e[i] > 0.0 { return 1 }
-        if e[i] < 0.0 { return -1 }
-    }
-    0
-}
-
-/// Splits `a * b` into the rounded product and its exact rounding error.
-@inline
-fn product_parts(a: f64, b: f64) -> (f64, f64) {
-    let p = a * b
-    (p, std.f64.fma(a, b, -p))
-}
-
-/// Exact orientation sign of P against the directed line AB: positive for left, negative for
-/// right, zero when the three points are exactly collinear. The fast error bound avoids expansion
-/// arithmetic away from the edge; near-edge and on-edge points use exact expansion arithmetic.
-fn orient(ax: f64, ay: f64, bx: f64, by: f64, px: f64, py: f64) -> i32 {
-    let left = (bx - ax) * (py - ay)
-    let right = (by - ay) * (px - ax)
-    let det = left - right
-    let sum = std.f64.abs(left) + std.f64.abs(right)
-    if std.f64.abs(det) > 8.0 * std.f64.EPSILON * sum {
-        if det > 0.0 { return 1 }
-        return -1
-    }
-    let (p1, e1) = product_parts(bx, py)
-    let (p2, e2) = product_parts(by, px)
-    let (p3, e3) = product_parts(by, ax)
-    let (p4, e4) = product_parts(bx, ay)
-    let (p5, e5) = product_parts(ay, px)
-    let (p6, e6) = product_parts(ax, py)
-    exact_sum_sign([p1, e1, -p2, -e2, p3, e3, -p4, -e4, p5, e5, -p6, -e6])
-}
-
 /// Side of P at row `py` relative to the non-horizontal edge AB, scanning west to east:
 /// 1 right of the edge, 0 on the edge, -1 left of the edge.
 fn edge_side(ax: f64, ay: f64, bx: f64, by: f64, px: f64, py: f64) -> i32 {
-    let s = orient(ax, ay, bx, by, px, py)
+    let s = polygon.orient(ax, ay, bx, by, px, py)
     if s == 0 { return 0 }
     let right = if ay < by { s < 0 } else { s > 0 }
     if right { 1 } else { -1 }
