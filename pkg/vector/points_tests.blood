@@ -269,6 +269,17 @@ test "Points.nearest keeps tiny distances at huge and tiny scales" {
     assert both.point == 0
     assert both.distance.is_finite()
     assert (both.distance - 1.0e308).abs() <= 1.0e298
+    let closer_right = opposite_index.nearest(1.0e307, 0.0)
+    assert closer_right.point == 1
+    assert (closer_right.distance - 9.0e307).abs() <= 1.0e298
+    let closer_left = opposite_index.nearest(-1.0e307, 0.0)
+    assert closer_left.point == 0
+    assert (closer_left.distance - 9.0e307).abs() <= 1.0e298
+    let diagonal: Vec<f64> = [0.0, 0.0, 1.0e308, 1.0e308, 1.6e308, 1.6e308]
+    let diagonal_index = vector.Points.build(diagonal)?
+    let inner = diagonal_index.nearest(1.28e308, 1.28e308)
+    assert inner.point == 1
+    assert (inner.distance - std.f64.sqrt(2.0) * 2.8e307).abs() <= 1.0e298
     let tiny: Vec<f64> = [0.0, 0.0, 1.0e-200, 0.0]
     let tiny_index = vector.Points.build(tiny)?
     let small = tiny_index.nearest(0.0, 1.0e-200)

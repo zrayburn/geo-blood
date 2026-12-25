@@ -41,6 +41,7 @@ pub struct Points {
     priv dir_x: f64,
     priv dir_y: f64,
     priv perp_max: f64,
+    priv proj_scale: i64,
 }
 
 /// Smallest integer whose square is at least `n`, at least 1.
@@ -121,6 +122,12 @@ priv fn sq_add(a: Sq, b: Sq) -> Sq {
     }
 }
 
+/// Shift a squared-distance exponent, as when converting scaled coordinates to caller units.
+priv fn sq_shift(s: Sq, exp: i64) -> Sq {
+    if s.m == 0.0 || !s.m.is_finite() { return s }
+    Sq { m: s.m, e: s.e + exp }
+}
+
 @inline
 priv fn consider(p: Points, i: u64, px: f64, py: f64, mut best: Best) {
     let raw = sq_scaled(px, py, p.points[i * 2], p.points[i * 2 + 1])
@@ -148,12 +155,22 @@ priv fn scan_cell(p: Points, ix: u64, iy: u64, px: f64, py: f64, mut best: Best)
 
 /// Scan one bucket of a collinear projection grid, pruning along and perpendicular bounds.
 @inline
-priv fn scan_along(p: Points, ix: u64, s_q: f64, perp_sq: Sq, px: f64, py: f64, mut best: Best) {
+priv fn scan_along(
+    p: Points,
+    ix: u64,
+    s_q: f64,
+    perp_sq: Sq,
+    scale2: i64,
+    px: f64,
+    py: f64,
+    mut best: Best,
+) {
     let lo = p.starts[ix]
     let hi = p.starts[ix + 1]
     if lo >= hi { return }
     let along = box_sq(s_q, 0.0, p.xedges[ix], 0.0, p.xedges[ix + 1], 0.0)
-    if sq_clearly_greater(sq_add(along, perp_sq), best.sq) { return }
+    let total = sq_shift(sq_add(along, perp_sq), scale2)
+    if sq_clearly_greater(total, best.sq) { return }
     for k in lo..hi { consider(p, p.items[k], px, py, mut best) }
 }
 
@@ -187,22 +204,44 @@ priv fn outside_box(p: Points, qx: u64, qy: u64, r: u64, px: f64, py: f64) -> Sq
 /// One-dimensional nearest search along a collinear projection.
 priv fn nearest_along(p: Points, px: f64, py: f64, mut best: Best) -> PointNearest {
     let rel = scaled_delta(p.origin_x, p.origin_y, px, py)
-    let s_q = mul_pow2(rel.0 * p.dir_x + rel.1 * p.dir_y, rel.2)
-    let p_q = mul_pow2(rel.0 * (-p.dir_y) + rel.1 * p.dir_x, rel.2)
+    let shift = rel.2 - p.proj_scale
+    let s_raw = mul_pow2(rel.0 * p.dir_x + rel.1 * p.dir_y, shift)
+    let s_min = p.xedges[0]
+    let s_max = p.xedges[p.nx]
+    let s_q = if s_raw > s_max {
+        s_max
+    } else if s_raw < s_min {
+        s_min
+    } else if s_raw.is_nan() {
+        s_min
+    } else {
+        s_raw
+    }
+    let p_raw = mul_pow2(rel.0 * (-p.dir_y) + rel.1 * p.dir_x, shift)
+    let p_q = if p_raw > std.f64.MAX {
+        std.f64.MAX
+    } else if p_raw < -std.f64.MAX {
+        -std.f64.MAX
+    } else if p_raw.is_nan() {
+        0.0
+    } else {
+        p_raw
+    }
     let perp_gap = p_q.abs() - p.perp_max
     let perp_floor = if perp_gap > 0.0 { perp_gap } else { 0.0 }
     let perp_raw = sq_scaled(0.0, 0.0, perp_floor, 0.0)
     let perp_sq = sq_from(perp_raw.0, perp_raw.1)
+    let scale2 = p.proj_scale * 2
     let qx = bin_of(p.xedges, p.nx, s_q)
     let right = p.nx - 1 - qx
     let max_ring = std.num.max(qx, right)
     let r: u64 = 0
     while r <= max_ring {
         if r == 0 {
-            scan_along(p, qx, s_q, perp_sq, px, py, mut best)
+            scan_along(p, qx, s_q, perp_sq, scale2, px, py, mut best)
         } else {
-            if r <= qx { scan_along(p, qx - r, s_q, perp_sq, px, py, mut best) }
-            if r <= right { scan_along(p, qx + r, s_q, perp_sq, px, py, mut best) }
+            if r <= qx { scan_along(p, qx - r, s_q, perp_sq, scale2, px, py, mut best) }
+            if r <= right { scan_along(p, qx + r, s_q, perp_sq, scale2, px, py, mut best) }
         }
         if r == max_ring { break }
         let xlo = if r <= qx { qx - r } else { 0 }
@@ -216,7 +255,7 @@ priv fn nearest_along(p: Points, px: f64, py: f64, mut best: Best) -> PointNeare
             let s = box_sq(s_q, 0.0, p.xedges[xhi + 1], 0.0, p.xedges[xhi + 1], 0.0)
             if sq_less(s, lb) { lb = s }
         }
-        if sq_clearly_greater(sq_add(lb, perp_sq), best.sq) { break }
+        if sq_clearly_greater(sq_shift(sq_add(lb, perp_sq), scale2), best.sq) { break }
         r += 1
     }
     if !best.found {
@@ -277,6 +316,7 @@ pub fn Points.build(points: [f64]) -> Points fails { BadInput } {
             dir_x: 0.0,
             dir_y: 0.0,
             perp_max: 0.0,
+            proj_scale: 0,
         }
     }
     let xs: Vec<f64> = Vec.with_capacity(n)
@@ -370,6 +410,7 @@ pub fn Points.build(points: [f64]) -> Points fails { BadInput } {
             dir_x: 0.0,
             dir_y: 0.0,
             perp_max: 0.0,
+            proj_scale: 0,
         }
     }
     let base_delta = scaled_delta(base_x, base_y, points[second_i * 2], points[second_i * 2 + 1])
@@ -385,6 +426,15 @@ pub fn Points.build(points: [f64]) -> Points fails { BadInput } {
         let dlen = std.f64.sqrt(base_delta.0 * base_delta.0 + base_delta.1 * base_delta.1)
         let dir_x = base_delta.0 / dlen
         let dir_y = base_delta.1 / dlen
+        let max_abs: f64 = 0.0
+        for i in 0..n {
+            let x = points[i * 2]
+            let y = points[i * 2 + 1]
+            if !in_fence(x, y, xlo_fence, xhi_fence, ylo_fence, yhi_fence) { continue }
+            if x.abs() > max_abs { max_abs = x.abs() }
+            if y.abs() > max_abs { max_abs = y.abs() }
+        }
+        let scale_e = if max_abs == 0.0 { 0 } else { scale_exp(max_abs) }
         let along: Vec<f64> = Vec.with_capacity(m)
         let perp_max: f64 = 0.0
         for i in 0..n {
@@ -392,8 +442,9 @@ pub fn Points.build(points: [f64]) -> Points fails { BadInput } {
             let y = points[i * 2 + 1]
             if !in_fence(x, y, xlo_fence, xhi_fence, ylo_fence, yhi_fence) { continue }
             let rel = scaled_delta(base_x, base_y, x, y)
-            along.push(mul_pow2(rel.0 * dir_x + rel.1 * dir_y, rel.2))
-            let perp = mul_pow2(rel.0 * (-dir_y) + rel.1 * dir_x, rel.2).abs()
+            let shift = rel.2 - scale_e
+            along.push(mul_pow2(rel.0 * dir_x + rel.1 * dir_y, shift))
+            let perp = mul_pow2(rel.0 * (-dir_y) + rel.1 * dir_x, shift).abs()
             if perp > perp_max { perp_max = perp }
         }
         along.sort()
@@ -405,7 +456,7 @@ pub fn Points.build(points: [f64]) -> Points fails { BadInput } {
             let y = points[i * 2 + 1]
             if !in_fence(x, y, xlo_fence, xhi_fence, ylo_fence, yhi_fence) { continue }
             let rel = scaled_delta(base_x, base_y, x, y)
-            let s = mul_pow2(rel.0 * dir_x + rel.1 * dir_y, rel.2)
+            let s = mul_pow2(rel.0 * dir_x + rel.1 * dir_y, rel.2 - scale_e)
             let ix = bin_of(xedges, m, s)
             starts[ix + 1] += 1
         }
@@ -418,7 +469,7 @@ pub fn Points.build(points: [f64]) -> Points fails { BadInput } {
             let y = points[i * 2 + 1]
             if !in_fence(x, y, xlo_fence, xhi_fence, ylo_fence, yhi_fence) { continue }
             let rel = scaled_delta(base_x, base_y, x, y)
-            let s = mul_pow2(rel.0 * dir_x + rel.1 * dir_y, rel.2)
+            let s = mul_pow2(rel.0 * dir_x + rel.1 * dir_y, rel.2 - scale_e)
             let ix = bin_of(xedges, m, s)
             let at = cursor[ix]
             items[at] = i
@@ -439,6 +490,7 @@ pub fn Points.build(points: [f64]) -> Points fails { BadInput } {
             dir_x: dir_x,
             dir_y: dir_y,
             perp_max: perp_max,
+            proj_scale: scale_e,
         }
     }
     let core_x: Vec<f64> = if use_trim {
@@ -526,6 +578,7 @@ pub fn Points.build(points: [f64]) -> Points fails { BadInput } {
         dir_x: 0.0,
         dir_y: 0.0,
         perp_max: 0.0,
+        proj_scale: 0,
     }
 }
 

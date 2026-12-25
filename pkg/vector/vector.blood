@@ -275,6 +275,8 @@ priv fn sq_scaled(px: f64, py: f64, qx: f64, qy: f64) -> (f64, i64) {
 @inline
 priv fn sq_from(d2: f64, scale_e: i64) -> Sq {
     if d2 == 0.0 { return Sq { m: 0.0, e: 0 } }
+    if d2.is_nan() { return Sq { m: std.f64.NAN, e: 0 } }
+    if d2 == std.f64.INFINITY { return Sq { m: std.f64.INFINITY, e: 0 } }
     let bits = std.f64.to_bits(d2)
     let raw = ((bits >> 52) & 0x7ffu64).to_i64()
     if raw == 0 {
@@ -292,6 +294,7 @@ priv fn sq_from(d2: f64, scale_e: i64) -> Sq {
 /// Strictly closer comparison between two squared distances, keeping earlier ties.
 @inline
 priv fn sq_less(a: Sq, b: Sq) -> bool {
+    if a.m.is_nan() || b.m.is_nan() { return false }
     if a.m == 0.0 { return b.m != 0.0 }
     if b.m == 0.0 { return false }
     if a.m == std.f64.INFINITY { return false }
@@ -304,6 +307,7 @@ priv fn sq_less(a: Sq, b: Sq) -> bool {
 /// segment inside the box beat `b`.
 @inline
 priv fn sq_clearly_greater(a: Sq, b: Sq) -> bool {
+    if a.m.is_nan() || b.m.is_nan() { return false }
     if b.m == std.f64.INFINITY { return false }
     if a.m == std.f64.INFINITY { return true }
     if b.m == 0.0 { return a.m != 0.0 }
