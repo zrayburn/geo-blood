@@ -14,14 +14,14 @@
 /// cases come from Shapely 2.2.0 `union_all` of one box per foreground cell.
 namespace outline
 
-priv const NONE: u64 = 0xffff_ffff_ffff_ffffu64
+priv const NONE: u32 = 0xffff_ffffu32
 
 /// Why an outline call refused its input or output buffers.
 @derive(Copy, Eq, Show)
 pub enum BadInput {
     /// `rows * cols` overflows `u64`.
     GridOverflow,
-    /// `rows` or `cols` exceeds `i64.MAX`, so grid corners do not fit in `i64`.
+    /// The grid has more than `u32.MAX` cells, too many for `u32` labels and cell indices.
     GridTooLarge,
     /// `mask.len()` is not `rows * cols`; `rows` and `cols` are the grid shape and `got` is the
     /// actual mask length.
@@ -51,17 +51,18 @@ pub struct Sizes {
 
 @derive(Copy)
 priv struct RingInfo {
-    start: u64,
-    count: u64,
-    next: u64,
+    cell: u32,
+    side: u32,
+    next: u32,
 }
 
-priv struct Built {
-    coords: Vec<i64>,
+priv struct Plan {
+    labels: Vec<u32>,
     rings: Vec<RingInfo>,
-    outer: Vec<u64>,
-    hole_head: Vec<u64>,
-    hole_tail: Vec<u64>,
+    outer: Vec<u32>,
+    hole_head: Vec<u32>,
+    hole_tail: Vec<u32>,
+    coords: u64,
     comps: u64,
 }
 
@@ -69,7 +70,7 @@ priv struct Built {
 priv fn grid_len(rows: u64, cols: u64) -> u64 fails { BadInput } {
     if rows != 0 && cols > std.u64.MAX / rows { fail .GridOverflow }
     let n = rows * cols
-    if n != 0 && (rows > std.i64.MAX.to_u64() || cols > std.i64.MAX.to_u64()) { fail .GridTooLarge }
+    if n > std.u32.MAX_U64 { fail .GridTooLarge }
     n
 }
 
@@ -124,37 +125,49 @@ priv fn step_dir(x0: i64, y0: i64, x1: i64, y1: i64) -> u8 {
 
 /// Builds labels for 4-connected foreground components in first-cell row-major order.
 @overflow(wrap)
-priv fn label_components(mask: [u8], rows: u64, cols: u64, mut labels: Vec<u64>) -> u64 {
+priv fn label_components(mask: [u8], rows: u64, cols: u64, mut labels: Vec<u32>) -> u64 {
     let count: u64 = 0
-    let stack: Vec<u64> = Vec.with_capacity(64)
+    let stack: Vec<u32> = Vec.with_capacity(64)
     for r in 0..rows {
         let base = r * cols
         for c in 0..cols {
             let start = base + c
             if mask[start] != 0 && labels[start] == 0 {
                 count += 1
-                labels[start] = count
+                labels[start] = count.to_u32()
                 stack.clear()
-                stack.push(start)
+                stack.push(start.to_u32())
                 while stack.len() > 0 {
-                    let at = stack.pop() ?? 0u64
+                    let at = (stack.pop() ?? 0u32).to_u64()
                     let rr = at / cols
                     let cc = at % cols
                     if rr > 0 {
                         let nb = at - cols
-                        if mask[nb] != 0 && labels[nb] == 0 { labels[nb] = count; stack.push(nb) }
+                        if mask[nb] != 0 && labels[nb] == 0 {
+                            labels[nb] = count.to_u32()
+                            stack.push(nb.to_u32())
+                        }
                     }
                     if rr + 1 < rows {
                         let nb = at + cols
-                        if mask[nb] != 0 && labels[nb] == 0 { labels[nb] = count; stack.push(nb) }
+                        if mask[nb] != 0 && labels[nb] == 0 {
+                            labels[nb] = count.to_u32()
+                            stack.push(nb.to_u32())
+                        }
                     }
                     if cc > 0 {
                         let nb = at - 1
-                        if mask[nb] != 0 && labels[nb] == 0 { labels[nb] = count; stack.push(nb) }
+                        if mask[nb] != 0 && labels[nb] == 0 {
+                            labels[nb] = count.to_u32()
+                            stack.push(nb.to_u32())
+                        }
                     }
                     if cc + 1 < cols {
                         let nb = at + 1
-                        if mask[nb] != 0 && labels[nb] == 0 { labels[nb] = count; stack.push(nb) }
+                        if mask[nb] != 0 && labels[nb] == 0 {
+                            labels[nb] = count.to_u32()
+                            stack.push(nb.to_u32())
+                        }
                     }
                 }
             }
@@ -163,17 +176,18 @@ priv fn label_components(mask: [u8], rows: u64, cols: u64, mut labels: Vec<u64>)
     count
 }
 
-/// Collects one ring starting from an unvisited boundary side. Returns its raw vertices in `raw`.
+/// Collects one ring starting from a boundary side. Returns its raw vertices in `raw`.
 @overflow(wrap)
 priv fn trace_ring(
     mask: [u8],
-    labels: [u64],
+    labels: [u32],
     rows: u64,
     cols: u64,
     r0: u64,
     c0: u64,
     s0: u64,
-    mut visited: Vec<u8>,
+    mark: bool,
+    mut visited: [u8],
     mut raw: Vec<i64>,
 ) {
     raw.clear()
@@ -182,7 +196,7 @@ priv fn trace_ring(
     let cs = s0
     while true {
         let at = cr * cols + cc
-        visited[at] = visited[at] | side_bit(cs)
+        if mark { visited[at] = visited[at] | side_bit(cs) }
         raw.push(edge_start_x(cc, cs))
         raw.push(edge_start_y(cr, cs))
         let end = edge_end(cr, cc, cs)
@@ -281,96 +295,132 @@ priv fn trace_ring(
     }
 }
 
-/// Simplifies a raw closed ring, rotates it to its smallest vertex, and appends it to `coords`.
-/// Returns `(start_value_offset, vertex_count, area2)`.
+@inline
+priv fn is_corner(raw: [i64], i: u64, k: u64) -> bool {
+    let prev = if i == 0 { k - 1 } else { i - 1 }
+    let next = if i + 1 == k { 0 } else { i + 1 }
+    let px = raw[prev * 2]
+    let py = raw[prev * 2 + 1]
+    let vx = raw[i * 2]
+    let vy = raw[i * 2 + 1]
+    let nx = raw[next * 2]
+    let ny = raw[next * 2 + 1]
+    step_dir(px, py, vx, vy) != step_dir(vx, vy, nx, ny)
+}
+
+/// Simplifies a raw closed ring in place conceptually, returning its smallest corner index,
+/// simplified vertex count and doubled signed area.
 @overflow(wrap)
-priv fn append_simplified(raw: [i64], mut coords: Vec<i64>) -> (u64, u64, i64) {
+priv fn summarize_ring(raw: [i64]) -> (u64, u64, i64) {
     let k = raw.len() / 2
+    let min_i: u64 = 0
     let min_x: i64 = 0
     let min_y: i64 = 0
     let have_min = false
     for i in 0..k {
-        let prev = if i == 0 { k - 1 } else { i - 1 }
-        let next = if i + 1 == k { 0 } else { i + 1 }
-        let px = raw[prev * 2]
-        let py = raw[prev * 2 + 1]
-        let vx = raw[i * 2]
-        let vy = raw[i * 2 + 1]
-        let nx = raw[next * 2]
-        let ny = raw[next * 2 + 1]
-        if step_dir(px, py, vx, vy) != step_dir(vx, vy, nx, ny) {
+        if is_corner(raw, i, k) {
+            let vx = raw[i * 2]
+            let vy = raw[i * 2 + 1]
             if !have_min || vx < min_x || (vx == min_x && vy < min_y) {
                 have_min = true
+                min_i = i
                 min_x = vx
                 min_y = vy
             }
         }
     }
-    // Find the index of the first corner at the minimum vertex.
-    for i in 0..k {
-        let prev = if i == 0 { k - 1 } else { i - 1 }
-        let next = if i + 1 == k { 0 } else { i + 1 }
-        let px = raw[prev * 2]
-        let py = raw[prev * 2 + 1]
-        let vx = raw[i * 2]
-        let vy = raw[i * 2 + 1]
-        let nx = raw[next * 2]
-        let ny = raw[next * 2 + 1]
-        if step_dir(px, py, vx, vy) != step_dir(vx, vy, nx, ny) && vx == min_x && vy == min_y {
-            let start = coords.len()
-            let count: u64 = 0
-            for step in 0..k {
-                let idx = (i + step) % k
-                let p = if idx == 0 { k - 1 } else { idx - 1 }
-                let q = if idx + 1 == k { 0 } else { idx + 1 }
-                let ppx = raw[p * 2]
-                let ppy = raw[p * 2 + 1]
-                let xx = raw[idx * 2]
-                let yy = raw[idx * 2 + 1]
-                let qqx = raw[q * 2]
-                let qqy = raw[q * 2 + 1]
-                if step_dir(ppx, ppy, xx, yy) != step_dir(xx, yy, qqx, qqy) {
-                    coords.push(xx)
-                    coords.push(yy)
-                    count += 1
-                }
+    let count: u64 = 0
+    let area2: i64 = 0
+    let first_x: i64 = 0
+    let first_y: i64 = 0
+    let prev_x: i64 = 0
+    let prev_y: i64 = 0
+    for step in 0..k {
+        let idx = (min_i + step) % k
+        if is_corner(raw, idx, k) {
+            let x = raw[idx * 2]
+            let y = raw[idx * 2 + 1]
+            if count == 0 {
+                first_x = x
+                first_y = y
+            } else {
+                area2 += prev_x * y - x * prev_y
             }
-            let area2: i64 = 0
-            for j in 0..count {
-                let jn = if j + 1 == count { 0 } else { j + 1 }
-                let x0 = coords[start + j * 2]
-                let y0 = coords[start + j * 2 + 1]
-                let x1 = coords[start + jn * 2]
-                let y1 = coords[start + jn * 2 + 1]
-                area2 += x0 * y1 - x1 * y0
-            }
-            return (start, count, area2)
+            prev_x = x
+            prev_y = y
+            count += 1
         }
     }
-    (coords.len(), 0, 0)
+    if count > 0 && have_min {
+        area2 += prev_x * first_y - first_x * prev_y
+    }
+    (min_i, count, area2)
 }
 
 @overflow(wrap)
-priv fn build(mask: [u8], rows: u64, cols: u64) -> Built fails { BadInput } {
+priv fn emit_ring(raw: [i64], min_i: u64, mut coords: [i64], out_vertex: u64) -> u64 {
+    let k = raw.len() / 2
+    let count: u64 = 0
+    for step in 0..k {
+        let idx = (min_i + step) % k
+        if is_corner(raw, idx, k) {
+            coords[(out_vertex + count) * 2] = raw[idx * 2]
+            coords[(out_vertex + count) * 2 + 1] = raw[idx * 2 + 1]
+            count += 1
+        }
+    }
+    out_vertex + count
+}
+
+priv fn write_ring(
+    mask: [u8],
+    labels: [u32],
+    rows: u64,
+    cols: u64,
+    info: RingInfo,
+    mut coords: [i64],
+    out_vertex: u64,
+    mut raw: Vec<i64>,
+    mut no_visit: [u8],
+) -> u64 {
+    let cell = info.cell.to_u64()
+    let r = cell / cols
+    let c = cell % cols
+    trace_ring(mask, labels, rows, cols, r, c, info.side.to_u64(), false, mut no_visit, mut raw)
+    let (min_i, _, _) = summarize_ring(raw)
+    emit_ring(raw, min_i, mut coords, out_vertex)
+}
+
+/// Collects component labels and compact ring descriptors without storing all coordinates.
+@overflow(wrap)
+priv fn scan(mask: [u8], rows: u64, cols: u64) -> Plan fails { BadInput } {
     let n = grid_len(rows, cols)?
     if mask.len() != n { fail .MaskSize { rows: rows, cols: cols, got: mask.len() } }
     if n == 0 {
-        let coords: Vec<i64> = Vec.new()
-        let rings: Vec<RingInfo> = Vec.new()
-        let outer: Vec<u64> = Vec.new()
-        let hole_head: Vec<u64> = Vec.new()
-        let hole_tail: Vec<u64> = Vec.new()
-        return Built { coords: coords, rings: rings, outer: outer, hole_head: hole_head, hole_tail: hole_tail, comps: 0 }
+        let empty_labels: Vec<u32> = Vec.new()
+        let empty_rings: Vec<RingInfo> = Vec.new()
+        let empty_outer: Vec<u32> = Vec.new()
+        let empty_head: Vec<u32> = Vec.new()
+        let empty_tail: Vec<u32> = Vec.new()
+        return Plan {
+            labels: empty_labels,
+            rings: empty_rings,
+            outer: empty_outer,
+            hole_head: empty_head,
+            hole_tail: empty_tail,
+            coords: 0,
+            comps: 0,
+        }
     }
-    let labels: Vec<u64> = Vec.filled(n, 0u64)
+    let labels: Vec<u32> = Vec.filled(n, 0u32)
     let comps = label_components(mask, rows, cols, mut labels)
-    let outer: Vec<u64> = Vec.filled(comps, NONE)
-    let hole_head: Vec<u64> = Vec.filled(comps, NONE)
-    let hole_tail: Vec<u64> = Vec.filled(comps, NONE)
+    let outer: Vec<u32> = Vec.filled(comps, NONE)
+    let hole_head: Vec<u32> = Vec.filled(comps, NONE)
+    let hole_tail: Vec<u32> = Vec.filled(comps, NONE)
     let visited: Vec<u8> = Vec.filled(n, 0u8)
-    let coords: Vec<i64> = Vec.with_capacity(n * 2)
-    let rings: Vec<RingInfo> = Vec.with_capacity(comps)
+    let rings: Vec<RingInfo> = Vec.new()
     let raw: Vec<i64> = Vec.with_capacity(64)
+    let total_coords: u64 = 0
     for r in 0..rows {
         let base = r * cols
         for c in 0..cols {
@@ -379,19 +429,20 @@ priv fn build(mask: [u8], rows: u64, cols: u64) -> Built fails { BadInput } {
             for side in 0..4 {
                 if (visited[at] & side_bit(side)) != 0 { continue }
                 if !is_boundary(mask, rows, cols, r, c, side) { continue }
-                trace_ring(mask, labels, rows, cols, r, c, side, mut visited, mut raw)
-                let (start, count, area2) = append_simplified(raw, mut coords)
+                trace_ring(mask, labels, rows, cols, r, c, side, true, mut visited, mut raw)
+                let (_, count, area2) = summarize_ring(raw)
                 if count == 0 { continue }
-                let ri = rings.len()
-                rings.push(RingInfo { start: start, count: count, next: NONE })
-                let comp = labels[at] - 1
+                total_coords += count * 2
+                let ri = rings.len().to_u32()
+                rings.push(RingInfo { cell: at.to_u32(), side: side.to_u32(), next: NONE })
+                let comp = (labels[at] - 1).to_u64()
                 if area2 > 0 {
                     outer[comp] = ri
                 } else {
                     if hole_head[comp] == NONE {
                         hole_head[comp] = ri
                     } else {
-                        let tail = hole_tail[comp]
+                        let tail = hole_tail[comp].to_u64()
                         rings[tail].next = ri
                     }
                     hole_tail[comp] = ri
@@ -399,28 +450,28 @@ priv fn build(mask: [u8], rows: u64, cols: u64) -> Built fails { BadInput } {
             }
         }
     }
-    Built {
-        coords: coords,
+    Plan {
+        labels: labels,
         rings: rings,
         outer: outer,
         hole_head: hole_head,
         hole_tail: hole_tail,
+        coords: total_coords,
         comps: comps,
     }
 }
 
-/// Measures the buffers `trace` needs for `mask`, without tracing into caller buffers.
+/// Measures the buffers `trace` needs for `mask`, without allocating output coordinates.
 ///
 /// `mask` is row-major, north row first; any nonzero cell is foreground. `rows` and `cols` give
 /// the grid shape in cells. Returns the exact `Sizes` (`coords` coordinate values, `rings` ring
 /// entries and `polygons` polygon entries) that `trace` will write. An empty grid or an all-zero
 /// mask returns zeros. Fails with `BadInput.GridOverflow` when `rows * cols` overflows `u64`,
-/// `BadInput.GridTooLarge` when a nonempty grid has a dimension above `i64.MAX`, and
-/// `BadInput.MaskSize` when `mask.len()` is not `rows * cols`. Runs in time linear in the grid
-/// plus the output.
+/// `BadInput.GridTooLarge` when the grid has more than `u32.MAX` cells, and `BadInput.MaskSize`
+/// when `mask.len()` is not `rows * cols`. Runs in time linear in the grid plus the output.
 pub fn sizes(mask: [u8], rows: u64, cols: u64) -> Sizes fails { BadInput } {
-    let built = build(mask, rows, cols)?
-    Sizes { coords: built.coords.len(), rings: built.rings.len(), polygons: built.comps }
+    let plan = scan(mask, rows, cols)?
+    Sizes { coords: plan.coords, rings: plan.rings.len(), polygons: plan.comps }
 }
 
 /// Traces the polygon rings of a binary mask into caller-owned flat buffers.
@@ -442,7 +493,8 @@ pub fn sizes(mask: [u8], rows: u64, cols: u64) -> Sizes fails { BadInput } {
 /// Nothing is written when validation fails. Fails with `BadInput.GridOverflow`, `GridTooLarge` or
 /// `MaskSize` for a bad grid or mask, and `BadInput.BufferTooSmall` (with all needed and provided
 /// lengths) when any of `coords`, `ring_starts` or `polygon_starts` is shorter than `sizes` needs.
-/// Runs in time linear in the grid plus the output.
+/// Writes directly into the caller's buffers without keeping a duplicate copy of the output and
+/// runs in time linear in the grid plus the output.
 pub fn trace(
     mask: [u8],
     rows: u64,
@@ -451,10 +503,10 @@ pub fn trace(
     mut ring_starts: [u64],
     mut polygon_starts: [u64],
 ) -> Sizes fails { BadInput } {
-    let built = build(mask, rows, cols)?
-    let need_coords = built.coords.len()
-    let need_rings = built.rings.len()
-    let need_polygons = built.comps
+    let plan = scan(mask, rows, cols)?
+    let need_coords = plan.coords
+    let need_rings = plan.rings.len()
+    let need_polygons = plan.comps
     if coords.len() < need_coords || ring_starts.len() < need_rings || polygon_starts.len() < need_polygons {
         fail .BufferTooSmall {
             coords_need: need_coords,
@@ -467,24 +519,40 @@ pub fn trace(
     }
     let out_vertex: u64 = 0
     let out_ring: u64 = 0
-    for comp in 0..built.comps {
+    let raw: Vec<i64> = Vec.with_capacity(64)
+    let no_visit: Vec<u8> = Vec.new()
+    for comp in 0..plan.comps {
         polygon_starts[comp] = out_ring
-        let oi = built.outer[comp]
-        let info = built.rings[oi]
+        let oi = plan.outer[comp].to_u64()
+        let info = plan.rings[oi]
         ring_starts[out_ring] = out_vertex
-        for j in 0..info.count * 2 {
-            coords[out_vertex * 2 + j] = built.coords[info.start + j]
-        }
-        out_vertex += info.count
+        out_vertex = write_ring(
+            mask,
+            plan.labels,
+            rows,
+            cols,
+            info,
+            mut coords,
+            out_vertex,
+            mut raw,
+            mut no_visit,
+        )
         out_ring += 1
-        let hi = built.hole_head[comp]
+        let hi = plan.hole_head[comp]
         while hi != NONE {
-            let hinfo = built.rings[hi]
+            let hinfo = plan.rings[hi.to_u64()]
             ring_starts[out_ring] = out_vertex
-            for j in 0..hinfo.count * 2 {
-                coords[out_vertex * 2 + j] = built.coords[hinfo.start + j]
-            }
-            out_vertex += hinfo.count
+            out_vertex = write_ring(
+                mask,
+                plan.labels,
+                rows,
+                cols,
+                hinfo,
+                mut coords,
+                out_vertex,
+                mut raw,
+                mut no_visit,
+            )
             out_ring += 1
             hi = hinfo.next
         }

@@ -1341,7 +1341,9 @@ def outline_ring(coords, positive):
     keep = []
     for i in range(k):
         a, b, c = pts[(i - 1) % k], pts[i], pts[(i + 1) % k]
-        if (b[0] - a[0], b[1] - a[1]) != (c[0] - b[0], c[1] - b[1]):
+        d1 = ((b[0] > a[0]) - (b[0] < a[0]), (b[1] > a[1]) - (b[1] < a[1]))
+        d2 = ((c[0] > b[0]) - (c[0] < b[0]), (c[1] > b[1]) - (c[1] < b[1]))
+        if d1 != d2:
             keep.append(b)
     pts = keep
     start = min(range(len(pts)), key=lambda i: pts[i])

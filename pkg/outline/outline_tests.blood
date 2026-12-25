@@ -82,7 +82,9 @@ priv fn check_mask(mask: [u8], rows: u64, cols: u64) needs { std.test.Asserts } 
             let dy2 = ny - y
             assert (dx1 == 0) != (dy1 == 0)
             assert (dx2 == 0) != (dy2 == 0)
-            assert !(dx1 == dx2 && dy1 == dy2)
+            let d1 = if dx1 > 0 { 0u8 } else if dy1 > 0 { 1u8 } else if dx1 < 0 { 2u8 } else { 3u8 }
+            let d2 = if dx2 > 0 { 0u8 } else if dy2 > 0 { 1u8 } else if dx2 < 0 { 2u8 } else { 3u8 }
+            assert d1 != d2
         }
         let a2 = ring_area2(coords, start, count)
         assert a2 != 0
@@ -277,6 +279,26 @@ test "bad grids, masks and buffers fail with typed errors" {
         _ => ?
     }
     assert overflow
+    let none_mask: Vec<u8> = []
+    let large = try {
+        outline.sizes(none_mask, 65536, 65536)?
+        false
+    } catch {
+        outline.BadInput.GridTooLarge {} => true
+        _ => ?
+    }
+    assert large
+    let large_coords: Vec<i64> = []
+    let large_rings: Vec<u64> = []
+    let large_polys: Vec<u64> = []
+    let large_trace = try {
+        outline.trace(none_mask, 65536, 65536, mut large_coords, mut large_rings, mut large_polys)?
+        false
+    } catch {
+        outline.BadInput.GridTooLarge {} => true
+        _ => ?
+    }
+    assert large_trace
     let coords: Vec<i64> = Vec.filled(11, 5i64)
     let rings: Vec<u64> = Vec.filled(2, 0u64)
     let polys: Vec<u64> = Vec.filled(2, 0u64)
@@ -340,12 +362,12 @@ test "random masks satisfy area and even-odd fill properties" (seed: u64) {
         state = step(state)
         let cols = 1 + state % 7
         state = step(state)
-        let density = state % 6
+        let density = if trial % 2 == 0 { 60 + state % 36 } else { state % 51 }
         let mask: Vec<u8> = Vec.with_capacity(rows * cols)
         for r in 0..rows {
             for c in 0..cols {
                 state = step(state)
-                let on = state % 10 < density
+                let on = state % 100 < density
                 mask.push(if on { 1u8 } else { 0u8 })
             }
         }
