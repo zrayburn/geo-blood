@@ -245,3 +245,209 @@ test "Polygons.build reports typed BadInput errors" {
     }
     assert bad_poly_range == 1
 }
+
+test "orient scales extreme finite coordinates without overflow or underflow" {
+    assert polygon.orient(0.0, 0.0, 1e200, 0.0, 0.0, 1e200) == 1
+    assert polygon.orient(0.0, 0.0, 1e200, 0.0, 0.0, -1e200) == -1
+    assert polygon.orient(0.0, 0.0, 1e200, 0.0, 1e200, 0.0) == 0
+    assert polygon.orient(0.0, 0.0, 1e-200, 0.0, 0.0, 1e-200) == 1
+    assert polygon.orient(0.0, 0.0, 1e-200, 0.0, 0.0, -1e-200) == -1
+    assert polygon.orient(0.0, 0.0, 1e-200, 0.0, 1e-200, 0.0) == 0
+    assert polygon.orient(-1e200, -1e200, 1e200, 1e200, 0.0, 0.0) == 0
+    assert polygon.orient(-1e200, -1e200, 1e200, 1e200, -1e200, 1e200) == 1
+    assert polygon.orient(-1e200, -1e200, 1e200, 1e200, 1e200, -1e200) == -1
+}
+
+test "one polygon with more than 64 edges uses several runs" {
+    // Bottom and right edges, then an 80-tooth zigzag top boundary, then the closing left edge:
+    // 163 vertices and 163 edges, split across three runs of at most 64 edges.
+    let coords: Vec<f64> = [0.0, 0.0, 100.0, 0.0, 100.0, 10.0]
+    for j in 0..80u64 {
+        let x = 100.0 - j.to_f64() * 1.25
+        coords.push(x - 0.625)
+        coords.push(10.0)
+        coords.push(x - 1.25)
+        coords.push(8.0)
+    }
+    let rings: Vec<u64> = [0u64]
+    let polygons: Vec<u64> = [0u64]
+    let ps = polygon.Polygons.build(coords, rings, polygons)?
+    assert ps.locate(50.0, 5.0) == polygon.Place.Inside { polygon: 0 }
+    assert ps.locate(50.0, 10.5) == polygon.Place.Outside
+    assert ps.locate(50.0, 0.0) == polygon.Place.Edge { polygon: 0 }
+    assert ps.locate(100.0, 5.0) == polygon.Place.Edge { polygon: 0 }
+    assert ps.locate(0.0, 5.0) == polygon.Place.Edge { polygon: 0 }
+    assert ps.locate(99.6875, 10.0) == polygon.Place.Edge { polygon: 0 }
+    assert ps.locate(10.9375, 9.0) == polygon.Place.Edge { polygon: 0 }
+    assert ps.locate(10.9375, 8.5) == polygon.Place.Inside { polygon: 0 }
+    assert ps.locate(10.9375, 9.5) == polygon.Place.Outside
+}
+
+test "covered_length splits at crossings and handles empty, zero-length and bad input" {
+    let coords: Vec<f64> = [0.0, 0.0, 10.0, 0.0, 10.0, 10.0, 0.0, 10.0]
+    let rings: Vec<u64> = [0u64]
+    let polygons: Vec<u64> = [0u64]
+    let ps = polygon.Polygons.build(coords, rings, polygons)?
+    let cross: Vec<f64> = [-5.0, 5.0, 15.0, 5.0]
+    let got = ps.covered_length(cross)?
+    assert (got.0 - 10.0).abs() <= 1e-12
+    assert (got.1 - 20.0).abs() <= 1e-12
+    let polyline: Vec<f64> = [-5.0, 5.0, 5.0, 5.0, 5.0, 15.0]
+    let bent = ps.covered_length(polyline)?
+    assert (bent.0 - 10.0).abs() <= 1e-12
+    assert (bent.1 - 20.0).abs() <= 1e-12
+    let outside: Vec<f64> = [20.0, 20.0, 30.0, 20.0]
+    let out = ps.covered_length(outside)?
+    assert out.0 == 0.0
+    assert (out.1 - 10.0).abs() <= 1e-12
+    let empty: Vec<f64> = []
+    let e = ps.covered_length(empty)?
+    assert e.0 == 0.0 && e.1 == 0.0
+    let point: Vec<f64> = [5.0, 5.0]
+    let one = ps.covered_length(point)?
+    assert one.0 == 0.0 && one.1 == 0.0
+    let zero: Vec<f64> = [3.0, 3.0, 3.0, 3.0, 3.0, 3.0]
+    let z = ps.covered_length(zero)?
+    assert z.0 == 0.0 && z.1 == 0.0
+    let odd = try { let _ = ps.covered_length([1.0, 2.0, 3.0])?; 0u64 } catch {
+        polygon.BadInput.OddCoordinates { got } => got, _ => ?,
+    }
+    assert odd == 3
+    let nan = try { let _ = ps.covered_length([0.0, std.f64.NAN, 1.0, 1.0])?; false } catch {
+        polygon.BadInput.NonFinite => true, _ => ?,
+    }
+    assert nan
+}
+
+test "covered_length counts overlapping cover once and edges as covered" {
+    // Overlapping cover squares [0,6] and [4,10] cover [0,10] on the x axis.
+    let overlap_coords: Vec<f64> = [
+        0.0, 0.0, 6.0, 0.0, 6.0, 6.0, 0.0, 6.0,
+        4.0, 0.0, 10.0, 0.0, 10.0, 6.0, 4.0, 6.0,
+    ]
+    let rings: Vec<u64> = [0u64, 4]
+    let polys: Vec<u64> = [0u64, 1]
+    let overlap = polygon.Polygons.build(overlap_coords, rings, polys)?
+    let line: Vec<f64> = [-2.0, 3.0, 12.0, 3.0]
+    let got = overlap.covered_length(line)?
+    assert (got.0 - 10.0).abs() <= 1e-12
+    assert (got.1 - 14.0).abs() <= 1e-12
+    let inside_line: Vec<f64> = [1.0, 3.0 / 2.0, 9.0, 3.0 / 2.0]
+    let both = overlap.covered_length(inside_line)?
+    assert (both.0 - both.1).abs() <= 1e-12
+
+    // Two touching squares share the vertical border x = 4, and two triangles share y = x.
+    let touch_coords: Vec<f64> = [
+        0.0, 0.0, 4.0, 0.0, 4.0, 4.0, 0.0, 4.0,
+        4.0, 0.0, 8.0, 0.0, 8.0, 4.0, 4.0, 4.0,
+        0.0, 0.0, 4.0, 0.0, 4.0, 4.0,
+        0.0, 0.0, 4.0, 4.0, 0.0, 4.0,
+    ]
+    let touch_starts: Vec<u64> = [0u64, 4, 8, 11]
+    let touch_polys: Vec<u64> = [0u64, 1, 2, 3]
+    let touch = polygon.Polygons.build(touch_coords, touch_starts, touch_polys)?
+    let border: Vec<f64> = [4.0, -1.0, 4.0, 5.0]
+    let b = touch.covered_length(border)?
+    assert (b.0 - 4.0).abs() <= 1e-12
+    assert (b.1 - 6.0).abs() <= 1e-12
+    let diag: Vec<f64> = [0.0, 0.0, 4.0, 4.0]
+    let d = touch.covered_length(diag)?
+    assert (d.0 - d.1).abs() <= 1e-12
+}
+
+test "covered_length skips holes correctly" {
+    let coords: Vec<f64> = [
+        0.0, 0.0, 10.0, 0.0, 10.0, 10.0, 0.0, 10.0,
+        4.0, 4.0, 6.0, 4.0, 6.0, 6.0, 4.0, 6.0,
+    ]
+    let rings: Vec<u64> = [0u64, 4]
+    let polygons: Vec<u64> = [0u64]
+    let ps = polygon.Polygons.build(coords, rings, polygons)?
+    let across: Vec<f64> = [0.0, 5.0, 10.0, 5.0]
+    let got = ps.covered_length(across)?
+    assert (got.0 - 8.0).abs() <= 1e-12
+    assert (got.1 - 10.0).abs() <= 1e-12
+    let along_hole_edge: Vec<f64> = [0.0, 4.0, 10.0, 4.0]
+    let edge = ps.covered_length(along_hole_edge)?
+    assert (edge.0 - edge.1).abs() <= 1e-12
+}
+
+test "covered_area measures holes, overlaps and partial cover" {
+    let hole_coords: Vec<f64> = [
+        0.0, 0.0, 10.0, 0.0, 10.0, 10.0, 0.0, 10.0,
+        4.0, 4.0, 6.0, 4.0, 6.0, 6.0, 4.0, 6.0,
+    ]
+    let hole_rings: Vec<u64> = [0u64, 4]
+    let cover_coords: Vec<f64> = [-5.0, -5.0, 15.0, -5.0, 15.0, 15.0, -5.0, 15.0]
+    let one_ring: Vec<u64> = [0u64]
+    let one_poly: Vec<u64> = [0u64]
+    let full = polygon.Polygons.build(cover_coords, one_ring, one_poly)?
+    let covered = full.covered_area(hole_coords, hole_rings, 256)?
+    assert (covered.0 - covered.1).abs() <= 1e-9
+    assert (covered.1 - 96.0).abs() <= 0.5
+
+    let target_coords: Vec<f64> = [0.0, 0.0, 10.0, 0.0, 10.0, 10.0, 0.0, 10.0]
+    let target_rings: Vec<u64> = [0u64]
+    // Two overlapping cover squares union to the whole target.
+    let overlap_coords: Vec<f64> = [
+        0.0, 0.0, 7.0, 0.0, 7.0, 10.0, 0.0, 10.0,
+        3.0, 0.0, 10.0, 0.0, 10.0, 10.0, 3.0, 10.0,
+    ]
+    let two_rings: Vec<u64> = [0u64, 4]
+    let two_polys: Vec<u64> = [0u64, 1]
+    let overlap = polygon.Polygons.build(overlap_coords, two_rings, two_polys)?
+    let whole = overlap.covered_area(target_coords, target_rings, 16)?
+    assert (whole.0 - whole.1).abs() <= 1e-9
+    assert (whole.1 - 100.0).abs() <= 1e-9
+
+    // A cover square over x in [0,4] gives exactly 40 of 100 for any scan line count.
+    let part_coords: Vec<f64> = [0.0, 0.0, 4.0, 0.0, 4.0, 10.0, 0.0, 10.0]
+    let part = polygon.Polygons.build(part_coords, one_ring, one_poly)?
+    let partial = part.covered_area(target_coords, target_rings, 8)?
+    assert (partial.0 - 40.0).abs() <= 1e-9
+    assert (partial.1 - 100.0).abs() <= 1e-9
+
+    let far_coords: Vec<f64> = [20.0, 20.0, 30.0, 20.0, 30.0, 30.0, 20.0, 30.0]
+    let far = polygon.Polygons.build(far_coords, one_ring, one_poly)?
+    let outside = far.covered_area(target_coords, target_rings, 8)?
+    assert outside.0 == 0.0
+    assert (outside.1 - 100.0).abs() <= 1e-9
+}
+
+test "covered_area handles slivers, empty targets and bad input" {
+    let coords: Vec<f64> = [0.0, 0.0, 10.0, 0.0, 10.0, 10.0, 0.0, 10.0]
+    let rings: Vec<u64> = [0u64]
+    let polygons: Vec<u64> = [0u64]
+    let ps = polygon.Polygons.build(coords, rings, polygons)?
+    let sliver: Vec<f64> = [0.0, 0.0, 1.0, 0.0, 0.0, 1e-9]
+    let sliver_rings: Vec<u64> = [0u64]
+    let s = ps.covered_area(sliver, sliver_rings, 256)?
+    assert s.0 > 0.0
+    assert (s.0 - s.1).abs() <= 1e-12 * s.1
+    assert (s.1 - 5e-10).abs() <= 1e-10 * s.1
+
+    let empty_coords: Vec<f64> = []
+    let empty_rings: Vec<u64> = []
+    let e = ps.covered_area(empty_coords, empty_rings, 8)?
+    assert e.0 == 0.0 && e.1 == 0.0
+    let no_lines = try { let _ = ps.covered_area(coords, rings, 0)?; false } catch {
+        polygon.BadInput.NoScanLines => true, _ => ?,
+    }
+    assert no_lines
+    let odd = try { let _ = ps.covered_area([0.0, 0.0, 1.0], rings, 8)?; 0u64 } catch {
+        polygon.BadInput.OddCoordinates { got } => got, _ => ?,
+    }
+    assert odd == 3
+    let nan = try { let _ = ps.covered_area([0.0, 0.0, 1.0, std.f64.NAN, 1.0, 1.0], [0u64], 8)?; false } catch {
+        polygon.BadInput.NonFinite => true, _ => ?,
+    }
+    assert nan
+    let no_rings = try { let _ = ps.covered_area(coords, [], 8)?; false } catch {
+        polygon.BadInput.NoRings => true, _ => ?,
+    }
+    assert no_rings
+    let short = try { let _ = ps.covered_area([0.0, 0.0, 1.0, 1.0], [0u64], 8)?; 0u64 } catch {
+        polygon.BadInput.ShortRing { ring, points } => ring + points, _ => ?,
+    }
+    assert short == 2
+}
