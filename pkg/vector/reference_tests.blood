@@ -666,3 +666,55 @@ test "principal_axis matches numpy on 100,000 points around UTM coordinates" {
     assert close_rel(p.min_projection, -100.0831571175151)
     assert close_rel(p.max_projection, 99.93135990467282)
 }
+
+test "Points.nearest matches SciPy cKDTree on random points" {
+    let points: Vec<f64> = [37.9375f64, 97.5874, 5.4849, 72.786, 34.1115, 22.9152, 65.4871, 22.05, 83.3404, 0.9048, 51.676, 85.3246, 37.9732, 43.3262, 29.3546, 55.4606, 4.7937, 57.9757, 1.8815, 29.6088, 91.2106, 77.5041, 34.2189, 23.3036, 42.3889, 27.412, 64.8723, 60.0201, 88.122, 43.8181, 28.0165, 85.3626, 28.6894, 99.4034, 3.4648, 23.7154, 47.4763, 31.6717, 17.2328, 37.8165, 12.8811, 51.3258, 12.3802, 33.4488, 42.393, 70.2354, 17.3017, 30.0591]
+    let index = vector.Points.build(points)?
+    let queries: Vec<f64> = [32.8665f64, 9.1946, 68.5879, 41.3161, 45.7112, 88.1755, 76.6961, 71.8292, 41.5618, 31.8476, 49.8619, 75.922, 49.8047, 47.9863, 26.4087, -6.876, 84.0999, 93.169, 53.5967, 5.6866, 80.3499, 116.6212, 14.3533, 94.0443]
+    let want_dist: Vec<f64> = [13.776969527439624f64, 19.069486080122875, 6.6110868887044605, 15.584453800502597, 4.512055160345451, 9.387325858304907, 12.716167829185016, 30.770907124750156, 17.203230699493627, 20.227270496040735, 40.59682643877475, 15.305022574958846]
+    let want_idx: Vec<u64> = [2u64, 13, 5, 10, 12, 22, 6, 2, 10, 3, 10, 16]
+    for q in 0..want_dist.len() {
+        let hit = index.nearest(queries[q * 2], queries[q * 2 + 1])
+        assert (hit.distance - want_dist[q]).abs() <= 1e-9
+        assert hit.point == want_idx[q]
+    }
+}
+
+test "Points.nearest matches SciPy cKDTree distances on grid cell ties" {
+    let points: Vec<f64> = [0.0f64, 0.0, 10.0, 0.0, 20.0, 0.0, 30.0, 0.0, 0.0, 10.0, 10.0, 10.0, 20.0, 10.0, 30.0, 10.0, 0.0, 20.0, 10.0, 20.0, 20.0, 20.0, 30.0, 20.0, 0.0, 30.0, 10.0, 30.0, 20.0, 30.0, 30.0, 30.0, 0.0, 40.0, 10.0, 40.0, 20.0, 40.0, 30.0, 40.0]
+    let index = vector.Points.build(points)?
+    let queries: Vec<f64> = [5.0f64, 5.0, 5.0, 0.0, 0.0, 5.0, 15.0, 5.0, 10.0, 10.0, 25.0, 35.0, -5.0, -5.0, 35.0, 45.0, 20.0, 20.0, 17.0, 33.0]
+    let want_dist: Vec<f64> = [7.0710678118654755f64, 5.0, 5.0, 7.0710678118654755, 0.0, 7.0710678118654755, 7.0710678118654755, 7.0710678118654755, 0.0, 4.242640687119285]
+    let want_idx: Vec<u64> = [0u64, 0, 0, 1, 5, 14, 0, 19, 10, 14]
+    for q in 0..want_dist.len() {
+        let hit = index.nearest(queries[q * 2], queries[q * 2 + 1])
+        assert (hit.distance - want_dist[q]).abs() <= 1e-9
+        assert hit.point == want_idx[q]
+    }
+}
+
+test "Points.nearest matches SciPy cKDTree distances on duplicates" {
+    let points: Vec<f64> = [1.0f64, 1.0, 1.0, 1.0, 3.0, 3.0, 1.0, 1.0, 3.0, 3.0, -2.0, 4.0, 3.0, 3.0, 1.0, 1.0, 6.0, -1.0, 1.0, 1.0]
+    let index = vector.Points.build(points)?
+    let queries: Vec<f64> = [1.0f64, 1.0, 3.0, 3.0, 2.0, 2.0, 0.0, 0.0, 2.5, 3.0, 6.0, -1.0, -1.0, 4.5]
+    let want_dist: Vec<f64> = [0.0f64, 0.0, 1.4142135623730951, 1.4142135623730951, 0.5, 0.0, 1.118033988749895]
+    let want_idx: Vec<u64> = [0u64, 2, 0, 0, 2, 8, 5]
+    for q in 0..want_dist.len() {
+        let hit = index.nearest(queries[q * 2], queries[q * 2 + 1])
+        assert (hit.distance - want_dist[q]).abs() <= 1e-9
+        assert hit.point == want_idx[q]
+    }
+}
+
+test "Points.nearest matches SciPy cKDTree on all equal points" {
+    let points: Vec<f64> = [2.5f64, -1.25, 2.5, -1.25, 2.5, -1.25, 2.5, -1.25, 2.5, -1.25, 2.5, -1.25, 2.5, -1.25, 2.5, -1.25]
+    let index = vector.Points.build(points)?
+    let queries: Vec<f64> = [0.0f64, 0.0, 2.5, -1.25, 9.0, 4.0]
+    let want_dist: Vec<f64> = [2.7950849718747373f64, 0.0, 8.355387483534201]
+    let want_idx: Vec<u64> = [0u64, 0, 0]
+    for q in 0..want_dist.len() {
+        let hit = index.nearest(queries[q * 2], queries[q * 2 + 1])
+        assert (hit.distance - want_dist[q]).abs() <= 1e-9
+        assert hit.point == want_idx[q]
+    }
+}
