@@ -483,6 +483,113 @@ pub fn x_polygon_locate_batch(
         | polygon.BadInput.BadRings { .. }
         | polygon.BadInput.ShortRing { .. }
         | polygon.BadInput.BadPolygons { .. }
+        | polygon.BadInput.NoScanLines {}
+        => 0xffff_ffffu32
+    }
+}
+
+/// Batch line coverage: many flat polylines against one set of polygons, built and validated
+/// once. `lines` is flat `[x, y]` pairs and `starts` gives the first vertex of each line (strictly
+/// increasing, starting at 0); a one-vertex line measures 0. Writes `covered[i]` and `total[i]`
+/// lengths for line `i`. Returns 0 on success and `0xffff_ffff` for malformed polygon input,
+/// odd or non-finite lines, invalid line starts, or output buffers shorter than the line count.
+@export("geo_polygon_covered_length_batch")
+pub fn x_polygon_covered_length_batch(
+    lines: [f64],
+    starts: [u64],
+    coords: [f64],
+    rings: [u64],
+    polygons: [u64],
+    mut covered: [f64],
+    mut total: [f64],
+) -> u32 {
+    if lines.len() % 2 != 0 { return 0xffff_ffffu32 }
+    let verts = lines.len() / 2
+    let n = starts.len()
+    if n == 0 && verts != 0 { return 0xffff_ffffu32 }
+    if covered.len() < n || total.len() < n { return 0xffff_ffffu32 }
+    for i in 0..n {
+        let s = starts[i]
+        if i == 0 {
+            if s != 0 { return 0xffff_ffffu32 }
+        } else if s <= starts[i - 1] {
+            return 0xffff_ffffu32
+        }
+        if s >= verts { return 0xffff_ffffu32 }
+    }
+    for i in 0..lines.len() {
+        if !lines[i].is_finite() { return 0xffff_ffffu32 }
+    }
+    try {
+        let ps = polygon.Polygons.build(coords, rings, polygons)?
+        for i in 0..n {
+            let s = starts[i]
+            let e = if i + 1 < n { starts[i + 1] } else { verts }
+            let got = ps.covered_length(lines[s * 2..e * 2])?
+            covered[i] = got.0
+            total[i] = got.1
+        }
+        0u32
+    } catch {
+        polygon.BadInput.OddCoordinates { .. }
+        | polygon.BadInput.NonFinite {}
+        | polygon.BadInput.NoRings {}
+        | polygon.BadInput.NoPolygons {}
+        | polygon.BadInput.BadRings { .. }
+        | polygon.BadInput.ShortRing { .. }
+        | polygon.BadInput.BadPolygons { .. }
+        | polygon.BadInput.NoScanLines {}
+        => 0xffff_ffffu32
+    }
+}
+
+/// Batch polygon area coverage: many polygons with holes in `coords`/`rings`/`polygons` (same
+/// layout as `Polygons.build`, one entry in `polygons` per measured feature) against one set of
+/// covering polygons. Validation and both indexes are built once. For each feature, writes its
+/// covered and total area using `scan_lines` horizontal slabs to `covered[i]` and `total[i]`.
+/// Returns 0 on success and `0xffff_ffff` for malformed coordinates, rings or polygons, zero
+/// scan lines, or output buffers shorter than the feature count.
+@export("geo_polygon_covered_area_batch")
+pub fn x_polygon_covered_area_batch(
+    coords: [f64],
+    rings: [u64],
+    polygons: [u64],
+    cover_coords: [f64],
+    cover_rings: [u64],
+    cover_polygons: [u64],
+    scan_lines: u32,
+    mut covered: [f64],
+    mut total: [f64],
+) -> u32 {
+    if scan_lines == 0 { return 0xffff_ffffu32 }
+    let n = polygons.len()
+    if covered.len() < n || total.len() < n { return 0xffff_ffffu32 }
+    try {
+        let cover = polygon.Polygons.build(cover_coords, cover_rings, cover_polygons)?
+        let _ = polygon.Polygons.build(coords, rings, polygons)?
+        let verts = coords.len() / 2
+        for pi in 0..n {
+            let rs = polygons[pi]
+            let re = if pi + 1 < n { polygons[pi + 1] } else { rings.len() }
+            let v0 = rings[rs]
+            let v1 = if pi + 1 < n { rings[polygons[pi + 1]] } else { verts }
+            let feature = coords[v0 * 2..v1 * 2]
+            let feature_rings: Vec<u64> = Vec.with_capacity(re - rs)
+            for ri in rs..re { feature_rings.push(rings[ri] - v0) }
+            let got = cover.covered_area(feature, feature_rings, scan_lines.to_u64())?
+            covered[pi] = got.0
+            total[pi] = got.1
+        }
+        0u32
+    } catch {
+        polygon.BadInput.OddCoordinates { .. }
+        | polygon.BadInput.NonFinite {}
+        | polygon.BadInput.NoRings {}
+        | polygon.BadInput.NoPolygons {}
+        | polygon.BadInput.BadRings { .. }
+        | polygon.BadInput.ShortRing { .. }
+        | polygon.BadInput.BadPolygons { .. }
+        | polygon.BadInput.NoScanLines {}
         => 0xffff_ffffu32
     }
 }
@@ -703,6 +810,8 @@ pub fn root(flag: u32) -> u32 {
         let pi: [u32; 1] = [0u32]
         let _ = x_polygon_locate_batch(q, q, st, st, mut pl, mut pi)
         let _ = x_nearest_point_batch(q, q, mut qd, mut u)
+        let _ = x_polygon_covered_length_batch(q, st, q, st, st, mut qd, mut d)
+        let _ = x_polygon_covered_area_batch(q, st, st, q, st, st, 1, mut qd, mut d)
         let _ = x_simplify(q, 0.0, mut d)
         let _ = x_min_rotated_rect(q, mut d)
         let oc: [i64; 1] = [0i64]
