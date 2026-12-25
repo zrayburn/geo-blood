@@ -18,7 +18,7 @@ test "raster kernels accept empty grids and return at once" {
         false
     } catch {
         raster.BadShape.Length { buffer, got, want } => buffer == "mask" && got == 1 && want == 0,
-        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => false,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => false,
     }
     assert bad
 }
@@ -32,7 +32,7 @@ test "raster kernels refuse wrong buffer sizes" {
         false
     } catch {
         raster.BadShape.Length { buffer, got, want } => buffer == "mask" && got == 2 && want == 4,
-        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => false,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => false,
     }
     assert bad
 
@@ -43,7 +43,7 @@ test "raster kernels refuse wrong buffer sizes" {
         false
     } catch {
         raster.BadShape.Length { buffer, got, want } => buffer == "dist" && got == 3 && want == 4,
-        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => false,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => false,
     }
     assert bad
 
@@ -54,7 +54,7 @@ test "raster kernels refuse wrong buffer sizes" {
         false
     } catch {
         raster.BadShape.Length { buffer, got, want } => buffer == "idx" && got == 5 && want == 4,
-        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => false,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => false,
     }
     assert bad
 
@@ -64,7 +64,7 @@ test "raster kernels refuse wrong buffer sizes" {
         false
     } catch {
         raster.BadShape.Length { buffer, got, want } => buffer == "out" && got == 3 && want == 4,
-        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => false,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => false,
     }
     assert bad
 
@@ -74,7 +74,7 @@ test "raster kernels refuse wrong buffer sizes" {
         false
     } catch {
         raster.BadShape.Length { buffer, got, want } => buffer == "mask" && got == 2 && want == 4,
-        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => false,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => false,
     }
     assert bad
 
@@ -84,7 +84,7 @@ test "raster kernels refuse wrong buffer sizes" {
         false
     } catch {
         raster.BadShape.Length { buffer, got, want } => buffer == "z" && got == 3 && want == 4,
-        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => false,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => false,
     }
     assert bad
 
@@ -95,7 +95,7 @@ test "raster kernels refuse wrong buffer sizes" {
         false
     } catch {
         raster.BadShape.Length { buffer, got, want } => buffer == "out" && got == 5 && want == 4,
-        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => false,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => false,
     }
     assert bad
 }
@@ -108,7 +108,7 @@ test "uniform_filter refuses zero filter sizes" {
         false
     } catch {
         raster.BadShape.FilterSizeZero => true,
-        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => false,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => false,
     }
     assert bad
     let bad = try {
@@ -116,7 +116,7 @@ test "uniform_filter refuses zero filter sizes" {
         false
     } catch {
         raster.BadShape.FilterSizeZero => true,
-        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => false,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => false,
     }
     assert bad
 }
@@ -129,7 +129,7 @@ test "uniform_filter refuses huge filter sizes without trapping" {
         false
     } catch {
         raster.BadShape.FilterTooLarge => true,
-        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => false,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => false,
     }
     assert bad
     let bad = try {
@@ -137,7 +137,7 @@ test "uniform_filter refuses huge filter sizes without trapping" {
         false
     } catch {
         raster.BadShape.FilterTooLarge => true,
-        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => false,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => false,
     }
     assert bad
     let bad = try {
@@ -145,7 +145,7 @@ test "uniform_filter refuses huge filter sizes without trapping" {
         false
     } catch {
         raster.BadShape.FilterTooLarge => true,
-        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => false,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => false,
     }
     assert bad
 }
@@ -161,7 +161,7 @@ test "raster kernels refuse shape overflow and u32 overflow" {
         false
     } catch {
         raster.BadShape.GridOverflow => true,
-        raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => false,
+        raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => false,
     }
     assert bad
 
@@ -170,7 +170,7 @@ test "raster kernels refuse shape overflow and u32 overflow" {
         false
     } catch {
         raster.BadShape.GridOverflow => true,
-        raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => false,
+        raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => false,
     }
     assert bad
 
@@ -179,7 +179,7 @@ test "raster kernels refuse shape overflow and u32 overflow" {
         false
     } catch {
         raster.BadShape.GridOverflow => true,
-        raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => false,
+        raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => false,
     }
     assert bad
 
@@ -188,7 +188,7 @@ test "raster kernels refuse shape overflow and u32 overflow" {
         false
     } catch {
         raster.BadShape.GridTooLarge => true,
-        raster.BadShape.GridOverflow | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => false,
+        raster.BadShape.GridOverflow | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => false,
     }
     assert bad
 
@@ -197,7 +197,7 @@ test "raster kernels refuse shape overflow and u32 overflow" {
         false
     } catch {
         raster.BadShape.GridTooLarge => true,
-        raster.BadShape.GridOverflow | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => false,
+        raster.BadShape.GridOverflow | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => false,
     }
     assert bad
 
@@ -206,7 +206,7 @@ test "raster kernels refuse shape overflow and u32 overflow" {
         false
     } catch {
         raster.BadShape.GridTooLarge => true,
-        raster.BadShape.GridOverflow | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => false,
+        raster.BadShape.GridOverflow | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => false,
     }
     assert bad
 }
@@ -280,7 +280,7 @@ test "gaussian_filter refuses bad buffers, sigmas and huge kernels" {
         false
     } catch {
         raster.BadShape.Length { buffer, got, want } => buffer == "z" && got == 5 && want == 6,
-        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => false,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => false,
     }
     assert bad
     let short_out: Vec<f64> = Vec.filled(5, 0.0f64)
@@ -289,7 +289,7 @@ test "gaussian_filter refuses bad buffers, sigmas and huge kernels" {
         false
     } catch {
         raster.BadShape.Length { buffer, got, want } => buffer == "out" && got == 5 && want == 6,
-        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => false,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => false,
     }
     assert bad
     let one: Vec<f64> = [1.0]
@@ -299,7 +299,7 @@ test "gaussian_filter refuses bad buffers, sigmas and huge kernels" {
         false
     } catch {
         raster.BadShape.SigmaInvalid { axis, sigma } => axis == "sigma_y" && sigma == -0.1,
-        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => false,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => false,
     }
     assert bad
     let bad = try {
@@ -307,7 +307,7 @@ test "gaussian_filter refuses bad buffers, sigmas and huge kernels" {
         false
     } catch {
         raster.BadShape.SigmaInvalid { axis, sigma } => axis == "sigma_x" && sigma.is_nan(),
-        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => false,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => false,
     }
     assert bad
     let bad = try {
@@ -315,7 +315,7 @@ test "gaussian_filter refuses bad buffers, sigmas and huge kernels" {
         false
     } catch {
         raster.BadShape.SigmaInvalid { axis, sigma } => axis == "sigma_y" && sigma == std.f64.INFINITY,
-        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => false,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => false,
     }
     assert bad
     let bad = try {
@@ -323,7 +323,7 @@ test "gaussian_filter refuses bad buffers, sigmas and huge kernels" {
         false
     } catch {
         raster.BadShape.FilterTooLarge => true,
-        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => false,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => false,
     }
     assert bad
     let empty_z: Vec<f64> = []
@@ -333,7 +333,7 @@ test "gaussian_filter refuses bad buffers, sigmas and huge kernels" {
         false
     } catch {
         raster.BadShape.GridOverflow => true,
-        raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => false,
+        raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => false,
     }
     assert bad
     let bad = try {
@@ -341,7 +341,7 @@ test "gaussian_filter refuses bad buffers, sigmas and huge kernels" {
         false
     } catch {
         raster.BadShape.GridTooLarge => true,
-        raster.BadShape.GridOverflow | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => false,
+        raster.BadShape.GridOverflow | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => false,
     }
     assert bad
 }
@@ -382,7 +382,7 @@ test "bilinear refuses bad buffers and shapes" {
         false
     } catch {
         raster.BadShape.Length { buffer, got, want } => buffer == "z" && got == 5 && want == 6,
-        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => false,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => false,
     }
     assert bad
     let stray: Vec<f64> = [1.0]
@@ -391,7 +391,7 @@ test "bilinear refuses bad buffers and shapes" {
         false
     } catch {
         raster.BadShape.Length { buffer, got, want } => buffer == "z" && got == 1 && want == 0,
-        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => false,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => false,
     }
     assert bad
     let empty: Vec<f64> = []
@@ -400,7 +400,7 @@ test "bilinear refuses bad buffers and shapes" {
         false
     } catch {
         raster.BadShape.GridOverflow => true,
-        raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => false,
+        raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => false,
     }
     assert bad
     let bad = try {
@@ -408,7 +408,7 @@ test "bilinear refuses bad buffers and shapes" {
         false
     } catch {
         raster.BadShape.GridTooLarge => true,
-        raster.BadShape.GridOverflow | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => false,
+        raster.BadShape.GridOverflow | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => false,
     }
     assert bad
 }
@@ -446,7 +446,7 @@ test "percentile refuses invalid q, empty values and mismatched out" {
             false
         } catch {
             raster.BadShape.PercentileInvalid { q } => if bad_q.is_nan() { q.is_nan() } else { q == bad_q },
-            raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.EmptyValues => false,
+            raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => false,
         }
         assert bad
     }
@@ -455,7 +455,7 @@ test "percentile refuses invalid q, empty values and mismatched out" {
         raster.percentile(empty, 50.0)?
         false
     } catch {
-        raster.BadShape.EmptyValues => true,
+        raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => true,
         raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } => false,
     }
     assert bad
@@ -466,7 +466,7 @@ test "percentile refuses invalid q, empty values and mismatched out" {
         false
     } catch {
         raster.BadShape.Length { buffer, got, want } => buffer == "out" && got == 2 && want == 3,
-        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => false,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => false,
     }
     assert bad
     let q_bad: Vec<f64> = [50.0, 150.0]
@@ -476,7 +476,7 @@ test "percentile refuses invalid q, empty values and mismatched out" {
         false
     } catch {
         raster.BadShape.PercentileInvalid { q } => q == 150.0,
-        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.EmptyValues => false,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => false,
     }
     assert bad
     assert out_keep[0] == 7.0 && out_keep[1] == 8.0
@@ -486,7 +486,7 @@ test "percentile refuses invalid q, empty values and mismatched out" {
         raster.percentiles(empty, q1, mut out1)?
         false
     } catch {
-        raster.BadShape.EmptyValues => true,
+        raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => true,
         raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } => false,
     }
     assert bad
@@ -588,5 +588,228 @@ test "percentiles propagate NaN across sizes and keep the input" {
         }
         assert vals[n / 2].is_nan()
         if n > 1 { assert vals[0] == 1.5 }
+    }
+}
+
+test "label_regions reports counts and bounds with gaps, borders and single cells" {
+    let labels: Vec<i32> = [
+        1i32, 1, 0, 0, 4,
+        0, 1, 0, 0, 4,
+        0, 0, 0, 6, 0,
+        0, 2, 0, 0, 0,
+    ]
+    let regions: Vec<raster.Region> = Vec.filled(7, raster.Region { cells: 99, first_row: 9, end_row: 9, first_col: 9, end_col: 9 })
+    raster.label_regions(labels, 4, 5, 7, mut regions)?
+    assert regions[0].cells == 3 && regions[0].first_row == 0 && regions[0].end_row == 2
+    assert regions[0].first_col == 0 && regions[0].end_col == 2
+    assert regions[1].cells == 1 && regions[1].first_row == 3 && regions[1].end_row == 4
+    assert regions[1].first_col == 1 && regions[1].end_col == 2
+    assert regions[2] == raster.Region.empty()
+    assert regions[3].cells == 2 && regions[3].first_row == 0 && regions[3].end_row == 2
+    assert regions[3].first_col == 4 && regions[3].end_col == 5
+    assert regions[4] == raster.Region.empty()
+    assert regions[5].cells == 1 && regions[5].first_row == 2 && regions[5].end_row == 3
+    assert regions[5].first_col == 3 && regions[5].end_col == 4
+    assert regions[6] == raster.Region.empty()
+}
+
+test "label_sum adds per label, ignores background and isolates NaN" {
+    let labels: Vec<i32> = [
+        1i32, 1, 0, 0, 4,
+        0, 1, 0, 0, 4,
+        0, 0, 0, 6, 0,
+        0, 2, 0, 0, 0,
+    ]
+    let values: Vec<f64> = [
+        1.5f64, 2.5, 1000.0, 1000.0, 4.0,
+        3.0, -1.0, 1000.0, 1000.0, 5.0,
+        1000.0, 1000.0, 1000.0, 7.0, 1000.0,
+        1000.0, 11.0, 1000.0, 1000.0, 1000.0,
+    ]
+    let sums: Vec<f64> = Vec.filled(7, 99.0f64)
+    raster.label_sum(labels, values, 4, 5, 7, mut sums)?
+    assert sums[0] == 3.0
+    assert sums[1] == 11.0
+    assert sums[2] == 0.0
+    assert sums[3] == 9.0
+    assert sums[4] == 0.0
+    assert sums[5] == 7.0
+    assert sums[6] == 0.0
+
+    let with_nan: Vec<f64> = [
+        1.0f64, 2.0, 1000.0, 1000.0, std.f64.NAN,
+        3.0, 4.0, 1000.0, 1000.0, 5.0,
+        1000.0, 1000.0, 1000.0, 7.0, 1000.0,
+        1000.0, 11.0, 1000.0, 1000.0, 1000.0,
+    ]
+    raster.label_sum(labels, with_nan, 4, 5, 7, mut sums)?
+    assert sums[0] == 7.0
+    assert sums[1] == 11.0
+    assert sums[2] == 0.0
+    assert sums[3].is_nan()
+    assert sums[4] == 0.0
+    assert sums[5] == 7.0
+    assert sums[6] == 0.0
+
+    let background: Vec<i32> = [0i32, 0, 0, 0]
+    let ignored: Vec<f64> = [std.f64.NAN, 1.0, 2.0, 3.0]
+    let bg_sums: Vec<f64> = Vec.filled(2, 9.0f64)
+    raster.label_sum(background, ignored, 2, 2, 2, mut bg_sums)?
+    assert bg_sums[0] == 0.0 && bg_sums[1] == 0.0
+}
+
+test "label_regions and label_sum reject labels outside 0..=count and name the cell" {
+    let labels: Vec<i32> = [0i32, 1, 2, 3]
+    let regions: Vec<raster.Region> = Vec.filled(2, raster.Region.empty())
+    let bad = try {
+        raster.label_regions(labels, 2, 2, 2, mut regions)?
+        false
+    } catch {
+        raster.BadShape.LabelOutOfRange { cell, label, count } => cell == 3 && label == 3 && count == 2,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => false,
+    }
+    assert bad
+    let values: Vec<f64> = Vec.filled(4, 1.0f64)
+    let sums: Vec<f64> = Vec.filled(2, 0.0f64)
+    let bad = try {
+        raster.label_sum(labels, values, 2, 2, 2, mut sums)?
+        false
+    } catch {
+        raster.BadShape.LabelOutOfRange { cell, label, count } => cell == 3 && label == 3 && count == 2,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => false,
+    }
+    assert bad
+
+    let negative: Vec<i32> = [0i32, 1, -1, 0]
+    let regions1: Vec<raster.Region> = Vec.filled(1, raster.Region.empty())
+    let sums1: Vec<f64> = Vec.filled(1, 0.0f64)
+    let bad = try {
+        raster.label_regions(negative, 2, 2, 1, mut regions1)?
+        false
+    } catch {
+        raster.BadShape.LabelOutOfRange { cell, label, count } => cell == 2 && label == -1 && count == 1,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => false,
+    }
+    assert bad
+    let bad = try {
+        raster.label_sum(negative, values, 2, 2, 1, mut sums1)?
+        false
+    } catch {
+        raster.BadShape.LabelOutOfRange { cell, label, count } => cell == 2 && label == -1 && count == 1,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => false,
+    }
+    assert bad
+}
+
+test "label_regions and label_sum handle empty grids and refusing bad buffers" {
+    let empty_labels: Vec<i32> = []
+    let empty_values: Vec<f64> = []
+    let regions: Vec<raster.Region> = Vec.filled(2, raster.Region { cells: 9, first_row: 9, end_row: 9, first_col: 9, end_col: 9 })
+    raster.label_regions(empty_labels, 0, 4, 2, mut regions)?
+    assert regions[0] == raster.Region.empty() && regions[1] == raster.Region.empty()
+    let sums: Vec<f64> = Vec.filled(2, 9.0f64)
+    raster.label_sum(empty_labels, empty_values, 4, 0, 2, mut sums)?
+    assert sums[0] == 0.0 && sums[1] == 0.0
+    let no_out: Vec<raster.Region> = []
+    let no_sums: Vec<f64> = []
+    raster.label_regions(empty_labels, 0, 0, 0, mut no_out)?
+    raster.label_sum(empty_labels, empty_values, 0, 0, 0, mut no_sums)?
+
+    let labels: Vec<i32> = [0i32, 1, 0, 2]
+    let short_labels: Vec<i32> = [0i32, 1, 0]
+    let bad = try {
+        raster.label_regions(short_labels, 2, 2, 2, mut regions)?
+        false
+    } catch {
+        raster.BadShape.Length { buffer, got, want } => buffer == "labels" && got == 3 && want == 4,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => false,
+    }
+    assert bad
+    let short_out: Vec<raster.Region> = Vec.filled(1, raster.Region.empty())
+    let bad = try {
+        raster.label_regions(labels, 2, 2, 2, mut short_out)?
+        false
+    } catch {
+        raster.BadShape.Length { buffer, got, want } => buffer == "out" && got == 1 && want == 2,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => false,
+    }
+    assert bad
+    let values: Vec<f64> = Vec.filled(4, 1.0f64)
+    let short_values: Vec<f64> = Vec.filled(3, 1.0f64)
+    let bad = try {
+        raster.label_sum(labels, short_values, 2, 2, 2, mut sums)?
+        false
+    } catch {
+        raster.BadShape.Length { buffer, got, want } => buffer == "values" && got == 3 && want == 4,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => false,
+    }
+    assert bad
+    let short_sums: Vec<f64> = Vec.filled(1, 0.0f64)
+    let bad = try {
+        raster.label_sum(labels, values, 2, 2, 2, mut short_sums)?
+        false
+    } catch {
+        raster.BadShape.Length { buffer, got, want } => buffer == "out" && got == 1 && want == 2,
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => false,
+    }
+    assert bad
+
+    let no_regions: Vec<raster.Region> = []
+    let no_f: Vec<f64> = []
+    let bad = try {
+        raster.label_regions(empty_labels, std.u64.MAX, 2, 0, mut no_regions)?
+        false
+    } catch {
+        raster.BadShape.GridOverflow => true,
+        raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => false,
+    }
+    assert bad
+    let bad = try {
+        raster.label_sum(empty_labels, empty_values, std.u64.MAX, 2, 0, mut no_f)?
+        false
+    } catch {
+        raster.BadShape.GridOverflow => true,
+        raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => false,
+    }
+    assert bad
+    let bad = try {
+        raster.label_regions(empty_labels, 4294967296u64, 1, 0, mut no_regions)?
+        false
+    } catch {
+        raster.BadShape.GridTooLarge => true,
+        raster.BadShape.GridOverflow | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => false,
+    }
+    assert bad
+    let bad = try {
+        raster.label_sum(empty_labels, empty_values, 4294967296u64, 1, 0, mut no_f)?
+        false
+    } catch {
+        raster.BadShape.GridTooLarge => true,
+        raster.BadShape.GridOverflow | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => false,
+    }
+    assert bad
+}
+
+test "label_regions and label_sum stay linear over thousands of small regions" {
+    let rows: u64 = 64
+    let cols: u64 = 64
+    let count = rows * cols
+    let labels: Vec<i32> = Vec.with_capacity(count)
+    let values: Vec<f64> = Vec.with_capacity(count)
+    for at in 0..count {
+        labels.push((at + 1).to_i32())
+        values.push(at.to_f64() * 0.25)
+    }
+    let regions: Vec<raster.Region> = Vec.filled(count, raster.Region.empty())
+    let sums: Vec<f64> = Vec.filled(count, 0.0f64)
+    assert labels[0] == 1 && labels[count - 1] == 4096
+    raster.label_regions(labels, rows, cols, count, mut regions)?
+    raster.label_sum(labels, values, rows, cols, count, mut sums)?
+    for at in 0..count {
+        let reg = regions[at]
+        assert reg.cells == 1
+        assert reg.first_row == at / cols && reg.end_row == reg.first_row + 1
+        assert reg.first_col == at % cols && reg.end_col == reg.first_col + 1
+        assert sums[at] == at.to_f64() * 0.25
     }
 }

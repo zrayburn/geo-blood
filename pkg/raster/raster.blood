@@ -4,7 +4,8 @@
 // (`numpy/lib/_function_base_impl.py`, `_lerp`/`_get_indexes`/`_get_gamma`),
 // Copyright (c) 2005-2025, NumPy Developers, both BSD-3-Clause.
 // See THIRD-PARTY-NOTICES.md for the licence texts.
-/// Kernels over row-major grids: exact Euclidean distance transform, 8-connected labels, box mean.
+/// Kernels over row-major grids: exact Euclidean distance transform, 8-connected labels, region
+/// sizes/bounds and sums, box mean.
 /// For masks with at least one zero cell, results match SciPy's `ndimage`, ties included.
 namespace raster
 
@@ -40,6 +41,8 @@ pub enum BadShape {
     PercentileInvalid { q: f64 },
     /// `percentile`, or `percentiles` with at least one `q`, was given no values to summarize.
     EmptyValues,
+    /// `labels[cell]` (flat index `cell = row * cols + col`) was `label`, outside `0..=count`.
+    LabelOutOfRange { cell: u64, label: i32, count: u64 },
 }
 
 /// `rows * cols`, refusing overflow and grids larger than a `u32` index can represent.
@@ -201,6 +204,121 @@ pub fn label8(mask: [u8], rows: u64, cols: u64, mut out: [i32]) -> u32 fails { B
         }
     }
     count.to_u32()
+}
+
+/// Bounding box and cell count of one labelled region, from `label_regions`.
+///
+/// Rows and columns are zero-based cell indices with row 0 northmost and column 0 westmost. Ends
+/// are exclusive, like Python slices: the region covers rows `first_row..end_row` and columns
+/// `first_col..end_col`, each clipped to the grid. A label with no cells (a gap in the numbering)
+/// has `cells == 0` and all four bounds `0`, an empty rectangle `0..0` by `0..0`.
+@derive(Copy, Eq, Show)
+pub struct Region {
+    /// Number of cells carrying this region's label.
+    pub cells: u64,
+    /// First row containing the label (0 when `cells == 0`).
+    pub first_row: u64,
+    /// Row one past the last row containing the label (exclusive; 0 when `cells == 0`).
+    pub end_row: u64,
+    /// First column containing the label (0 when `cells == 0`).
+    pub first_col: u64,
+    /// Column one past the last column containing the label (exclusive; 0 when `cells == 0`).
+    pub end_col: u64,
+}
+
+/// An empty region: `cells == 0` and all bounds `0`.
+pub fn Region.empty() -> Region {
+    Region { cells: 0, first_row: 0, end_row: 0, first_col: 0, end_col: 0 }
+}
+
+/// Cell count and bounding box of every label `1..=count` in one pass over `labels`.
+///
+/// `labels`, as written by `label8`, is row-major with the north row first; `0` is background and
+/// is ignored, every other entry must be in `1..=count`. `out` has exactly `count` entries
+/// (`out[k]` describes label `k + 1`) and is fully overwritten; labels absent from the grid get
+/// `Region.empty()` with `cells == 0` and all bounds `0`. Bounds are zero-based half-open row and
+/// column index ranges (`first_row..end_row`, `first_col..end_col`), extending to the grid edges
+/// when a region touches them, and agree with `scipy.ndimage.find_objects` and `np.bincount`.
+/// A label below `0` or above `count` fails with `BadShape.LabelOutOfRange`, naming its flat
+/// cell index `cell = row * cols + col`, value and `count`. All work is `O(rows * cols + count)`
+/// with no rescan per label, including for thousands of small regions.
+///
+/// `labels` and `out` must have exactly `rows * cols` and `count` entries respectively. An empty
+/// grid with empty `labels` is valid: every entry of `out` becomes `Region.empty()`.
+/// Shapes whose `rows * cols` overflows or exceeds `u32.MAX` fail with `BadShape`. On failure
+/// other than a length or shape error, entries already visited may have been written.
+@overflow(wrap)
+pub fn label_regions(labels: [i32], rows: u64, cols: u64, count: u64, mut out: [Region]) fails { BadShape } {
+    let n = shape(rows, cols)?
+    if labels.len() != n { fail BadShape.Length { buffer: "labels", got: labels.len(), want: n } }
+    if out.len() != count { fail BadShape.Length { buffer: "out", got: out.len(), want: count } }
+    for k in 0..count { out[k] = Region.empty() }
+    if n == 0 { return }
+    for at in 0..n {
+        let label = labels[at]
+        if label < 0 || label.to_u64() > count {
+            fail BadShape.LabelOutOfRange { cell: at, label: label, count: count }
+        }
+        if label != 0 {
+            let k = label.to_u64() - 1
+            let r = at / cols
+            let c = at % cols
+            let reg = out[k]
+            if reg.cells == 0 {
+                out[k] = Region {
+                    cells: 1,
+                    first_row: r,
+                    end_row: r + 1,
+                    first_col: c,
+                    end_col: c + 1,
+                }
+            } else {
+                if r < reg.first_row { reg.first_row = r }
+                if r + 1 > reg.end_row { reg.end_row = r + 1 }
+                if c < reg.first_col { reg.first_col = c }
+                if c + 1 > reg.end_col { reg.end_col = c + 1 }
+                reg.cells += 1
+                out[k] = reg
+            }
+        }
+    }
+}
+
+/// Sum a value grid per label `1..=count` in one pass, ignoring background label `0`.
+///
+/// `labels`, as written by `label8`, and `values` are row-major with the north row first, in any
+/// value unit; `0` in `labels` is background and neither its label nor its value contributes.
+/// Every other label must be in `1..=count`. `out` has exactly `count` entries (`out[k]` is the
+/// sum for label `k + 1`) and is fully overwritten with `0.0` before summing; labels absent from
+/// the grid keep `0.0`, matching `scipy.ndimage.sum` (and `np.bincount` for counts). Values in a
+/// label are added in row-major order. A NaN in `values` makes only the sum of the label owning
+/// that cell NaN, leaving every other label's sum unchanged, like SciPy.
+///
+/// A label below `0` or above `count` fails with `BadShape.LabelOutOfRange`, naming its flat cell
+/// index `cell = row * cols + col`, value and `count`. `labels` and `values` must each have
+/// exactly `rows * cols` entries and `out` exactly `count` entries. An empty grid with empty
+/// `labels` and `values` is valid and sets every entry of `out` to `0.0`. Shapes whose
+/// `rows * cols` overflows or exceeds `u32.MAX` fail with `BadShape`. Work is
+/// `O(rows * cols + count)` with no rescan per label. On a label-range failure, entries already
+/// visited may have been written.
+@overflow(wrap)
+pub fn label_sum(labels: [i32], values: [f64], rows: u64, cols: u64, count: u64, mut out: [f64]) fails { BadShape } {
+    let n = shape(rows, cols)?
+    if labels.len() != n { fail BadShape.Length { buffer: "labels", got: labels.len(), want: n } }
+    if values.len() != n { fail BadShape.Length { buffer: "values", got: values.len(), want: n } }
+    if out.len() != count { fail BadShape.Length { buffer: "out", got: out.len(), want: count } }
+    for k in 0..count { out[k] = 0.0 }
+    if n == 0 { return }
+    for at in 0..n {
+        let label = labels[at]
+        if label < 0 || label.to_u64() > count {
+            fail BadShape.LabelOutOfRange { cell: at, label: label, count: count }
+        }
+        if label != 0 {
+            let k = label.to_u64() - 1
+            out[k] = out[k] + values[at]
+        }
+    }
 }
 
 /// One box line for `uniform_filter` with edge clamping, keeping a running sum and dividing once

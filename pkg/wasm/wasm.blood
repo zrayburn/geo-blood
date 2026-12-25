@@ -7,14 +7,56 @@ pub fn x_edt(mask: [u8], rows: u32, cols: u32, sy: f64, sx: f64, mut dist: [f64]
         raster.edt(mask, rows.to_u64(), cols.to_u64(), sy, sx, mut dist, mut idx)?
         0u32
     } catch {
-        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => 1u32
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => 1u32
     }
 }
 
 @export("geo_label8")
 pub fn x_label8(mask: [u8], rows: u32, cols: u32, mut out: [i32]) -> u32 {
     try { raster.label8(mask, rows.to_u64(), cols.to_u64(), mut out)? } catch {
-        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => raster.NONE
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => raster.NONE
+    }
+}
+
+/// Per-label cell counts and bounding boxes for labels `1..=count` from `raster.label_regions`.
+/// `out` must hold 5 values per label (`out.len() == count * 5`), laid out consecutively as
+/// `[cells, first_row, end_row, first_col, end_col]` with rows and columns zero-based and ends
+/// exclusive; missing labels have cells 0 and all bounds 0. Returns 0 on success and 1 for bad
+/// shapes, lengths, output size or a label outside `0..=count` (naming the cell in the typed
+/// error).
+@export("geo_label_regions")
+pub fn x_label_regions(labels: [i32], rows: u32, cols: u32, count: u32, mut out: [u64]) -> u32 {
+    let c = count.to_u64()
+    if out.len() != c * 5 { return 1u32 }
+    let regions: Vec<raster.Region> = Vec.filled(c, raster.Region.empty())
+    try {
+        raster.label_regions(labels, rows.to_u64(), cols.to_u64(), c, mut regions)?
+        for k in 0..c {
+            let reg = regions[k]
+            let at = k * 5
+            out[at] = reg.cells
+            out[at + 1] = reg.first_row
+            out[at + 2] = reg.end_row
+            out[at + 3] = reg.first_col
+            out[at + 4] = reg.end_col
+        }
+        0u32
+    } catch {
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => 1u32
+    }
+}
+
+/// Per-label sums of `values` for labels `1..=count` from `raster.label_sum`. `sums` must hold
+/// `count` entries and is fully overwritten; label 0 is ignored, missing labels get 0.0, and a
+/// NaN value makes only its label's sum NaN. Returns 0 on success and 1 for bad shapes, lengths
+/// or a label outside `0..=count`.
+@export("geo_label_sum")
+pub fn x_label_sum(labels: [i32], values: [f64], rows: u32, cols: u32, count: u32, mut sums: [f64]) -> u32 {
+    try {
+        raster.label_sum(labels, values, rows.to_u64(), cols.to_u64(), count.to_u64(), mut sums)?
+        0u32
+    } catch {
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => 1u32
     }
 }
 
@@ -24,7 +66,7 @@ pub fn x_uniform(z: [f64], rows: u32, cols: u32, size_y: u32, size_x: u32, mut o
         raster.uniform_filter(z, rows.to_u64(), cols.to_u64(), size_y.to_u64(), size_x.to_u64(), mut out)?
         0u32
     } catch {
-        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => 1u32
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => 1u32
     }
 }
 
@@ -37,7 +79,7 @@ pub fn x_gaussian(z: [f64], rows: u32, cols: u32, sigma_y: f64, sigma_x: f64, bo
         raster.gaussian_filter(z, rows.to_u64(), cols.to_u64(), sigma_y, sigma_x, b, mut out)?
         0u32
     } catch {
-        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => 1u32
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => 1u32
     }
 }
 
@@ -48,7 +90,7 @@ pub fn x_bilinear(z: [f64], rows: u32, cols: u32, row: f64, col: f64, mut out: [
         out[0] = raster.bilinear(z, rows.to_u64(), cols.to_u64(), row, col)?
         0u32
     } catch {
-        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => 1u32
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => 1u32
     }
 }
 
@@ -58,7 +100,7 @@ pub fn x_percentiles(values: [f64], qs: [f64], mut out: [f64]) -> u32 {
         raster.percentiles(values, qs, mut out)?
         0u32
     } catch {
-        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues => 1u32
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => 1u32
     }
 }
 
@@ -488,6 +530,9 @@ pub fn root(flag: u32) -> u32 {
         let o: [f64; 1] = [0.0f64]
         let _ = x_edt(b, 1, 1, 1.0, 1.0, mut z, mut u)
         let _ = x_label8(b, 1, 1, mut s)
+        let reg5: [u64; 5] = [0u64; 5]
+        let _ = x_label_regions(s, 1, 1, 1, mut reg5)
+        let _ = x_label_sum(s, z, 1, 1, 1, mut o)
         let _ = x_uniform(z, 1, 1, 1, 1, mut o)
         let _ = x_gaussian(z, 1, 1, 1.0, 1.0, 0, mut o)
         let _ = x_bilinear(z, 1, 1, 0.0, 0.0, mut o)

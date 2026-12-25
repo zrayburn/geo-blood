@@ -81,3 +81,53 @@ test "geo_nearest_line_batch rejects malformed input" {
     let empty_near: Vec<f64> = []
     assert wasm.x_nearest_line_batch(empty_points, coords, starts, mut empty_dist, mut empty_idx, mut empty_near) == 0
 }
+
+test "geo_label_regions writes packed cell counts and bounds" {
+    let labels: Vec<i32> = [1i32, 1, 0, 4, 0, 0, 2, 0]
+    let out: Vec<u64> = Vec.filled(20, 9u64)
+    assert wasm.x_label_regions(labels, 2, 4, 4, mut out) == 0
+    assert out[0] == 2 && out[1] == 0 && out[2] == 1 && out[3] == 0 && out[4] == 2
+    assert out[5] == 1 && out[6] == 1 && out[7] == 2 && out[8] == 2 && out[9] == 3
+    assert out[10] == 0 && out[11] == 0 && out[12] == 0 && out[13] == 0 && out[14] == 0
+    assert out[15] == 1 && out[16] == 0 && out[17] == 1 && out[18] == 3 && out[19] == 4
+}
+
+test "geo_label_sum writes per-label sums and isolates NaN" {
+    let labels: Vec<i32> = [1i32, 1, 0, 4, 0, 0, 2, 0]
+    let values: Vec<f64> = [1.0f64, 2.0, 100.0, 3.0, 100.0, 100.0, 4.0, 100.0]
+    let sums: Vec<f64> = Vec.filled(4, 9.0f64)
+    assert wasm.x_label_sum(labels, values, 2, 4, 4, mut sums) == 0
+    assert sums[0] == 3.0 && sums[1] == 4.0 && sums[2] == 0.0 && sums[3] == 3.0
+    let with_nan: Vec<f64> = [1.0f64, 2.0, 100.0, 3.0, 100.0, 100.0, std.f64.NAN, 100.0]
+    assert wasm.x_label_sum(labels, with_nan, 2, 4, 4, mut sums) == 0
+    assert sums[0] == 3.0 && sums[1].is_nan() && sums[2] == 0.0 && sums[3] == 3.0
+}
+
+test "geo_label_regions and geo_label_sum reject bad input" {
+    let labels: Vec<i32> = [1i32, 2, 3, 0]
+    let values: Vec<f64> = Vec.filled(4, 1.0f64)
+    let regions: Vec<u64> = Vec.filled(10, 0u64)
+    let sums: Vec<f64> = Vec.filled(2, 0.0f64)
+    // Label 3 is above count 2.
+    assert wasm.x_label_regions(labels, 2, 2, 2, mut regions) == 1
+    assert wasm.x_label_sum(labels, values, 2, 2, 2, mut sums) == 1
+    // Output slices must match count and count * 5.
+    let short_regions: Vec<u64> = Vec.filled(5, 0u64)
+    assert wasm.x_label_regions(labels, 2, 2, 2, mut short_regions) == 1
+    let short_sums: Vec<f64> = Vec.filled(1, 0.0f64)
+    assert wasm.x_label_sum(labels, values, 2, 2, 2, mut short_sums) == 1
+    // Buffer lengths and shapes are checked too.
+    let short_labels: Vec<i32> = [0i32, 1]
+    assert wasm.x_label_regions(short_labels, 2, 2, 1, mut regions) == 1
+    assert wasm.x_label_sum(short_labels, values, 2, 2, 1, mut sums) == 1
+    let short_values: Vec<f64> = [1.0f64]
+    assert wasm.x_label_sum(labels, short_values, 2, 2, 2, mut sums) == 1
+    let empty_labels: Vec<i32> = []
+    let empty_values: Vec<f64> = []
+    let empty_regions: Vec<u64> = []
+    let empty_sums: Vec<f64> = []
+    assert wasm.x_label_regions(empty_labels, 0, 3, 0, mut empty_regions) == 0
+    assert wasm.x_label_sum(empty_labels, empty_values, 0, 3, 0, mut empty_sums) == 0
+    assert wasm.x_label_regions(empty_labels, 4294967295, 4294967295, 0, mut empty_regions) == 1
+    assert wasm.x_label_sum(empty_labels, empty_values, 4294967295, 4294967295, 0, mut empty_sums) == 1
+}

@@ -1176,6 +1176,155 @@ open_probes = (
 )
 record_locate("locate closes unclosed rings like Shapely", [open_poly], open_probes, open_rings=True)
 
+# Labelled-region sizes, bounds and sums use their own RNG and explicit fixtures so earlier
+# packages' recorded values do not move.
+lrng = np.random.default_rng(20261227)
+
+
+def label_region_arrays(labels, count):
+    labels = np.asarray(labels, dtype=np.int32)
+    counts = np.bincount(labels.ravel(), minlength=count + 1)
+    objects = ndimage.find_objects(labels, max_label=count)
+    assert len(objects) == count
+    cells = []
+    first_row = []
+    end_row = []
+    first_col = []
+    end_col = []
+    for k in range(count):
+        obj = objects[k]
+        present = int(counts[k + 1])
+        if obj is None:
+            assert present == 0
+            cells.append(0)
+            first_row.append(0)
+            end_row.append(0)
+            first_col.append(0)
+            end_col.append(0)
+        else:
+            assert present > 0
+            sr, sc = obj
+            cells.append(present)
+            first_row.append(int(sr.start))
+            end_row.append(int(sr.stop))
+            first_col.append(int(sc.start))
+            end_col.append(int(sc.stop))
+    return cells, first_row, end_row, first_col, end_col
+
+
+def region_assertions(count, cells, first_row, end_row, first_col, end_col):
+    return [
+        f"let want_cells: Vec<u64> = {lit(cells, 'u64')}",
+        f"let want_first_row: Vec<u64> = {lit(first_row, 'u64')}",
+        f"let want_end_row: Vec<u64> = {lit(end_row, 'u64')}",
+        f"let want_first_col: Vec<u64> = {lit(first_col, 'u64')}",
+        f"let want_end_col: Vec<u64> = {lit(end_col, 'u64')}",
+        "for i in 0..out.len() {",
+        "    assert out[i].cells == want_cells[i]",
+        "    assert out[i].first_row == want_first_row[i]",
+        "    assert out[i].end_row == want_end_row[i]",
+        "    assert out[i].first_col == want_first_col[i]",
+        "    assert out[i].end_col == want_end_col[i]",
+        "}",
+    ]
+
+
+def sum_assertions(count, sums):
+    return [
+        f"let want: Vec<f64> = {lit(sums, 'f64')}",
+        "for i in 0..want.len() {",
+        "    if want[i].is_nan() {",
+        "        assert out[i].is_nan()",
+        "    } else {",
+        "        assert (out[i] - want[i]).abs() <= 1e-12",
+        "    }",
+        "}",
+    ]
+
+
+def record_label_regions(title, labels, count):
+    labels = np.asarray(labels, dtype=np.int32)
+    rows, cols = labels.shape
+    arrays = label_region_arrays(labels, count)
+    case("raster", title, [
+        f"let labels: Vec<i32> = {lit(labels, 'i32')}",
+        f"let out: Vec<raster.Region> = Vec.filled({count}, raster.Region.empty())",
+        f"raster.label_regions(labels, {rows}, {cols}, {count}, mut out)?",
+        *region_assertions(count, *arrays),
+    ])
+
+
+def record_label_sums(title, labels, values, count):
+    labels = np.asarray(labels, dtype=np.int32)
+    values = np.asarray(values, dtype=np.float64)
+    rows, cols = labels.shape
+    assert values.shape == labels.shape
+    sums = np.atleast_1d(ndimage.sum(values, labels, index=np.arange(1, count + 1)))
+    assert sums.shape == (count,)
+    case("raster", title, [
+        f"let labels: Vec<i32> = {lit(labels, 'i32')}",
+        f"let values: Vec<f64> = {lit(values, 'f64')}",
+        f"let out: Vec<f64> = Vec.filled({count}, 0.0f64)",
+        f"raster.label_sum(labels, values, {rows}, {cols}, {count}, mut out)?",
+        *sum_assertions(count, sums),
+    ])
+
+
+gap_labels = np.array([
+    [1, 1, 0, 0, 4],
+    [0, 1, 0, 0, 4],
+    [0, 0, 0, 6, 0],
+    [0, 2, 0, 0, 0],
+], dtype=np.int32)
+gap_values = np.array([
+    [1.5, 2.5, 1000.0, 1000.0, np.nan],
+    [3.0, -1.0, 1000.0, 1000.0, 5.0],
+    [1000.0, 1000.0, 1000.0, 7.0, 1000.0],
+    [1000.0, 11.0, 1000.0, 1000.0, 1000.0],
+], dtype=np.float64)
+gap_count = 7
+gap_sums = np.atleast_1d(ndimage.sum(gap_values, gap_labels, index=np.arange(1, gap_count + 1)))
+assert np.isnan(gap_sums[3]) and not np.isnan(gap_sums[0])
+record_label_regions(
+    "label_regions matches scipy with gaps, border regions and one-cell regions",
+    gap_labels, gap_count)
+record_label_sums(
+    "label_sum matches scipy with gaps, border regions and one-cell regions",
+    gap_labels, gap_values, gap_count)
+
+label8_mask = (lrng.random((9, 11)) < 0.38).astype(np.uint8)
+label8_labels, label8_count = ndimage.label(label8_mask, structure=np.ones((3, 3)))
+assert label8_count > 4
+label8_values = np.round(lrng.normal(size=(9, 11)) * 20.0, 3)
+label8_sums = np.atleast_1d(
+    ndimage.sum(label8_values, label8_labels, index=np.arange(1, label8_count + 1)))
+label8_regions = label_region_arrays(label8_labels, label8_count)
+case("raster", "label_regions match scipy on the output of label8", [
+    f"let mask: Vec<u8> = {lit(label8_mask, 'u8')}",
+    f"let want_labels: Vec<i32> = {lit(label8_labels, 'i32')}",
+    "let labels: Vec<i32> = Vec.filled(99, 0i32)",
+    "let got_count = raster.label8(mask, 9, 11, mut labels)?",
+    f"assert got_count == {label8_count}u32",
+    "assert labels == want_labels",
+    "let count = got_count.to_u64()",
+    "let out: Vec<raster.Region> = Vec.filled(count, raster.Region.empty())",
+    "raster.label_regions(labels, 9, 11, count, mut out)?",
+    *region_assertions(label8_count, *label8_regions),
+])
+case("raster", "label_sum matches scipy on the output of label8", [
+    f"let mask: Vec<u8> = {lit(label8_mask, 'u8')}",
+    f"let want_labels: Vec<i32> = {lit(label8_labels, 'i32')}",
+    f"let values: Vec<f64> = {lit(label8_values, 'f64')}",
+    "let labels: Vec<i32> = Vec.filled(99, 0i32)",
+    "let got_count = raster.label8(mask, 9, 11, mut labels)?",
+    f"assert got_count == {label8_count}u32",
+    "assert labels == want_labels",
+    "let count = got_count.to_u64()",
+    "let out: Vec<f64> = Vec.filled(count, 0.0f64)",
+    "raster.label_sum(labels, values, 9, 11, count, mut out)?",
+    *sum_assertions(label8_count, label8_sums),
+])
+
 out = Path(sys.argv[1])
 for pkg, cases in files.items():
     p = out / "pkg" / pkg
