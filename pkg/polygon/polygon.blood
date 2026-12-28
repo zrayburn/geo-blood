@@ -30,6 +30,11 @@ pub enum BadInput {
     TooSmall,
     /// `covered_area` was given zero scan lines.
     NoScanLines,
+}
+
+/// Why a mask refused its grid or output buffer.
+@derive(Copy, Eq, Show)
+pub enum GridError {
     /// `g.west`, `g.south`, `g.east` or `g.north` or either span is not finite, or the bounds do
     /// not satisfy `west < east` and `south < north`.
     BadGrid,
@@ -41,7 +46,7 @@ pub enum BadInput {
 
 /// A north-up grid of `rows` by `cols` cells. Bounds `west`/`south`/`east`/`north` are in the
 /// same coordinate units as the polygons (for example degrees or metres); they must be finite with
-/// finite spans and `west < east` and `south < north`, otherwise `mask` fails `BadInput.BadGrid`.
+/// finite spans and `west < east` and `south < north`, otherwise a mask fails `GridError.BadGrid`.
 /// Row 0 is the northernmost row; column 0 is the westernmost column; cell centres sit half a cell
 /// in from the edges.
 @derive(Copy)
@@ -766,7 +771,7 @@ priv struct GridInfo {
     fcols: f64,
 }
 
-priv fn validate_grid(g: Grid, out_len: u64) -> GridInfo fails { BadInput } {
+priv fn validate_grid(g: Grid, out_len: u64) -> GridInfo fails { GridError } {
     let span_x = g.east - g.west
     let span_y = g.north - g.south
     if !std.f64.is_finite(g.west) || !std.f64.is_finite(g.south) ||
@@ -845,127 +850,210 @@ priv fn edge_side(ax: f64, ay: f64, bx: f64, by: f64, px: f64, py: f64) -> i32 {
     if right { 1 } else { -1 }
 }
 
+/// Rasterises polygons one vertex at a time, so a caller that streams coordinates needs no flat
+/// slices. For each ring call `move_to`, then `line_to` for every further vertex, then `close`;
+/// after the last ring of a polygon call `fill`. `mask`, `Polygons.mask` and `geojson` all burn
+/// through this type, so they agree on every cell.
+///
+/// Row 0 is the northernmost row and column 0 is the westernmost column; cell centres sit half a
+/// cell in from the grid edges. Coordinates share the units of the grid bounds and must be finite,
+/// with nonzero magnitudes in the range `orient` accepts. Which side of an edge a centre lies on is
+/// decided by exact orientation, not by a rounded crossing. The builder does not check vertex
+/// counts: a ring of one or two vertices only excludes the centres lying on it.
+pub struct MaskBuilder {
+    priv g: GridInfo,
+    /// Per cell: bit 0 toggles inside/outside from that column on, bit 1 marks a boundary centre.
+    /// Allocated on the first vertex and all zero between polygons.
+    priv flip: Vec<u8>,
+    /// Bounds of the cells of `flip` that the current polygon may have changed.
+    priv lo: u64,
+    priv hi: u64,
+    priv min_col: u64,
+    priv max_col: u64,
+    priv first_x: f64,
+    priv first_y: f64,
+    priv x: f64,
+    priv y: f64,
+}
+
+/// Starts a mask over `g` for an output buffer of `out_len` cells.
+///
+/// Fails `GridError.BadGrid` for invalid bounds, `GridError.GridOverflow` when `g.rows * g.cols`
+/// does not fit in a `u64`, and `GridError.OutputSize` when `out_len` is not that product. A grid
+/// with no rows or no columns is valid, and burns nothing.
+pub fn MaskBuilder.new(g: Grid, out_len: u64) -> MaskBuilder fails { GridError } {
+    MaskBuilder {
+        g: validate_grid(g, out_len)?,
+        flip: Vec.with_capacity(0),
+        lo: g.rows,
+        hi: 0,
+        min_col: g.cols,
+        max_col: 0,
+        first_x: 0.0,
+        first_y: 0.0,
+        x: 0.0,
+        y: 0.0,
+    }
+}
+
+/// Starts a ring at `(x, y)`.
+pub fn MaskBuilder.move_to(mut m: MaskBuilder, x: f64, y: f64) {
+    m.first_x = x
+    m.first_y = y
+    m.x = x
+    m.y = y
+    m.mark_point(x, y)
+}
+
+/// Adds the edge from the ring's last vertex to `(x, y)`.
+pub fn MaskBuilder.line_to(mut m: MaskBuilder, x: f64, y: f64) {
+    m.mark_point(x, y)
+    m.toggle_edge(m.x, m.y, x, y)
+    m.x = x
+    m.y = y
+}
+
+/// Closes the ring with an edge back to its first vertex, unless it already ends there.
+pub fn MaskBuilder.close(mut m: MaskBuilder) {
+    if m.x != m.first_x || m.y != m.first_y {
+        m.toggle_edge(m.x, m.y, m.first_x, m.first_y)
+        m.x = m.first_x
+        m.y = m.first_y
+    }
+}
+
+/// Burns the rings added since the last `fill` as one polygon, and readies the builder for the
+/// next one. Rings combine even-odd, so holes subtract. ORs bit 0 into `out` for each cell whose
+/// centre is strictly inside; every other cell is left unchanged, including centres on an edge or
+/// vertex. Fails `GridError.OutputSize` when `out` is not the length given to `MaskBuilder.new`.
+pub fn MaskBuilder.fill(mut m: MaskBuilder, mut out: [u8]) fails { GridError } {
+    let cols = m.g.cols
+    let cells = m.g.rows * cols
+    if out.len() != cells { fail .OutputSize { got: out.len(), want: cells } }
+    for r in m.lo..m.hi {
+        let inside: u8 = 0
+        let row_base = r * cols
+        for at in row_base + m.min_col..row_base + m.max_col {
+            let f = m.flip[at]
+            inside = inside ^ (f & 1)
+            m.flip[at] = 0
+            if inside == 1 && (f & 2) == 0 { out[at] = out[at] | 1 }
+        }
+    }
+    m.lo = m.g.rows
+    m.hi = 0
+    m.min_col = cols
+    m.max_col = 0
+}
+
+/// Whether the grid has any cells; allocates `flip` the first time it does.
+@inline
+priv fn MaskBuilder.ready(mut m: MaskBuilder) -> bool {
+    let cells = m.g.rows * m.g.cols
+    if cells == 0 { return false }
+    if m.flip.len() == 0 { m.flip = Vec.filled(cells, 0u8) }
+    true
+}
+
+/// Widens the changed bounds to rows `r0..r1` and columns `c0..c1`.
+@inline
+priv fn MaskBuilder.touch(mut m: MaskBuilder, r0: u64, r1: u64, c0: u64, c1: u64) {
+    if r0 < m.lo { m.lo = r0 }
+    if r1 > m.hi { m.hi = r1 }
+    if c0 < m.min_col { m.min_col = c0 }
+    if c1 > m.max_col { m.max_col = c1 }
+}
+
 /// Marks the cell whose centre is exactly (x, y) as lying on a ring boundary.
-priv fn mark_point(
-    g: GridInfo, x: f64, y: f64, mut flip: Vec<u8>,
-    mut lo: u64, mut hi: u64, mut min_col: u64, mut max_col: u64,
-) {
-    if !(x >= g.west && x <= g.east && y >= g.south && y <= g.north) { return }
-    let rb = g.row_below(y)
+priv fn MaskBuilder.mark_point(mut m: MaskBuilder, x: f64, y: f64) {
+    if !(x >= m.g.west && x <= m.g.east && y >= m.g.south && y <= m.g.north) { return }
+    if !m.ready() { return }
+    let rb = m.g.row_below(y)
     if rb == 0 { return }
     let r = rb - 1
-    if r >= g.rows || g.lat(r) != y { return }
-    let ca = g.col_after(x)
+    if r >= m.g.rows || m.g.lat(r) != y { return }
+    let ca = m.g.col_after(x)
     if ca == 0 { return }
     let c = ca - 1
-    if c >= g.cols || g.lon(c) != x { return }
-    let at = r * g.cols + c
-    flip[at] = flip[at] | 2
-    if r < lo { lo = r }
-    if r + 1 > hi { hi = r + 1 }
-    if c < min_col { min_col = c }
-    if c + 1 > max_col { max_col = c + 1 }
+    if c >= m.g.cols || m.g.lon(c) != x { return }
+    let at = r * m.g.cols + c
+    m.flip[at] = m.flip[at] | 2
+    m.touch(r, r + 1, c, c + 1)
 }
 
 /// Marks every cell whose centre lies on the horizontal edge from x0 to x1 at y.
-priv fn mark_horizontal(
-    g: GridInfo, x0: f64, x1: f64, y: f64, mut flip: Vec<u8>,
-    mut lo: u64, mut hi: u64, mut min_col: u64, mut max_col: u64,
-) {
-    if !(y >= g.south && y <= g.north) { return }
-    let rb = g.row_below(y)
+priv fn MaskBuilder.mark_horizontal(mut m: MaskBuilder, x0: f64, x1: f64, y: f64) {
+    if !(y >= m.g.south && y <= m.g.north) { return }
+    let rb = m.g.row_below(y)
     if rb == 0 { return }
     let r = rb - 1
-    if r >= g.rows || g.lat(r) != y { return }
+    if r >= m.g.rows || m.g.lat(r) != y { return }
     let (a, b) = if x0 < x1 { (x0, x1) } else { (x1, x0) }
-    if a > g.east || b < g.west { return }
-    let first = g.col_after(a)
-    if first > 0 && g.lon(first - 1) == a { first -= 1 }
-    let last = g.col_after(b)
+    if a > m.g.east || b < m.g.west { return }
+    let first = m.g.col_after(a)
+    if first > 0 && m.g.lon(first - 1) == a { first -= 1 }
+    let last = m.g.col_after(b)
     if first >= last { return }
-    let row_base = r * g.cols
-    for c in first..last { flip[row_base + c] = flip[row_base + c] | 2 }
-    if r < lo { lo = r }
-    if r + 1 > hi { hi = r + 1 }
-    if first < min_col { min_col = first }
-    if last > max_col { max_col = last }
+    let row_base = r * m.g.cols
+    for c in first..last { m.flip[row_base + c] = m.flip[row_base + c] | 2 }
+    m.touch(r, r + 1, first, last)
 }
 
 /// Toggles the first cell right of edge (x0,y0)-(x1,y1) on every row centre it crosses and marks
-/// cell centres exactly on the edge as boundary.
-priv fn toggle_edge(
-    g: GridInfo, x0: f64, y0: f64, x1: f64, y1: f64, mut flip: Vec<u8>,
-    mut lo: u64, mut hi: u64, mut min_col: u64, mut max_col: u64,
-) {
+/// cell centres exactly on the edge as boundary. A prefix XOR along each row in `fill` then gives
+/// even-odd containment.
+priv fn MaskBuilder.toggle_edge(mut m: MaskBuilder, x0: f64, y0: f64, x1: f64, y1: f64) {
+    if !m.ready() { return }
     if y0 == y1 {
-        mark_horizontal(g, x0, x1, y0, mut flip, mut lo, mut hi, mut min_col, mut max_col)
+        m.mark_horizontal(x0, x1, y0)
         return
     }
     let (top, bot) = if y0 > y1 { (y0, y1) } else { (y1, y0) }
-    if bot >= g.north || top <= g.south { return }
+    if bot >= m.g.north || top <= m.g.south { return }
     let (ex_min, ex_max) = if x0 < x1 { (x0, x1) } else { (x1, x0) }
-    if ex_min > g.east {
-        max_col = g.cols
+    if ex_min > m.g.east {
+        m.max_col = m.g.cols
         return
     }
-    let first = g.row_below(top)
-    let last = g.row_below(bot)
+    let first = m.g.row_below(top)
+    let last = m.g.row_below(bot)
     if last <= first { return }
-    if first < lo { lo = first }
-    if last > hi { hi = last }
-    if ex_max < g.west {
+    if ex_max < m.g.west {
         for r in first..last {
-            let at = r * g.cols
-            flip[at] = flip[at] ^ 1
+            let at = r * m.g.cols
+            m.flip[at] = m.flip[at] ^ 1
         }
-        min_col = 0
-        if max_col < 1 { max_col = 1 }
+        m.touch(first, last, 0, 1)
         return
     }
     let dx_dy = (x1 - x0) / (y1 - y0)
     let slope_ok = dx_dy.is_finite()
+    let min_col = m.min_col
+    let max_col = m.max_col
     for r in first..last {
-        let y = g.lat(r)
+        let y = m.g.lat(r)
         let x = if slope_ok {
             x0 + (y - y0) * dx_dy
         } else {
             x0 + (y - y0) * (x1 - x0) / (y1 - y0)
         }
-        let c = g.col_after(x)
-        while c > 0 && edge_side(x0, y0, x1, y1, g.lon(c - 1), y) > 0 { c -= 1 }
-        while c < g.cols && edge_side(x0, y0, x1, y1, g.lon(c), y) <= 0 { c += 1 }
-        let row_base = r * g.cols
-        if c < g.cols {
-            flip[row_base + c] = flip[row_base + c] ^ 1
+        let c = m.g.col_after(x)
+        while c > 0 && edge_side(x0, y0, x1, y1, m.g.lon(c - 1), y) > 0 { c -= 1 }
+        while c < m.g.cols && edge_side(x0, y0, x1, y1, m.g.lon(c), y) <= 0 { c += 1 }
+        let row_base = r * m.g.cols
+        if c < m.g.cols {
+            m.flip[row_base + c] = m.flip[row_base + c] ^ 1
             if c < min_col { min_col = c }
             if c + 1 > max_col { max_col = c + 1 }
         } else {
-            max_col = g.cols
+            max_col = m.g.cols
         }
-        if c > 0 && edge_side(x0, y0, x1, y1, g.lon(c - 1), y) == 0 {
-            flip[row_base + c - 1] = flip[row_base + c - 1] | 2
+        if c > 0 && edge_side(x0, y0, x1, y1, m.g.lon(c - 1), y) == 0 {
+            m.flip[row_base + c - 1] = m.flip[row_base + c - 1] | 2
             if c - 1 < min_col { min_col = c - 1 }
         }
     }
-}
-
-/// Applies prefix-XOR for one polygon over `[lo, hi) x [min_col, max_col)`, clears `flip`, and
-/// ORs bit 0 into `out` for strictly interior cells.
-priv fn flush_polygon_mask(
-    g: GridInfo, mut flip: Vec<u8>, mut out: [u8],
-    lo: u64, hi: u64, min_col: u64, max_col: u64,
-) {
-    if lo >= hi || min_col >= max_col { return }
-    for r in lo..hi {
-        let inside: u8 = 0
-        let row_base = r * g.cols
-        for at in row_base + min_col..row_base + max_col {
-            let f = flip[at]
-            inside = inside ^ (f & 1)
-            flip[at] = 0
-            if inside == 1 && (f & 2) == 0 { out[at] = out[at] | 1 }
-        }
-    }
+    m.touch(first, last, min_col, max_col)
 }
 
 /// Rasterises flat polygon slices into `out` without building a BVH.
@@ -978,19 +1066,17 @@ priv fn flush_polygon_mask(
 /// strict containment in another overlapping polygon still burns `1`.
 ///
 /// Coordinates and grid bounds share caller units. Empty grids (`rows == 0` or `cols == 0`) or
-/// empty polygon sets are valid and write nothing. Fails `BadInput.BadGrid`,
-/// `BadInput.GridOverflow` or `BadInput.OutputSize` for invalid grids or buffers, and the same
+/// empty polygon sets are valid and write nothing. Fails `GridError.BadGrid`,
+/// `GridError.GridOverflow` or `GridError.OutputSize` for invalid grids or buffers, and the same
 /// polygon validation errors as `Polygons.build`.
 pub fn mask(
     coords: [f64], rings: [u64], polygons: [u64], g: Grid, mut out: [u8],
-) fails { BadInput } {
-    let info = validate_grid(g, out.len())?
+) fails { BadInput, GridError } {
+    let m = MaskBuilder.new(g, out.len())?
     let _ = validate_polygons(coords, rings, polygons)?
     let np = polygons.len()
-    if info.rows == 0 || info.cols == 0 || np == 0 { return }
+    if g.rows == 0 || g.cols == 0 { return }
     let verts = coords.len() / 2
-    let cells = info.rows * info.cols
-    let flip: Vec<u8> = Vec.with_capacity(0)
     for pi in 0..np {
         let rs = polygons[pi]
         let re = if pi + 1 < np { polygons[pi + 1] } else { rings.len() }
@@ -1011,36 +1097,15 @@ pub fn mask(
                 if vy > max_y { max_y = vy }
             }
         }
-        if max_x <= info.west || min_x >= info.east ||
-           max_y <= info.south || min_y >= info.north {
-            continue
-        }
-        if flip.len() == 0 { flip = Vec.filled(cells, 0u8) }
-        let lo = info.rows
-        let hi: u64 = 0
-        let min_col = info.cols
-        let max_col: u64 = 0
+        if max_x <= g.west || min_x >= g.east || max_y <= g.south || min_y >= g.north { continue }
         for ri in rs..re {
             let vs = rings[ri]
             let ve = if ri + 1 < rings.len() { rings[ri + 1] } else { verts }
-            let fx = coords[vs * 2]
-            let fy = coords[vs * 2 + 1]
-            let px = fx
-            let py = fy
-            mark_point(info, fx, fy, mut flip, mut lo, mut hi, mut min_col, mut max_col)
-            for vi in vs + 1..ve {
-                let vx = coords[vi * 2]
-                let vy = coords[vi * 2 + 1]
-                mark_point(info, vx, vy, mut flip, mut lo, mut hi, mut min_col, mut max_col)
-                toggle_edge(info, px, py, vx, vy, mut flip, mut lo, mut hi, mut min_col, mut max_col)
-                px = vx
-                py = vy
-            }
-            if px != fx || py != fy {
-                toggle_edge(info, px, py, fx, fy, mut flip, mut lo, mut hi, mut min_col, mut max_col)
-            }
+            m.move_to(coords[vs * 2], coords[vs * 2 + 1])
+            for vi in vs + 1..ve { m.line_to(coords[vi * 2], coords[vi * 2 + 1]) }
+            m.close()
         }
-        flush_polygon_mask(info, mut flip, mut out, lo, hi, min_col, max_col)
+        m.fill(mut out)?
     }
 }
 
@@ -1050,43 +1115,36 @@ pub fn mask(
 /// polygon combine even-odd, separate polygons OR bit 0 into `out` (unburned cells stay
 /// unchanged), and a cell is burned iff its centre matches `Place.Inside` for at least one
 /// polygon. Empty grids or empty polygon sets write nothing.
-pub fn Polygons.mask(p: Polygons, g: Grid, mut out: [u8]) fails { BadInput } {
-    let info = validate_grid(g, out.len())?
-    if info.rows == 0 || info.cols == 0 || p.node_lo.len() == 0 { return }
-    let cells = info.rows * info.cols
-    let flip: Vec<u8> = Vec.with_capacity(0)
+pub fn Polygons.mask(p: Polygons, g: Grid, mut out: [u8]) fails { GridError } {
+    let m = MaskBuilder.new(g, out.len())?
+    if g.rows == 0 || g.cols == 0 || p.node_lo.len() == 0 { return }
     let stack: [u64; 64] = [0u64; 64]
     let top: u64 = 1
     while top > 0 {
         top -= 1
         let node = stack[top]
-        if p.node_max_x[node] <= info.west || p.node_min_x[node] >= info.east ||
-           p.node_max_y[node] <= info.south || p.node_min_y[node] >= info.north {
+        if p.node_max_x[node] <= g.west || p.node_min_x[node] >= g.east ||
+           p.node_max_y[node] <= g.south || p.node_min_y[node] >= g.north {
             continue
         }
         let left = p.node_left[node]
         if left == NO_NODE {
             for k in p.node_lo[node]..p.node_hi[node] {
                 let pi = p.poly_order[k]
-                if p.poly_max_x[pi] <= info.west || p.poly_min_x[pi] >= info.east ||
-                   p.poly_max_y[pi] <= info.south || p.poly_min_y[pi] >= info.north {
+                if p.poly_max_x[pi] <= g.west || p.poly_min_x[pi] >= g.east ||
+                   p.poly_max_y[pi] <= g.south || p.poly_min_y[pi] >= g.north {
                     continue
                 }
-                if flip.len() == 0 { flip = Vec.filled(cells, 0u8) }
-                let lo = info.rows
-                let hi: u64 = 0
-                let min_col = info.cols
-                let max_col: u64 = 0
                 let first_run = p.poly_first_run[pi]
                 for r in first_run..first_run + p.poly_run_count[pi] {
                     let first_edge = p.run_first[r]
                     for j in 0..p.run_count[r] {
                         let ed = p.edges[first_edge + j]
-                        mark_point(info, ed.ax, ed.ay, mut flip, mut lo, mut hi, mut min_col, mut max_col)
-                        toggle_edge(info, ed.ax, ed.ay, ed.bx, ed.by, mut flip, mut lo, mut hi, mut min_col, mut max_col)
+                        m.mark_point(ed.ax, ed.ay)
+                        m.toggle_edge(ed.ax, ed.ay, ed.bx, ed.by)
                     }
                 }
-                flush_polygon_mask(info, mut flip, mut out, lo, hi, min_col, max_col)
+                m.fill(mut out)?
             }
         } else {
             stack[top] = p.node_right[node]
@@ -1121,6 +1179,39 @@ priv struct CoverCrossing {
     x: f64,
 }
 
+/// The horizontal scan lines of an area sweep: `count` equal slabs of height `slab` from `min_y`
+/// to `max_y`, each measured at its midpoint. `per_y` is the number of slabs per unit of y.
+@derive(Copy)
+priv struct ScanLines { min_y: f64, max_y: f64, slab: f64, per_y: f64, count: u64 }
+
+/// Midpoint y of slab `i`; never decreases as `i` grows.
+@inline(always)
+priv fn ScanLines.y(s: ScanLines, i: u64) -> f64 {
+    s.min_y + (i.to_f64() + 0.5) * s.slab
+}
+
+/// False only when no scan line has `lo <= y < hi`, the rule that makes an edge active. It may
+/// return true for an edge that no line crosses, and the sweep then ignores that edge.
+@inline(always)
+priv fn ScanLines.may_hit(s: ScanLines, lo: f64, hi: f64) -> bool {
+    if hi <= s.min_y || lo >= s.max_y { return false }
+    hi - lo >= s.slab || s.hits_short(lo, hi)
+}
+
+/// `may_hit` for a range shorter than one slab: finds the first line at or above `lo` among those
+/// around its computed position, and returns true if rounding has put `lo` outside them.
+priv fn ScanLines.hits_short(s: ScanLines, lo: f64, hi: f64) -> bool {
+    let end = s.count - 1
+    let at = std.num.clamp((lo - s.min_y) * s.per_y - 0.5, 0.0, end.to_f64()).to_u64()
+    if at > 0 && s.y(at - 1) >= lo { return true }
+    let last = if end - at > 2 { at + 2 } else { end }
+    for i in at..last + 1 {
+        let y = s.y(i)
+        if y >= lo { return y < hi }
+    }
+    last < end
+}
+
 @inline(always)
 priv fn sweep_crossing(e: SweepEdge, y: f64) -> f64 {
     if e.dx_dy.is_finite() {
@@ -1130,16 +1221,18 @@ priv fn sweep_crossing(e: SweepEdge, y: f64) -> f64 {
     }
 }
 
+/// Appends the edges of one polygon that cross at least one scan line. Detailed polygons have many
+/// edges that fall between two lines, and dropping those first keeps the sort small.
 priv fn push_poly_sweep_edges(
-    p: Polygons, poly: u64, owner: u64, clip_min_y: f64, clip_max_y: f64, mut out: Vec<SweepEdge>,
+    p: Polygons, poly: u64, owner: u64, lines: ScanLines, mut out: Vec<SweepEdge>,
 ) {
     let first = p.poly_first_run[poly]
     for r in first..first + p.poly_run_count[poly] {
-        if p.run_max_y[r] <= clip_min_y || p.run_min_y[r] >= clip_max_y { continue }
+        if !lines.may_hit(p.run_min_y[r], p.run_max_y[r]) { continue }
         let fe = p.run_first[r]
         for j in 0..p.run_count[r] {
             let ed = p.edges[fe + j]
-            if ed.ay == ed.by || ed.max_y <= clip_min_y || ed.min_y >= clip_max_y { continue }
+            if ed.ay == ed.by || !lines.may_hit(ed.min_y, ed.max_y) { continue }
             out.push(SweepEdge {
                 min_y: ed.min_y,
                 max_y: ed.max_y,
@@ -1236,9 +1329,10 @@ fn scan_area_polygon(target: Polygons, poly: u64, cover: Polygons, scan_lines: u
     let (min_y, max_y) = (target.poly_min_y[poly], target.poly_max_y[poly])
     if !(max_y > min_y) || !(max_x > min_x) { return (0.0, 0.0) }
     let slab = (max_y - min_y) / scan_lines.to_f64()
+    let lines = ScanLines { min_y: min_y, max_y: max_y, slab: slab, per_y: 1.0 / slab, count: scan_lines }
 
     let target_edges: Vec<SweepEdge> = Vec.with_capacity(16)
-    push_poly_sweep_edges(target, poly, 0, min_y, max_y, mut target_edges)
+    push_poly_sweep_edges(target, poly, 0, lines, mut target_edges)
     if target_edges.len() == 0 { return (0.0, 0.0) }
     target_edges.sort()
 
@@ -1252,7 +1346,7 @@ fn scan_area_polygon(target: Polygons, poly: u64, cover: Polygons, scan_lines: u
 
     if cover_cands.len() == 0 {
         for i in 0..scan_lines {
-            let y = min_y + (i.to_f64() + 0.5) * slab
+            let y = lines.y(i)
             let (nt, nxt) = update_active(target_edges, mut active_target, n_target, next_t, y)
             n_target = nt
             next_t = nxt
@@ -1274,7 +1368,7 @@ fn scan_area_polygon(target: Polygons, poly: u64, cover: Polygons, scan_lines: u
 
     let cover_edges: Vec<SweepEdge> = Vec.with_capacity(cover_cands.len() * 8)
     for ci in 0..cover_cands.len() {
-        push_poly_sweep_edges(cover, cover_cands[ci], ci, min_y, max_y, mut cover_edges)
+        push_poly_sweep_edges(cover, cover_cands[ci], ci, lines, mut cover_edges)
     }
     cover_edges.sort()
 
@@ -1284,7 +1378,7 @@ fn scan_area_polygon(target: Polygons, poly: u64, cover: Polygons, scan_lines: u
     let (n_cover, next_c, covered_area) = (0u64, 0u64, 0.0f64)
 
     for i in 0..scan_lines {
-        let y = min_y + (i.to_f64() + 0.5) * slab
+        let y = lines.y(i)
         let (nt, nxt) = update_active(target_edges, mut active_target, n_target, next_t, y)
         n_target = nt
         next_t = nxt

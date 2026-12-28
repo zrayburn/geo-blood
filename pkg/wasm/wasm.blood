@@ -545,7 +545,8 @@ pub fn x_nearest_line_within_batch(
 /// within one polygon combine even-odd so holes subtract, and separate polygons OR bit 0 into
 /// `out` (unburned cells are left unchanged; callers should zero-fill `out` for a fresh mask).
 /// A cell is burned iff its centre is strictly inside at least one polygon. `out.len()` must
-/// equal `rows * cols`. Returns `0` on success and `0xffff_ffff` on any `polygon.BadInput`.
+/// equal `rows * cols`. Returns `0` on success and `0xffff_ffff` on any `polygon.BadInput` or
+/// `polygon.GridError`.
 @export("geo_polygon_mask")
 pub fn x_polygon_mask(
     coords: [f64],
@@ -574,9 +575,9 @@ pub fn x_polygon_mask(
         | polygon.BadInput.TooLarge {}
         | polygon.BadInput.TooSmall {}
         | polygon.BadInput.NoScanLines {}
-        | polygon.BadInput.BadGrid {}
-        | polygon.BadInput.GridOverflow {}
-        | polygon.BadInput.OutputSize { .. }
+        | polygon.GridError.BadGrid {}
+        | polygon.GridError.GridOverflow {}
+        | polygon.GridError.OutputSize { .. }
         => 0xffff_ffffu32
     }
 }
@@ -631,9 +632,6 @@ pub fn x_polygon_locate_batch(
         | polygon.BadInput.TooLarge {}
         | polygon.BadInput.TooSmall {}
         | polygon.BadInput.NoScanLines {}
-        | polygon.BadInput.BadGrid {}
-        | polygon.BadInput.GridOverflow {}
-        | polygon.BadInput.OutputSize { .. }
         => 0xffff_ffffu32
     }
 }
@@ -698,9 +696,6 @@ pub fn x_polygon_covered_length_batch(
         | polygon.BadInput.TooLarge {}
         | polygon.BadInput.TooSmall {}
         | polygon.BadInput.NoScanLines {}
-        | polygon.BadInput.BadGrid {}
-        | polygon.BadInput.GridOverflow {}
-        | polygon.BadInput.OutputSize { .. }
         => 0xffff_ffffu32
     }
 }
@@ -752,9 +747,6 @@ pub fn x_polygon_covered_area_batch(
         | polygon.BadInput.TooLarge {}
         | polygon.BadInput.TooSmall {}
         | polygon.BadInput.NoScanLines {}
-        | polygon.BadInput.BadGrid {}
-        | polygon.BadInput.GridOverflow {}
-        | polygon.BadInput.OutputSize { .. }
         => 0xffff_ffffu32
     }
 }

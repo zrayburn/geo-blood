@@ -890,26 +890,26 @@ test "mask handles empty inputs and reports BadGrid, GridOverflow and OutputSize
 
     let bad_bounds = polygon.Grid { west: 5.0, south: 0.0, east: 5.0, north: 10.0, rows: 2, cols: 2 }
     let e1 = try { polygon.mask(sq, rings, polys, bad_bounds, mut out[0..4])?; false } catch {
-        polygon.BadInput.BadGrid => true, _ => ?,
+        polygon.GridError.BadGrid => true, _ => ?,
     }
     assert e1
     let bad_nan = polygon.Grid { west: std.f64.NAN, south: 0.0, east: 10.0, north: 10.0, rows: 2, cols: 2 }
     let e2 = try { ps.mask(bad_nan, mut out[0..4])?; false } catch {
-        polygon.BadInput.BadGrid => true, _ => ?,
+        polygon.GridError.BadGrid => true, _ => ?,
     }
     assert e2
     let bad_span = polygon.Grid { west: -1e308, south: 0.0, east: 1e308, north: 10.0, rows: 2, cols: 2 }
     let e3 = try { ps.mask(bad_span, mut out[0..4])?; false } catch {
-        polygon.BadInput.BadGrid => true, _ => ?,
+        polygon.GridError.BadGrid => true, _ => ?,
     }
     assert e3
     let ovf = polygon.Grid { west: 0.0, south: 0.0, east: 10.0, north: 10.0, rows: 0x1_0000_0000u64, cols: 0x1_0000_0000u64 }
     let e4 = try { polygon.mask(sq, rings, polys, ovf, mut empty_out)?; false } catch {
-        polygon.BadInput.GridOverflow => true, _ => ?,
+        polygon.GridError.GridOverflow => true, _ => ?,
     }
     assert e4
     let e5 = try { ps.mask(g, mut out[0..15])?; (0u64, 0u64) } catch {
-        polygon.BadInput.OutputSize { got, want } => (got, want), _ => ?,
+        polygon.GridError.OutputSize { got, want } => (got, want), _ => ?,
     }
     assert e5.0 == 15 && e5.1 == 16
     let e6 = try { polygon.mask([0.0, 0.0, 1.0], rings, polys, g, mut out)?; 0u64 } catch {
@@ -1120,4 +1120,68 @@ test "covered_length_with reuses CoverScratch identically to covered_length on l
     assert e.0 == 0.0 && e.1 == 0.0
     let p1 = ps.covered_length_with([5.0, 5.0], mut scratch)?
     assert p1.0 == 0.0 && p1.1 == 0.0
+}
+
+test "MaskBuilder burns streamed rings exactly as mask does" {
+    // A square with a square hole, then a triangle whose slanted edge passes through cell centres.
+    let coords: [f64; 24] = [
+        0.0, 0.0, 6.0, 0.0, 6.0, 6.0, 0.0, 6.0,
+        1.5, 1.5, 4.5, 1.5, 4.5, 4.5, 1.5, 4.5,
+        5.0, 5.0, 9.0, 5.0, 5.0, 9.0, 5.0, 5.0,
+    ]
+    let rings: [u64; 3] = [0, 4, 8]
+    let polys: [u64; 2] = [0, 2]
+    let g = polygon.Grid { west: 0.0, south: 0.0, east: 8.0, north: 8.0, rows: 8, cols: 8 }
+    let want: [u8; 64] = [4u8; 64]
+    polygon.mask(coords, rings, polys, g, mut want)?
+    let got: [u8; 64] = [4u8; 64]
+    let m = polygon.MaskBuilder.new(g, 64)?
+    let ends: [u64; 3] = [4, 8, 12]
+    for r in 0..3 {
+        let s = rings[r]
+        m.move_to(coords[s * 2], coords[s * 2 + 1])
+        for v in s + 1..ends[r] { m.line_to(coords[v * 2], coords[v * 2 + 1]) }
+        m.close()
+        if r > 0 { m.fill(mut got)? }
+    }
+    let burned: u64 = 0
+    for i in 0..64 {
+        assert got[i] == want[i]
+        if got[i] == 5 { burned += 1 }
+    }
+    // 36 cells less the 16 whose centres are in or on the hole, plus the triangle's centres
+    // (5.5, 6.5), (5.5, 7.5), (6.5, 6.5), (6.5, 5.5) and (7.5, 5.5) outside the square.
+    assert burned == 36 - 16 + 5
+}
+
+test "MaskBuilder refuses a buffer of another length and ignores empty grids" {
+    let g = polygon.Grid { west: 0.0, south: 0.0, east: 2.0, north: 2.0, rows: 2, cols: 2 }
+    let m = polygon.MaskBuilder.new(g, 4)?
+    let short: [u8; 3] = [0u8; 3]
+    let e = try { m.fill(mut short)?; (0u64, 0u64) } catch {
+        polygon.GridError.OutputSize { got, want } => (got, want), _ => ?,
+    }
+    assert e.0 == 3 && e.1 == 4
+    let none = polygon.Grid { west: 0.0, south: 0.0, east: 1.0, north: 1.0, rows: 1_000_000_000, cols: 0 }
+    let empty = polygon.MaskBuilder.new(none, 0)?
+    empty.move_to(0.0, 0.0)
+    empty.line_to(1.0, 0.0)
+    empty.line_to(1.0, 1.0)
+    empty.close()
+    let nothing: [u8; 0] = []
+    empty.fill(mut nothing)?
+}
+
+test "covered_area ignores detail between scan lines and keeps edges that start on one" {
+    // Four lines over y 0..4, at 0.5, 1.5, 2.5 and 3.5. The cover's right side is x = 2 up to
+    // y = 1.5 and x = 1 above, with a spike between the first two lines and vertices exactly on both.
+    let target: [f64; 8] = [0.0, 0.0, 4.0, 0.0, 4.0, 4.0, 0.0, 4.0]
+    let cover: [f64; 18] = [
+        0.0, 0.0, 2.0, 0.0, 2.0, 0.5, 3.0, 0.75, 2.0, 1.0, 2.0, 1.5, 1.0, 1.5, 1.0, 4.0, 0.0, 4.0,
+    ]
+    let start: [u64; 1] = [0]
+    let ps = polygon.Polygons.build(cover, start, start)?
+    let (covered, total) = ps.covered_area(target, start, 4)?
+    assert covered == 5.0
+    assert total == 16.0
 }
