@@ -368,3 +368,69 @@ test "Points.build rejects bad input" {
     }
     assert inf
 }
+
+/// Points.within matches nearest().distance <= max_distance across random UTM points and edge cases.
+test "Points.within handles boundaries, zero, negative and non-finite inputs" {
+    let state: u64 = 0xa24baed4963ee407
+    let points: Vec<f64> = []
+    for i in 0..400u64 {
+        state = step(state)
+        let x = 490000.0 + frac(state) * 20000.0
+        state = step(state)
+        let y = 4990000.0 + frac(state) * 20000.0
+        points.push(x)
+        points.push(y)
+    }
+    let index = vector.Points.build(points)?
+    for q in 0..100u64 {
+        state = step(state)
+        let px = 489000.0 + frac(state) * 22000.0
+        state = step(state)
+        let py = 4989000.0 + frac(state) * 22000.0
+        let d = index.nearest(px, py).distance
+        assert index.within(px, py, d)
+        assert index.within(px, py, d + 1.0)
+        if d > 1e-6 {
+            assert !index.within(px, py, d * (1.0 - 1e-12))
+        }
+    }
+    // Exact zero-distance checks on and off indexed points.
+    assert index.within(points[0], points[1], 0.0)
+    assert index.within(points[200], points[201], 0.0)
+    assert !index.within(480000.0, 4980000.0, 0.0)
+    // Negative, NaN and infinite arguments always return false.
+    assert !index.within(points[0], points[1], -0.001)
+    assert !index.within(points[0], points[1], -100.0)
+    assert !index.within(points[0], points[1], std.f64.NAN)
+    assert !index.within(points[0], points[1], std.f64.INFINITY)
+    assert !index.within(points[0], points[1], -std.f64.INFINITY)
+    assert !index.within(std.f64.NAN, points[1], 1.0e9)
+    assert !index.within(points[0], std.f64.INFINITY, 1.0e9)
+    assert !index.within(-std.f64.INFINITY, points[1], 1.0e9)
+    // Out-of-fast-range radius on an ordinary index uses the scaled fallback.
+    assert index.within(points[0], points[1], 1.0e200)
+    assert !index.within(480000.0, 4980000.0, 1.0e-200)
+    assert index.within(points[0] + 1.0e-8, points[1], 1.0e-7)
+    assert index.within(points[0] + 1.0e-8, points[1], index.nearest(points[0] + 1.0e-8, points[1]).distance)
+}
+
+/// Points.within works accurately on extreme-scale indices via the scaled k-d tree path.
+test "Points.within handles extreme coordinate scales" {
+    let huge: Vec<f64> = [1.0e200, 0.0, 1.0e200, 2.0, 1.0e200, 5.0]
+    let huge_index = vector.Points.build(huge)?
+    let dh = huge_index.nearest(1.0e200, 0.25).distance
+    assert huge_index.within(1.0e200, 0.25, dh)
+    assert !huge_index.within(1.0e200, 0.25, dh * (1.0 - 1e-12))
+    assert huge_index.within(1.0e200, 2.0, 0.0)
+    assert !huge_index.within(1.0e200, 3.0, 0.0)
+    assert huge_index.within(0.0, 0.0, 1.0e200)
+    assert !huge_index.within(0.0, 0.0, 0.5e200)
+    let tiny: Vec<f64> = [0.0, 0.0, 1.0e-200, 0.0, 2.0e-200, 0.0]
+    let tiny_index = vector.Points.build(tiny)?
+    let dt = tiny_index.nearest(0.0, 1.0e-200).distance
+    assert tiny_index.within(0.0, 1.0e-200, dt)
+    assert !tiny_index.within(0.0, 1.0e-200, dt * (1.0 - 1e-12))
+    assert tiny_index.within(1.0e-200, 0.0, 0.0)
+    assert !tiny_index.within(1.5e-200, 0.0, 0.0)
+    assert !tiny_index.within(0.0, 1.0e-200, 0.5e-200)
+}
