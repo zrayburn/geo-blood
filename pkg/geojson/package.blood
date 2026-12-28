@@ -3,7 +3,7 @@ Package {
     caps: []
     test_caps: []
     deps: [
-        Dep { name: "polygon", source: .Path { path: "../polygon" } }
+        Dep { name: "polygon" }
     ]
     batches: [
         Batch { name: "geojson", include: ["pkg/geojson/*.blood"], exclude: ["pkg/geojson/*_tests.blood"] }
