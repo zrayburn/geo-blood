@@ -3,7 +3,7 @@
 Small geospatial packages for [Blood](https://github.com/anomalyco/blood): grid kernels, least-cost paths, GeoTIFF, GeoJSON
 masks, UTM and vector geometry. Pure Blood, no capabilities, no C. They also build to one WebAssembly module with no imports.
 
-**Early.** Blood is pre-alpha, and the interfaces here will change before 1.0. The compiler is pinned to 0.0.21.
+**Early.** Blood is pre-alpha, and the interfaces here will change before 1.0. The compiler is pinned to 0.0.26.
 
 **Known problems.** Interfaces will still change before `v0.1.0`; see the
 [issues](https://github.com/zrayburn/geo-blood/issues). Malformed input no longer traps: every package rejects it
