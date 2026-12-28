@@ -1,8 +1,11 @@
 /// Least-cost paths over a cost grid with metric cell sizes, as scikit-image's `MCP_Geometric`.
 namespace costpath
 
-/// "No predecessor" and generation-counter wrap sentinel.
+/// "No predecessor" sentinel.
 priv const NONE: u32 = 0xffff_ffff
+
+/// Highest generation before wrapping (`seen_tag = gen * 2`, `done_tag = gen * 2 + 1`).
+priv const MAX_GEN: u32 = 0x7fff_fffe
 
 /// Lowest effective per-cell cost after sanitization.
 priv const MIN_COST: f64 = 1.0e-9
@@ -166,11 +169,12 @@ priv fn run_astar(
     gen: u32,
     mut best: [f64],
     mut from: [u32],
-    mut seen: [u32],
-    mut done: [u32],
+    mut state: [u32],
     mut heap: Heap,
 ) -> bool {
     let n = safe.len()
+    let seen_tag = gen * 2
+    let done_tag = seen_tag + 1
     let use_u32 = n <= std.u32.MAX_U64 && cols <= std.u32.MAX_U64
     let cols32 = cols.to_u32()
     let end_r: u64 = if use_u32 { (end.to_u32() / cols32).to_u64() } else { end / cols }
@@ -181,15 +185,15 @@ priv fn run_astar(
         && (rows.to_f64() * sy + cols.to_f64() * sx) * h_scale < H_MAX_BOUND
 
     heap.clear()
-    seen[start] = gen
+    state[start] = seen_tag
     best[start] = 0.0
     heap.push(0.0, start.to_u32())
 
     while heap.key.len() > 0 {
         let (_, u32at) = heap.pop()
         let u = u32at.to_u64()
-        if done[u] == gen { continue }
-        done[u] = gen
+        if state[u] == done_tag { continue }
+        state[u] = done_tag
         if u == end { return true }
         let safe_u = safe[u]
         let g_u = best[u]
@@ -207,12 +211,13 @@ priv fn run_astar(
             let nc = c0
             while nc <= c1 {
                 let v = row_off + nc
-                if done[v] != gen {
+                let st = state[v]
+                if st != done_tag {
                     let half_step = if same_r { half_sx } else if nc == c { half_sy } else { half_diag }
                     let nd = g_u + (safe_u + safe[v]) * half_step
-                    let prev = if seen[v] == gen { best[v] } else { std.f64.INFINITY }
+                    let prev = if st == seen_tag { best[v] } else { std.f64.INFINITY }
                     if nd < prev {
-                        seen[v] = gen
+                        state[v] = seen_tag
                         best[v] = nd
                         from[v] = u32at
                         let f = if use_h {
@@ -272,8 +277,7 @@ pub struct CostGrid {
     safe: Vec<f64>,
     best: Vec<f64>,
     from: Vec<u32>,
-    seen: Vec<u32>,
-    done: Vec<u32>,
+    state: Vec<u32>,
     gen: u32,
     heap: Heap,
 }
@@ -311,8 +315,7 @@ pub fn CostGrid.build(cost: [f64], rows: u64, cols: u64, sy: f64, sx: f64) -> Co
         safe,
         best: Vec.filled(n, 0.0f64),
         from: Vec.filled(n, NONE),
-        seen: Vec.filled(n, 0u32),
-        done: Vec.filled(n, 0u32),
+        state: Vec.filled(n, 0u32),
         gen: 0u32,
         heap: Heap { key: Vec.with_capacity(cap), node: Vec.with_capacity(cap) },
     }
@@ -333,8 +336,9 @@ pub fn CostGrid.build(cost: [f64], rows: u64, cols: u64, sy: f64, sx: f64) -> Co
 /// so subsequent queries see the original grid. When `start == end`, `start_cost` has no effect
 /// and the call writes `[start]` and returns 1 (failing with `PathTooShort` if `path` is empty).
 ///
-/// Generation stamping avoids clearing the full buffers on each query; when the 32-bit generation
-/// counter wraps at `0xffff_ffff`, the stamp arrays are reset once. Fails with
+/// Generation stamping avoids clearing the full state buffer on each query; when the generation
+/// counter reaches `0x7fff_fffe` (each generation uses tags `gen * 2` and `gen * 2 + 1`), the
+/// state array is reset once. Fails with
 /// `Error.StartOutOfRange`, `Error.EndOutOfRange`, or `Error.PathTooShort` without writing `path`
 /// on failure.
 pub fn CostGrid.route(mut g: CostGrid, start: u64, end: u64, start_cost: Option<f64>, mut path: [u32]) -> u32 fails { Error } {
@@ -345,10 +349,9 @@ pub fn CostGrid.route(mut g: CostGrid, start: u64, end: u64, start_cost: Option<
         path[0] = start.to_u32()
         return 1
     }
-    if g.gen == NONE {
+    if g.gen >= MAX_GEN {
         for i in 0..n {
-            g.seen[i] = 0u32
-            g.done[i] = 0u32
+            g.state[i] = 0u32
         }
         g.gen = 1u32
     } else {
@@ -379,8 +382,7 @@ pub fn CostGrid.route(mut g: CostGrid, start: u64, end: u64, start_cost: Option<
         g.gen,
         mut g.best,
         mut g.from,
-        mut g.seen,
-        mut g.done,
+        mut g.state,
         mut g.heap,
     )
     g.safe[start] = orig_start
@@ -424,8 +426,7 @@ pub fn least_cost(cost: [f64], rows: u64, cols: u64, sy: f64, sx: f64, start: u6
     let diag = std.f64.hypot(sy, sx)
     let best: Vec<f64> = Vec.filled(n, 0.0f64)
     let from: Vec<u32> = Vec.filled(n, NONE)
-    let seen: Vec<u32> = Vec.filled(n, 0u32)
-    let done: Vec<u32> = Vec.filled(n, 0u32)
+    let state: Vec<u32> = Vec.filled(n, 0u32)
     let cap = if n < 4096 { n } else { 4096 }
     let heap = Heap { key: Vec.with_capacity(cap), node: Vec.with_capacity(cap) }
     let reached = run_astar(
@@ -444,8 +445,7 @@ pub fn least_cost(cost: [f64], rows: u64, cols: u64, sy: f64, sx: f64, start: u6
         1u32,
         mut best,
         mut from,
-        mut seen,
-        mut done,
+        mut state,
         mut heap,
     )
     if !reached { return 0 }

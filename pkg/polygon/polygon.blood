@@ -223,7 +223,8 @@ priv fn make_edge(coords: [f64], a: u64, b: u64) -> Edge {
 }
 
 priv const RUN: u64 = 8
-priv const LEAF_POLYS: u64 = 4
+priv const LEAF_POLYS: u64 = 12
+priv const FLAT_LOCATE_MAX: u64 = 24
 priv const NO_NODE: u64 = std.u64.MAX
 
 /// Swaps two entries in a `Vec<u64>`.
@@ -671,18 +672,33 @@ priv fn classify_pair(p: Polygons, poly: u64, x1: f64, y1: f64, x2: f64, y2: f64
 pub fn Polygons.locate(p: Polygons, x: f64, y: f64) -> Place {
     if !x.is_finite() || !y.is_finite() { return .Outside }
     if p.node_lo.len() == 0 { return .Outside }
+    if x < p.node_min_x[0] || x > p.node_max_x[0] ||
+       y < p.node_min_y[0] || y > p.node_max_y[0] {
+        return .Outside
+    }
+    let np = p.poly_min_x.len()
+    if np <= FLAT_LOCATE_MAX {
+        let best_edge: u64 = std.u64.MAX
+        for i in 0..np {
+            if x < p.poly_min_x[i] || x > p.poly_max_x[i] ||
+               y < p.poly_min_y[i] || y > p.poly_max_y[i] {
+                continue
+            }
+            let c = classify_polygon(p, i, x, y)
+            if c == 2 { return .Inside { polygon: i } }
+            if c == 1 && best_edge == std.u64.MAX { best_edge = i }
+        }
+        if best_edge != std.u64.MAX { return .Edge { polygon: best_edge } }
+        return .Outside
+    }
     let best_inside: u64 = std.u64.MAX
     let best_edge: u64 = std.u64.MAX
-    let stack: [u64; 64] = [0u64; 64]
+    let stack: [u32; 64] = [0u32; 64]
     let top: u64 = 1
     while top > 0 {
         top -= 1
-        let node = stack[top]
+        let node = stack[top].to_u64()
         if p.node_min_poly[node] >= best_inside { continue }
-        if x < p.node_min_x[node] || x > p.node_max_x[node] ||
-           y < p.node_min_y[node] || y > p.node_max_y[node] {
-            continue
-        }
         let left = p.node_left[node]
         if left == NO_NODE {
             for k in p.node_lo[node]..p.node_hi[node] {
@@ -703,22 +719,28 @@ pub fn Polygons.locate(p: Polygons, x: f64, y: f64) -> Place {
             let right = p.node_right[node]
             let lmin = p.node_min_poly[left]
             let rmin = p.node_min_poly[right]
+            let lhit = lmin < best_inside &&
+                x >= p.node_min_x[left] && x <= p.node_max_x[left] &&
+                y >= p.node_min_y[left] && y <= p.node_max_y[left]
+            let rhit = rmin < best_inside &&
+                x >= p.node_min_x[right] && x <= p.node_max_x[right] &&
+                y >= p.node_min_y[right] && y <= p.node_max_y[right]
             if lmin <= rmin {
-                if rmin < best_inside {
-                    stack[top] = right
+                if rhit {
+                    stack[top] = right.to_u32()
                     top += 1
                 }
-                if lmin < best_inside {
-                    stack[top] = left
+                if lhit {
+                    stack[top] = left.to_u32()
                     top += 1
                 }
             } else {
-                if lmin < best_inside {
-                    stack[top] = left
+                if lhit {
+                    stack[top] = left.to_u32()
                     top += 1
                 }
-                if rmin < best_inside {
-                    stack[top] = right
+                if rhit {
+                    stack[top] = right.to_u32()
                     top += 1
                 }
             }
