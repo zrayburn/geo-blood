@@ -115,6 +115,70 @@ pub fn x_path(cost: [f64], rows: u32, cols: u32, sy: f64, sx: f64, start: u32, e
     }
 }
 
+/// Batch least-cost paths over one cost grid: validates and sanitizes `cost` once via
+/// `costpath.CostGrid.build`, then routes each `(starts[i], ends[i])` pair sequentially into
+/// `paths`, writing its starting offset to `path_starts[i]` and its cell count to `path_lens[i]`
+/// (0 when unreachable).
+///
+/// `starts` and `ends` must have the same length `k`, and `path_starts` and `path_lens` must have
+/// at least `k` entries. `start_costs` is either empty (no overrides) or length `k`, where `NaN`
+/// means no override and any non-NaN value (including `+inf`) temporarily overrides `starts[i]`'s
+/// cost for that route only (sanitized with the grid's floor/penalty and restored afterwards).
+///
+/// Returns the total number of cells written to `paths` (0 when `k == 0` or every route is
+/// unreachable) on success, and `0xffff_ffff` on any invalid batch lengths or `costpath.Error`
+/// (including `PathTooShort` when `paths` runs out of space).
+@export("geo_path_batch")
+pub fn x_path_batch(
+    cost: [f64],
+    rows: u32,
+    cols: u32,
+    sy: f64,
+    sx: f64,
+    starts: [u32],
+    ends: [u32],
+    start_costs: [f64],
+    mut paths: [u32],
+    mut path_starts: [u32],
+    mut path_lens: [u32],
+) -> u32 {
+    let k = starts.len()
+    if ends.len() != k || path_starts.len() < k || path_lens.len() < k { return 0xffff_ffffu32 }
+    if start_costs.len() != 0 && start_costs.len() != k { return 0xffff_ffffu32 }
+    let has_overrides = start_costs.len() == k
+    let paths_len = paths.len()
+    try {
+        let grid = costpath.CostGrid.build(cost, rows.to_u64(), cols.to_u64(), sy, sx)?
+        let cursor: u64 = 0
+        for i in 0..k {
+            let override: Option<f64> = if has_overrides && !start_costs[i].is_nan() {
+                Option.Some(start_costs[i])
+            } else {
+                Option.None
+            }
+            path_starts[i] = cursor.to_u32()
+            let len = grid.route(
+                starts[i].to_u64(),
+                ends[i].to_u64(),
+                override,
+                mut paths[cursor..paths_len],
+            )?
+            path_lens[i] = len
+            cursor += len.to_u64()
+        }
+        cursor.to_u32()
+    } catch {
+        costpath.Error.EmptyGrid
+        | costpath.Error.Shape { .. }
+        | costpath.Error.BadRowSize { .. }
+        | costpath.Error.BadColSize { .. }
+        | costpath.Error.StartOutOfRange { .. }
+        | costpath.Error.EndOutOfRange { .. }
+        | costpath.Error.PathTooShort { .. }
+        => 0xffff_ffffu32
+    }
+}
+
 fn tiff_code(e: geotiff.BadTiff) -> u32 {
     match e {
         geotiff.BadTiff.TooShort => 1,
@@ -436,6 +500,87 @@ pub fn x_nearest_line_batch(
     }
 }
 
+/// Batch within-distance queries against lines: many flat `[x, y]` points against one set of
+/// lines, built and validated once. Writes `1u8` when any line segment lies within `max_distance`
+/// (inclusive) of point `i`, and `0u8` otherwise, to `within[i]`. Returns `0` on success and
+/// `0xffff_ffff` for malformed lines/starts, odd or non-finite points, negative or non-finite
+/// `max_distance`, or `within` shorter than the point count.
+@export("geo_nearest_line_within_batch")
+pub fn x_nearest_line_within_batch(
+    points: [f64],
+    coords: [f64],
+    starts: [u64],
+    max_distance: f64,
+    mut within: [u8],
+) -> u32 {
+    if points.len() % 2 != 0 { return 0xffff_ffffu32 }
+    if !max_distance.is_finite() || max_distance < 0.0 { return 0xffff_ffffu32 }
+    let n = points.len() / 2
+    if within.len() < n { return 0xffff_ffffu32 }
+    for i in 0..points.len() {
+        if !points[i].is_finite() { return 0xffff_ffffu32 }
+    }
+    try {
+        let lines = vector.Lines.build(coords, starts)?
+        for i in 0..n {
+            within[i] = if lines.within(points[i * 2], points[i * 2 + 1], max_distance) { 1u8 } else { 0u8 }
+        }
+        0u32
+    } catch {
+        vector.BadInput.Empty {}
+        | vector.BadInput.OddCoordinates { .. }
+        | vector.BadInput.NoLines {}
+        | vector.BadInput.BadStarts { .. }
+        | vector.BadInput.TooFewVertices { .. }
+        | vector.BadInput.BufferTooSmall { .. }
+        | vector.BadInput.BadTolerance {}
+        | vector.BadInput.NonFinite {}
+        => 0xffff_ffffu32
+    }
+}
+
+/// Rasterises flat polygon slices (`coords`, `rings`, `polygons`) onto a north-up `rows` × `cols`
+/// grid covering `[west, east] × [south, north]` via `polygon.mask`. Row 0 is the northernmost row
+/// and column 0 is the westernmost column; cell centres sit half a cell in from the edges. Rings
+/// within one polygon combine even-odd so holes subtract, and separate polygons OR bit 0 into
+/// `out` (unburned cells are left unchanged; callers should zero-fill `out` for a fresh mask).
+/// A cell is burned iff its centre is strictly inside at least one polygon. `out.len()` must
+/// equal `rows * cols`. Returns `0` on success and `0xffff_ffff` on any `polygon.BadInput`.
+@export("geo_polygon_mask")
+pub fn x_polygon_mask(
+    coords: [f64],
+    rings: [u64],
+    polygons: [u64],
+    west: f64,
+    south: f64,
+    east: f64,
+    north: f64,
+    rows: u32,
+    cols: u32,
+    mut out: [u8],
+) -> u32 {
+    let g = polygon.Grid { west, south, east, north, rows: rows.to_u64(), cols: cols.to_u64() }
+    try {
+        polygon.mask(coords, rings, polygons, g, mut out)?
+        0u32
+    } catch {
+        polygon.BadInput.OddCoordinates { .. }
+        | polygon.BadInput.NonFinite {}
+        | polygon.BadInput.NoRings {}
+        | polygon.BadInput.NoPolygons {}
+        | polygon.BadInput.BadRings { .. }
+        | polygon.BadInput.ShortRing { .. }
+        | polygon.BadInput.BadPolygons { .. }
+        | polygon.BadInput.TooLarge {}
+        | polygon.BadInput.TooSmall {}
+        | polygon.BadInput.NoScanLines {}
+        | polygon.BadInput.BadGrid {}
+        | polygon.BadInput.GridOverflow {}
+        | polygon.BadInput.OutputSize { .. }
+        => 0xffff_ffffu32
+    }
+}
+
 /// Batch point-in-polygon queries: many flat `[x, y]` points against one set of polygons.
 /// Validation and index construction happen once. Writes 0 outside, 1 edge and 2 inside to
 /// `places[i]`, and the zero-based polygon index to `indices[i]` (`0xffff_ffff` when outside).
@@ -486,6 +631,9 @@ pub fn x_polygon_locate_batch(
         | polygon.BadInput.TooLarge {}
         | polygon.BadInput.TooSmall {}
         | polygon.BadInput.NoScanLines {}
+        | polygon.BadInput.BadGrid {}
+        | polygon.BadInput.GridOverflow {}
+        | polygon.BadInput.OutputSize { .. }
         => 0xffff_ffffu32
     }
 }
@@ -530,10 +678,11 @@ pub fn x_polygon_covered_length_batch(
         if n == 0 {
             let _ = ps.covered_length([])?
         }
+        let scratch = polygon.CoverScratch.new()
         for i in 0..n {
             let s = starts[i]
             let e = if i + 1 < n { starts[i + 1] } else { verts }
-            let got = ps.covered_length(lines[s * 2..e * 2])?
+            let got = ps.covered_length_with(lines[s * 2..e * 2], mut scratch)?
             covered[i] = got.0
             total[i] = got.1
         }
@@ -549,6 +698,9 @@ pub fn x_polygon_covered_length_batch(
         | polygon.BadInput.TooLarge {}
         | polygon.BadInput.TooSmall {}
         | polygon.BadInput.NoScanLines {}
+        | polygon.BadInput.BadGrid {}
+        | polygon.BadInput.GridOverflow {}
+        | polygon.BadInput.OutputSize { .. }
         => 0xffff_ffffu32
     }
 }
@@ -600,6 +752,9 @@ pub fn x_polygon_covered_area_batch(
         | polygon.BadInput.TooLarge {}
         | polygon.BadInput.TooSmall {}
         | polygon.BadInput.NoScanLines {}
+        | polygon.BadInput.BadGrid {}
+        | polygon.BadInput.GridOverflow {}
+        | polygon.BadInput.OutputSize { .. }
         => 0xffff_ffffu32
     }
 }
@@ -627,6 +782,44 @@ pub fn x_nearest_point_batch(
             let hit = index.nearest(queries[i * 2], queries[i * 2 + 1])
             dist[i] = hit.distance
             idx[i] = hit.point.to_u32()
+        }
+        0u32
+    } catch {
+        vector.BadInput.Empty {}
+        | vector.BadInput.OddCoordinates { .. }
+        | vector.BadInput.NoLines {}
+        | vector.BadInput.BadStarts { .. }
+        | vector.BadInput.TooFewVertices { .. }
+        | vector.BadInput.BufferTooSmall { .. }
+        | vector.BadInput.BadTolerance {}
+        | vector.BadInput.NonFinite {}
+        => 0xffff_ffffu32
+    }
+}
+
+/// Batch within-distance queries against points: many flat `[x, y]` queries against one point set,
+/// built and validated once. Writes `1u8` when any indexed point lies within `max_distance`
+/// (inclusive) of query `i`, and `0u8` otherwise, to `within[i]`. Returns `0` on success and
+/// `0xffff_ffff` for an odd or non-finite query list, malformed points, negative or non-finite
+/// `max_distance`, or `within` shorter than the query count.
+@export("geo_nearest_point_within_batch")
+pub fn x_nearest_point_within_batch(
+    queries: [f64],
+    points: [f64],
+    max_distance: f64,
+    mut within: [u8],
+) -> u32 {
+    if queries.len() % 2 != 0 { return 0xffff_ffffu32 }
+    if !max_distance.is_finite() || max_distance < 0.0 { return 0xffff_ffffu32 }
+    let n = queries.len() / 2
+    if within.len() < n { return 0xffff_ffffu32 }
+    for i in 0..queries.len() {
+        if !queries[i].is_finite() { return 0xffff_ffffu32 }
+    }
+    try {
+        let index = vector.Points.build(points)?
+        for i in 0..n {
+            within[i] = if index.within(queries[i * 2], queries[i * 2 + 1], max_distance) { 1u8 } else { 0u8 }
         }
         0u32
     } catch {
@@ -790,6 +983,10 @@ pub fn root(flag: u32) -> u32 {
         let _ = x_bilinear(z, 1, 1, 0.0, 0.0, mut o)
         let _ = x_percentiles(z, z, mut o)
         let _ = x_path(z, 1, 1, 1.0, 1.0, 0, 0, mut u)
+        let pb_out: [u32; 1] = [0u32]
+        let pb_starts: [u32; 1] = [0u32]
+        let pb_lens: [u32; 1] = [0u32]
+        let _ = x_path_batch(z, 1, 1, 1.0, 1.0, u, u, z, mut pb_out, mut pb_starts, mut pb_lens)
         let _ = x_tiff_info(b, mut d)
         let _ = x_tiff_read(b, 0.0, mut f)
         let _ = x_tiff_open_prefix(b, mut d)
@@ -816,10 +1013,16 @@ pub fn root(flag: u32) -> u32 {
         let qd: [f64; 1] = [0.0f64; 1]
         let _ = x_nearest_line(0.0, 0.0, q, st, mut d)
         let _ = x_nearest_line_batch(q, q, st, mut qd, mut u, mut d)
+        let wl: [u8; 1] = [0u8]
+        let _ = x_nearest_line_within_batch(q, q, st, 1.0, mut wl)
+        let pm: [u8; 1] = [0u8]
+        let _ = x_polygon_mask(q, st, st, 0.0, 0.0, 1.0, 1.0, 1, 1, mut pm)
         let pl: [u8; 1] = [0u8]
         let pi: [u32; 1] = [0u32]
         let _ = x_polygon_locate_batch(q, q, st, st, mut pl, mut pi)
         let _ = x_nearest_point_batch(q, q, mut qd, mut u)
+        let wp: [u8; 1] = [0u8]
+        let _ = x_nearest_point_within_batch(q, q, 1.0, mut wp)
         let _ = x_polygon_covered_length_batch(q, st, q, st, st, mut qd, mut d)
         let _ = x_polygon_covered_area_batch(q, st, st, q, st, st, 1, mut qd, mut d)
         let _ = x_simplify(q, 0.0, mut d)
