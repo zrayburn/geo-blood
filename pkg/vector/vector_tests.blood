@@ -629,3 +629,182 @@ test "Lines.nearest and nearest_line keep tiny cross products" {
     assert sw.1 == 0 && sh.line == 0
     assert sh.distance == eps && sw.0 == eps
 }
+
+test "Lines.nearest matches nearest_line on large UTM-scale scattered lines" {
+    let state: u64 = 0x517cc1b727220a95
+    let coords: Vec<f64> = []
+    let starts: Vec<u64> = []
+    for l in 0..320u64 {
+        starts.push(coords.len() / 2)
+        state = step(state)
+        let bx = 490000.0 + frac(state) * 20000.0
+        state = step(state)
+        let by = 4990000.0 + frac(state) * 20000.0
+        state = step(state)
+        let nv: u64 = if l % 10 == 0 {
+            20 + (state >> 8) % 25
+        } else {
+            2 + (state >> 8) % 6
+        }
+        coords.push(bx)
+        coords.push(by)
+        let cx = bx
+        let cy = by
+        for v in 1..nv {
+            state = step(state)
+            cx = cx + (frac(state) - 0.5) * 400.0
+            state = step(state)
+            cy = cy + (frac(state) - 0.5) * 400.0
+            coords.push(cx)
+            coords.push(cy)
+        }
+    }
+    let index = vector.Lines.build(coords, starts)?
+    let out: Vec<f64> = Vec.filled(2, 0.0f64)
+    for q in 0..100u64 {
+        state = step(state)
+        let px = 489000.0 + frac(state) * 22000.0
+        state = step(state)
+        let py = 4989000.0 + frac(state) * 22000.0
+        let want = vector.nearest_line(px, py, coords, starts, mut out)?
+        let got = index.nearest(px, py)
+        assert got.line == want.1
+        assert (got.distance - want.0).abs() <= 1e-9 * (1.0 + want.0)
+        assert (got.x - out[0]).abs() <= 1e-9 * (1.0 + out[0].abs())
+        assert (got.y - out[1]).abs() <= 1e-9 * (1.0 + out[1].abs())
+        let d = got.distance
+        assert index.within(px, py, d)
+        assert index.within(px, py, d + 1.0)
+        if d > 1e-6 {
+            assert !index.within(px, py, d * (1.0 - 1e-9))
+        }
+    }
+}
+
+test "Lines.nearest matches nearest_line on multi-level extreme-scale BVH" {
+    let state: u64 = 0xd1b54a32d192ed03
+    let scales: Vec<f64> = [1.0e100, 1.0e-100]
+    let out: Vec<f64> = Vec.filled(2, 0.0f64)
+    for s_i in 0..scales.len() {
+        let scale = scales[s_i]
+        let coords: Vec<f64> = []
+        let starts: Vec<u64> = []
+        for l in 0..64u64 {
+            starts.push(coords.len() / 2)
+            state = step(state)
+            let bx = (frac(state) - 0.5) * 1000.0 * scale
+            state = step(state)
+            let by = (frac(state) - 0.5) * 1000.0 * scale
+            coords.push(bx)
+            coords.push(by)
+            for v in 1..4u64 {
+                state = step(state)
+                let x = bx + (frac(state) - 0.5) * 200.0 * scale
+                state = step(state)
+                let y = by + (frac(state) - 0.5) * 200.0 * scale
+                coords.push(x)
+                coords.push(y)
+            }
+        }
+        let index = vector.Lines.build(coords, starts)?
+        for q in 0..40u64 {
+            state = step(state)
+            let px = (frac(state) - 0.5) * 1200.0 * scale
+            state = step(state)
+            let py = (frac(state) - 0.5) * 1200.0 * scale
+            let want = vector.nearest_line(px, py, coords, starts, mut out)?
+            let got = index.nearest(px, py)
+            assert got.line == want.1
+            assert (got.distance - want.0).abs() <= 1e-10 * want.0
+            assert (got.x - out[0]).abs() <= 1e-10 * (scale + out[0].abs())
+            assert (got.y - out[1]).abs() <= 1e-10 * (scale + out[1].abs())
+            assert index.within(px, py, got.distance)
+            assert index.within(px, py, got.distance * 2.0)
+            if got.distance > 0.0 {
+                assert !index.within(px, py, got.distance * 0.5)
+                assert !index.within(px, py, got.distance * (1.0 - 1e-10))
+            }
+        }
+        assert !index.within(0.0, 0.0, -scale)
+        assert !index.within(0.0, 0.0, std.f64.NAN)
+        assert !index.within(0.0, 0.0, std.f64.INFINITY)
+    }
+}
+
+test "Lines.nearest breaks ties across multiple BVH leaves" {
+    let coords: Vec<f64> = []
+    let starts: Vec<u64> = []
+    // Place 64 scattered lines far away so the BVH splits into many leaves, with line 5 and
+    // line 50 both exactly distance 10.0 from the origin and line 50 closer in tree order.
+    for l in 0..64u64 {
+        starts.push(coords.len() / 2)
+        if l == 5u64 {
+            coords.push(10.0); coords.push(-5.0)
+            coords.push(10.0); coords.push(5.0)
+        } else if l == 50u64 {
+            coords.push(-10.0); coords.push(-5.0)
+            coords.push(-10.0); coords.push(5.0)
+        } else {
+            let x = 100.0 + l.to_f64() * 20.0
+            coords.push(x); coords.push(0.0)
+            coords.push(x + 1.0); coords.push(1.0)
+        }
+    }
+    let index = vector.Lines.build(coords, starts)?
+    let hit = index.nearest(0.0, 0.0)
+    assert hit.line == 5
+    assert (hit.distance - 10.0).abs() <= 1e-12
+    assert hit.x == 10.0 && hit.y == 0.0
+    assert index.within(0.0, 0.0, 10.0)
+    assert !index.within(0.0, 0.0, 9.999999999)
+    // Also test a zero-distance tie between line 5 and line 50.
+    let zero_coords: Vec<f64> = []
+    let zero_starts: Vec<u64> = []
+    for l in 0..64u64 {
+        zero_starts.push(zero_coords.len() / 2)
+        if l == 5u64 || l == 50u64 {
+            zero_coords.push(-5.0); zero_coords.push(0.0)
+            zero_coords.push(5.0); zero_coords.push(0.0)
+        } else {
+            let x = 100.0 + l.to_f64() * 20.0
+            zero_coords.push(x); zero_coords.push(0.0)
+            zero_coords.push(x + 1.0); zero_coords.push(1.0)
+        }
+    }
+    let zero_index = vector.Lines.build(zero_coords, zero_starts)?
+    let zhit = zero_index.nearest(0.0, 0.0)
+    assert zhit.line == 5 && zhit.distance == 0.0
+    assert zero_index.within(0.0, 0.0, 0.0)
+    assert !zero_index.within(0.0, 1.0e-12, 0.0)
+}
+
+test "Lines.within handles boundaries, zero, negative and non-finite inputs" {
+    let coords: Vec<f64> = [
+        0.0, 0.0, 10.0, 0.0,
+        50.0, 50.0, 60.0, 50.0,
+        100.0, 0.0, 100.0, 20.0,
+    ]
+    let starts: Vec<u64> = [0u64, 2, 4]
+    let index = vector.Lines.build(coords, starts)?
+    assert index.within(5.0, 3.0, 5.0)
+    assert index.within(5.0, 3.0, 3.0)
+    assert !index.within(5.0, 3.0, 2.999999999999)
+    assert !index.within(5.0, 3.0, 0.0)
+    assert index.within(5.0, 0.0, 0.0)
+    assert index.within(0.0, 0.0, 0.0)
+    assert index.within(100.0, 10.0, 0.0)
+    assert !index.within(5.0, 1.0, -1.0)
+    assert !index.within(5.0, 0.0, -0.0001)
+    assert !index.within(5.0, 0.0, std.f64.NAN)
+    assert !index.within(5.0, 0.0, std.f64.INFINITY)
+    assert !index.within(5.0, 0.0, -std.f64.INFINITY)
+    assert !index.within(std.f64.NAN, 0.0, 1000.0)
+    assert !index.within(0.0, std.f64.INFINITY, 1000.0)
+    assert !index.within(-std.f64.INFINITY, 0.0, 1000.0)
+    // Out-of-fast-range max_distance and query coordinates fall back to scaled path cleanly.
+    assert index.within(5.0, 0.0, 1.0e100)
+    assert !index.within(5.0, 1.0e-90, 1.0e-100)
+    assert index.within(5.0, 1.0e-100, 1.0e-100)
+    assert !index.within(5.0, 1.0e100, 1.0e90)
+    assert index.within(5.0, 1.0e100, 1.0e100)
+}
