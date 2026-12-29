@@ -402,3 +402,241 @@ test "geo_polygon_covered_area_batch rejects malformed input" {
     assert wasm.x_polygon_covered_area_batch(empty_f64, empty_u64, empty_u64, huge_poly, one_ring, one_ring, 8, mut covered, mut total) == 0xffff_ffffu32
     assert wasm.x_polygon_covered_area_batch(empty_f64, empty_u64, empty_u64, tiny_poly, one_ring, one_ring, 8, mut covered, mut total) == 0xffff_ffffu32
 }
+
+test "geo_polygon_mask burns holes overlaps and leaves edges unburned" {
+    // Grid: [0, 6] x [0, 4], 4x6 -> unit cells with centres at 0.5, 1.5, ..., 5.5 and 3.5, 2.5, 1.5, 0.5.
+    // Poly 0: [0, 4] x [0, 4] with a hole [1, 3] x [1, 3].
+    // Poly 1: [2, 5] x [1, 3] overlapping Poly 0's hole and right edge (tests OR union).
+    // Poly 2: edge-only line-aligned square [5, 6] x [0, 4] whose boundary hits col centre 5.5 nowhere.
+    let coords: Vec<f64> = [
+        0.0, 0.0, 4.0, 0.0, 4.0, 4.0, 0.0, 4.0,
+        1.0, 1.0, 3.0, 1.0, 3.0, 3.0, 1.0, 3.0,
+        2.0, 1.0, 5.0, 1.0, 5.0, 3.0, 2.0, 3.0,
+    ]
+    let rings: Vec<u64> = [0u64, 4, 8]
+    let polygons: Vec<u64> = [0u64, 2]
+    let out: Vec<u8> = Vec.filled(24, 0u8)
+    let code = wasm.x_polygon_mask(coords, rings, polygons, 0.0, 0.0, 6.0, 4.0, 4, 6, mut out)
+    assert code == 0
+    let want: Vec<u8> = [
+        1u8, 1, 1, 1, 0, 0,
+        1u8, 0, 1, 1, 1, 0,
+        1u8, 0, 1, 1, 1, 0,
+        1u8, 1, 1, 1, 0, 0,
+    ]
+    assert out == want
+
+    // A cell centre sitting exactly on an edge is unburned by a single polygon.
+    let edge_coords: Vec<f64> = [0.5, 0.0, 2.5, 0.0, 2.5, 2.0, 0.5, 2.0]
+    let edge_rings: Vec<u64> = [0u64]
+    let edge_polys: Vec<u64> = [0u64]
+    let edge_out: Vec<u8> = Vec.filled(6, 0u8)
+    assert wasm.x_polygon_mask(edge_coords, edge_rings, edge_polys, 0.0, 0.0, 3.0, 2.0, 2, 3, mut edge_out) == 0
+    assert edge_out == [0u8, 1, 0, 0, 1, 0]
+
+    // Empty polygon set leaves output untouched and succeeds.
+    let empty_f64: Vec<f64> = []
+    let empty_u64: Vec<u64> = []
+    let untouched: Vec<u8> = [0u8, 1, 0, 0]
+    assert wasm.x_polygon_mask(empty_f64, empty_u64, empty_u64, 0.0, 0.0, 2.0, 2.0, 2, 2, mut untouched) == 0
+    assert untouched == [0u8, 1, 0, 0]
+
+    // Empty grid succeeds with empty output.
+    let empty_out: Vec<u8> = []
+    assert wasm.x_polygon_mask(edge_coords, edge_rings, edge_polys, 0.0, 0.0, 2.0, 2.0, 0, 2, mut empty_out) == 0
+}
+
+test "geo_polygon_mask rejects bad grid wrong output size and bad polygons" {
+    let coords: Vec<f64> = [0.0, 0.0, 2.0, 0.0, 2.0, 2.0, 0.0, 2.0]
+    let rings: Vec<u64> = [0u64]
+    let polygons: Vec<u64> = [0u64]
+    let out: Vec<u8> = Vec.filled(4, 0u8)
+    assert wasm.x_polygon_mask(coords, rings, polygons, 2.0, 0.0, 0.0, 2.0, 2, 2, mut out) == 0xffff_ffffu32
+    assert wasm.x_polygon_mask(coords, rings, polygons, 0.0, 2.0, 2.0, 2.0, 2, 2, mut out) == 0xffff_ffffu32
+    assert wasm.x_polygon_mask(coords, rings, polygons, std.f64.NAN, 0.0, 2.0, 2.0, 2, 2, mut out) == 0xffff_ffffu32
+    let short_out: Vec<u8> = Vec.filled(3, 0u8)
+    assert wasm.x_polygon_mask(coords, rings, polygons, 0.0, 0.0, 2.0, 2.0, 2, 2, mut short_out) == 0xffff_ffffu32
+    let long_out: Vec<u8> = Vec.filled(5, 0u8)
+    assert wasm.x_polygon_mask(coords, rings, polygons, 0.0, 0.0, 2.0, 2.0, 2, 2, mut long_out) == 0xffff_ffffu32
+    let odd: Vec<f64> = [0.0, 0.0, 1.0]
+    assert wasm.x_polygon_mask(odd, rings, polygons, 0.0, 0.0, 2.0, 2.0, 2, 2, mut out) == 0xffff_ffffu32
+    let bad_polys: Vec<u64> = [1u64]
+    assert wasm.x_polygon_mask(coords, rings, bad_polys, 0.0, 0.0, 2.0, 2.0, 2, 2, mut out) == 0xffff_ffffu32
+}
+
+test "geo_path_batch routes multiple pairs restores start_costs and handles edge cases" {
+    // 3x3 grid:
+    //   0: 1.0   1: 100.0   2: 1.0
+    //   3: 1.0   4: 100.0   5: 1.0
+    //   6: 1.0   7: 1.0     8: 1.0
+    // Route 0: 0 -> 2 with start_cost override = NaN (no override).
+    // Route 1: 0 -> 2 with start_cost override = 1000.0 (still succeeds and returns a path).
+    // Route 2: 0 -> 2 with start_cost override = NaN (matches standalone baseline).
+    // Route 3: 4 -> 4 (start == end -> length 1).
+    let cost: Vec<f64> = [
+        1.0, 100.0, 1.0,
+        1.0, 100.0, 1.0,
+        1.0, 1.0, 1.0,
+    ]
+    let base_path: Vec<u32> = Vec.filled(9, 0u32)
+    let base_len = wasm.x_path(cost, 3, 3, 1.0, 1.0, 0, 2, mut base_path)
+    assert base_len > 0 && base_len != 0xffff_ffffu32
+
+    let r_starts: Vec<u32> = [0u32, 0, 0, 4]
+    let r_ends: Vec<u32> = [2u32, 2, 2, 4]
+    let r_sc: Vec<f64> = [std.f64.NAN, 1000.0, std.f64.NAN, std.f64.NAN]
+    let paths: Vec<u32> = Vec.filled(32, 99u32)
+    let p_starts: Vec<u32> = Vec.filled(4, 0u32)
+    let p_lens: Vec<u32> = Vec.filled(4, 0u32)
+    let total = wasm.x_path_batch(cost, 3, 3, 1.0, 1.0, r_starts, r_ends, r_sc, mut paths, mut p_starts, mut p_lens)
+    assert total != 0xffff_ffffu32
+    assert p_lens[0] == base_len
+    assert p_lens[2] == base_len
+    assert p_lens[3] == 1
+    assert p_starts[0] == 0
+    assert p_starts[1] == p_lens[0]
+    assert p_starts[2] == p_starts[1] + p_lens[1]
+    assert p_starts[3] == p_starts[2] + p_lens[2]
+    assert total == p_starts[3] + p_lens[3]
+    for i in 0..base_len.to_u64() {
+        assert paths[p_starts[0].to_u64() + i] == base_path[i]
+        assert paths[p_starts[2].to_u64() + i] == base_path[i]
+    }
+    assert paths[p_starts[3].to_u64()] == 4u32
+
+    // Empty start_costs slice means no overrides.
+    let no_sc: Vec<f64> = []
+    let p2: Vec<u32> = Vec.filled(32, 0u32)
+    let s2: Vec<u32> = Vec.filled(4, 0u32)
+    let l2: Vec<u32> = Vec.filled(4, 0u32)
+    let total2 = wasm.x_path_batch(cost, 3, 3, 1.0, 1.0, r_starts, r_ends, no_sc, mut p2, mut s2, mut l2)
+    assert total2 != 0xffff_ffffu32
+    assert l2[0] == base_len && l2[1] == base_len && l2[2] == base_len && l2[3] == 1
+
+    // Override restoration test:
+    //   0: 1.0    1: 100.0  2: 1.0
+    //   3: 10.0   4: 10.0   5: 10.0
+    // Route 0 starts at cell 1 with start_cost override = 1.0 (goes 1 -> 2).
+    // Route 1 runs 0 -> 2 with NaN override: if cell 1 stayed 1.0 it would pick [0, 1, 2]
+    // (cost 2.0), whereas with cell 1 restored to 100.0 it picks [0, 4, 2] (cost ~15.56 < 101.0).
+    let restore_grid: Vec<f64> = [
+        1.0, 100.0, 1.0,
+        10.0, 10.0, 10.0,
+    ]
+    let rs: Vec<u32> = [1u32, 0]
+    let re: Vec<u32> = [2u32, 2]
+    let rsc: Vec<f64> = [1.0, std.f64.NAN]
+    let rp: Vec<u32> = Vec.filled(16, 0u32)
+    let rps: Vec<u32> = Vec.filled(2, 0u32)
+    let rpl: Vec<u32> = Vec.filled(2, 0u32)
+    let rt = wasm.x_path_batch(restore_grid, 2, 3, 1.0, 1.0, rs, re, rsc, mut rp, mut rps, mut rpl)
+    assert rt != 0xffff_ffffu32
+    assert rpl[0] == 2 && rp[0] == 1 && rp[1] == 2
+    assert rpl[1] == 3
+    assert rp[rps[1].to_u64()] == 0 && rp[rps[1].to_u64() + 1] == 4 && rp[rps[1].to_u64() + 2] == 2
+
+    // Route 0 override with +inf still succeeds and is restored for route 1.
+    let inf_sc: Vec<f64> = [std.f64.INFINITY, std.f64.NAN]
+    let rt_inf = wasm.x_path_batch(restore_grid, 2, 3, 1.0, 1.0, rs, re, inf_sc, mut rp, mut rps, mut rpl)
+    assert rt_inf != 0xffff_ffffu32 && rpl[0] == 2 && rpl[1] == 3
+    assert rp[rps[1].to_u64()] == 0 && rp[rps[1].to_u64() + 1] == 4 && rp[rps[1].to_u64() + 2] == 2
+
+    // Empty batch returns 0 on valid grid.
+    let e_u32: Vec<u32> = []
+    let e_p: Vec<u32> = []
+    let e_ps: Vec<u32> = []
+    let e_pl: Vec<u32> = []
+    let e_f64: Vec<f64> = []
+    assert wasm.x_path_batch(cost, 3, 3, 1.0, 1.0, e_u32, e_u32, e_f64, mut e_p, mut e_ps, mut e_pl) == 0
+}
+
+test "geo_path_batch rejects PathTooShort bad lengths and bad grids" {
+    let cost: Vec<f64> = [1.0, 1.0, 1.0, 1.0]
+    let starts: Vec<u32> = [0u32, 0]
+    let ends: Vec<u32> = [3u32, 3]
+    let no_sc: Vec<f64> = []
+    let p_starts: Vec<u32> = Vec.filled(2, 0u32)
+    let p_lens: Vec<u32> = Vec.filled(2, 0u32)
+    // Short paths buffer (each 0->3 route needs 2 cells, so 3 total is too short).
+    let short_paths: Vec<u32> = Vec.filled(3, 0u32)
+    assert wasm.x_path_batch(cost, 2, 2, 1.0, 1.0, starts, ends, no_sc, mut short_paths, mut p_starts, mut p_lens) == 0xffff_ffffu32
+    // Exactly enough space (4 cells) succeeds.
+    let ok_paths: Vec<u32> = Vec.filled(4, 0u32)
+    assert wasm.x_path_batch(cost, 2, 2, 1.0, 1.0, starts, ends, no_sc, mut ok_paths, mut p_starts, mut p_lens) == 4
+    // Mismatched ends / start_costs / short path_starts / short path_lens.
+    let bad_ends: Vec<u32> = [3u32]
+    assert wasm.x_path_batch(cost, 2, 2, 1.0, 1.0, starts, bad_ends, no_sc, mut ok_paths, mut p_starts, mut p_lens) == 0xffff_ffffu32
+    let bad_sc: Vec<f64> = [1.0]
+    assert wasm.x_path_batch(cost, 2, 2, 1.0, 1.0, starts, ends, bad_sc, mut ok_paths, mut p_starts, mut p_lens) == 0xffff_ffffu32
+    let short_ps: Vec<u32> = Vec.filled(1, 0u32)
+    assert wasm.x_path_batch(cost, 2, 2, 1.0, 1.0, starts, ends, no_sc, mut ok_paths, mut short_ps, mut p_lens) == 0xffff_ffffu32
+    let short_pl: Vec<u32> = Vec.filled(1, 0u32)
+    assert wasm.x_path_batch(cost, 2, 2, 1.0, 1.0, starts, ends, no_sc, mut ok_paths, mut p_starts, mut short_pl) == 0xffff_ffffu32
+    // Bad grid / out-of-range start / empty batch on bad grid.
+    assert wasm.x_path_batch(cost, 0, 2, 1.0, 1.0, starts, ends, no_sc, mut ok_paths, mut p_starts, mut p_lens) == 0xffff_ffffu32
+    let oob_starts: Vec<u32> = [9u32, 0]
+    assert wasm.x_path_batch(cost, 2, 2, 1.0, 1.0, oob_starts, ends, no_sc, mut ok_paths, mut p_starts, mut p_lens) == 0xffff_ffffu32
+    let e_u32: Vec<u32> = []
+    let e_p: Vec<u32> = []
+    let e_ps: Vec<u32> = []
+    let e_pl: Vec<u32> = []
+    assert wasm.x_path_batch(cost, 3, 2, 1.0, 1.0, e_u32, e_u32, no_sc, mut e_p, mut e_ps, mut e_pl) == 0xffff_ffffu32
+}
+
+test "geo_nearest_line_within_batch checks hits misses boundary and rejects bad input" {
+    let coords: Vec<f64> = [0.0, 0.0, 10.0, 0.0, 20.0, 0.0, 20.0, 10.0]
+    let starts: Vec<u64> = [0u64, 2]
+    // Distances: 0.0, 2.0 (exact boundary), 2.0001 (miss), 5.0 (miss)
+    let points: Vec<f64> = [5.0, 0.0, 22.0, 3.0, 22.0001, 3.0, 0.0, 5.0]
+    let within: Vec<u8> = Vec.filled(4, 9u8)
+    assert wasm.x_nearest_line_within_batch(points, coords, starts, 2.0, mut within) == 0
+    assert within == [1u8, 1, 0, 0]
+
+    // max_distance == 0.0 only hits points exactly on a line.
+    assert wasm.x_nearest_line_within_batch(points, coords, starts, 0.0, mut within) == 0
+    assert within == [1u8, 0, 0, 0]
+
+    // Empty queries succeed.
+    let e_f64: Vec<f64> = []
+    let e_u8: Vec<u8> = []
+    assert wasm.x_nearest_line_within_batch(e_f64, coords, starts, 1.0, mut e_u8) == 0
+
+    // Reject negative/NaN/Inf max_distance, odd/NaN points, short within, bad coords.
+    assert wasm.x_nearest_line_within_batch(points, coords, starts, -1.0, mut within) == 0xffff_ffffu32
+    assert wasm.x_nearest_line_within_batch(points, coords, starts, std.f64.NAN, mut within) == 0xffff_ffffu32
+    assert wasm.x_nearest_line_within_batch(points, coords, starts, std.f64.INFINITY, mut within) == 0xffff_ffffu32
+    assert wasm.x_nearest_line_within_batch([1.0], coords, starts, 1.0, mut within) == 0xffff_ffffu32
+    assert wasm.x_nearest_line_within_batch([std.f64.NAN, 0.0], coords, starts, 1.0, mut within) == 0xffff_ffffu32
+    let short_w: Vec<u8> = Vec.filled(3, 0u8)
+    assert wasm.x_nearest_line_within_batch(points, coords, starts, 1.0, mut short_w) == 0xffff_ffffu32
+    assert wasm.x_nearest_line_within_batch(points, [0.0, 0.0, 1.0], starts, 1.0, mut within) == 0xffff_ffffu32
+}
+
+test "geo_nearest_point_within_batch checks hits misses boundary and rejects bad input" {
+    let points: Vec<f64> = [0.0, 0.0, 10.0, 0.0, 0.0, 10.0]
+    // Distances: 0.0, 3.0 (exact boundary), 3.0001 (miss), 5.0 (miss)
+    let queries: Vec<f64> = [10.0, 0.0, 0.0, 3.0, 0.0, 3.0001, 5.0, 0.0]
+    let within: Vec<u8> = Vec.filled(4, 9u8)
+    assert wasm.x_nearest_point_within_batch(queries, points, 3.0, mut within) == 0
+    assert within == [1u8, 1, 0, 0]
+
+    // max_distance == 0.0 only hits exact matches.
+    assert wasm.x_nearest_point_within_batch(queries, points, 0.0, mut within) == 0
+    assert within == [1u8, 0, 0, 0]
+
+    // Empty queries succeed.
+    let e_f64: Vec<f64> = []
+    let e_u8: Vec<u8> = []
+    assert wasm.x_nearest_point_within_batch(e_f64, points, 1.0, mut e_u8) == 0
+
+    // Reject negative/NaN/Inf max_distance, odd/NaN queries, short within, empty/odd points.
+    assert wasm.x_nearest_point_within_batch(queries, points, -0.5, mut within) == 0xffff_ffffu32
+    assert wasm.x_nearest_point_within_batch(queries, points, std.f64.NAN, mut within) == 0xffff_ffffu32
+    assert wasm.x_nearest_point_within_batch(queries, points, std.f64.INFINITY, mut within) == 0xffff_ffffu32
+    assert wasm.x_nearest_point_within_batch([1.0], points, 1.0, mut within) == 0xffff_ffffu32
+    assert wasm.x_nearest_point_within_batch([std.f64.NAN, 0.0], points, 1.0, mut within) == 0xffff_ffffu32
+    let short_w: Vec<u8> = Vec.filled(3, 0u8)
+    assert wasm.x_nearest_point_within_batch(queries, points, 1.0, mut short_w) == 0xffff_ffffu32
+    assert wasm.x_nearest_point_within_batch(queries, e_f64, 1.0, mut within) == 0xffff_ffffu32
+    assert wasm.x_nearest_point_within_batch(queries, [0.0, 0.0, 1.0], 1.0, mut within) == 0xffff_ffffu32
+}

@@ -138,3 +138,411 @@ test "very small cell sizes keep a positive diagonal step" {
     assert n == 3
     assert path[0] == 0 && path[1] == 1 && path[2] == 3
 }
+
+test "start equal to end requires at least one path slot" {
+    let cost: Vec<f64> = Vec.filled(4, 1.0f64)
+    let path: Vec<u32> = []
+    let hit = try {
+        let _ = costpath.least_cost(cost, 2, 2, 1.0, 1.0, 2, 2, mut path)?
+        0u32
+    } catch {
+        costpath.Error.PathTooShort { need, have } => if need == 1 && have == 0 { 1u32 } else { 0u32 }
+        costpath.Error.EmptyGrid | costpath.Error.Shape { .. } | costpath.Error.BadRowSize { .. } | costpath.Error.BadColSize { .. } | costpath.Error.StartOutOfRange { .. } | costpath.Error.EndOutOfRange { .. } => 0u32
+    }
+    assert hit == 1
+}
+
+// Reference sanitizer + plain O(n^2) Dijkstra for exact optimality checks against A*.
+fn ref_sanitize_grid(cost: [f64], start: u64, start_cost: Option<f64>) -> Vec<f64> {
+    let n = cost.len()
+    let lo: f64 = std.f64.INFINITY
+    let hi: f64 = 0.0
+    for i in 0..n {
+        let x = cost[i]
+        if x.is_finite() && x > 0.0 {
+            if x < lo { lo = x }
+            if x > hi { hi = x }
+        }
+    }
+    if hi == 0.0 { lo = 1.0; hi = 1.0 }
+    let penalty = std.num.clamp(hi * 10.0, 1.0, 1.0e12)
+    let floor = lo * 1.0e-3
+    let safe: Vec<f64> = Vec.filled(n, 0.0f64)
+    for i in 0..n {
+        let x = cost[i]
+        let y = if x.is_finite() { if x > floor { x } else { floor } } else { penalty }
+        safe[i] = std.num.clamp(y, 1.0e-9, 1.0e12)
+    }
+    match start_cost {
+        Option.Some(c) => {
+            let y = if c.is_finite() { if c > floor { c } else { floor } } else { penalty }
+            safe[start] = std.num.clamp(y, 1.0e-9, 1.0e12)
+        }
+        Option.None => {}
+    }
+    safe
+}
+
+fn ref_dijkstra_cost(cost: [f64], rows: u64, cols: u64, sy: f64, sx: f64, start: u64, end: u64, start_cost: Option<f64>) -> f64 {
+    let n = rows * cols
+    let safe = ref_sanitize_grid(cost, start, start_cost)
+    let diag = std.f64.hypot(sy, sx)
+    let dist: Vec<f64> = Vec.filled(n, std.f64.INFINITY)
+    let done: Vec<u8> = Vec.filled(n, 0u8)
+    dist[start] = 0.0
+    while true {
+        let u = n
+        let best_d: f64 = std.f64.INFINITY
+        for i in 0..n {
+            if done[i] == 0 && dist[i] < best_d {
+                best_d = dist[i]
+                u = i
+            }
+        }
+        if u == n { return std.f64.INFINITY }
+        if u == end { return best_d }
+        done[u] = 1
+        let r = u / cols
+        let c = u % cols
+        let r0 = if r == 0 { 0 } else { r - 1 }
+        let r1 = if r + 1 == rows { r } else { r + 1 }
+        let c0 = if c == 0 { 0 } else { c - 1 }
+        let c1 = if c + 1 == cols { c } else { c + 1 }
+        for nr in r0..=r1 {
+            for nc in c0..=c1 {
+                let v = nr * cols + nc
+                if done[v] == 0 {
+                    let step = if nr == r { sx } else if nc == c { sy } else { diag }
+                    let nd = best_d + 0.5 * (safe[u] + safe[v]) * step
+                    if nd < dist[v] { dist[v] = nd }
+                }
+            }
+        }
+    }
+    std.f64.INFINITY
+}
+
+fn check_path_cost(cost: [f64], rows: u64, cols: u64, sy: f64, sx: f64, start: u64, end: u64, start_cost: Option<f64>, path: [u32], len: u32) -> f64 {
+    assert len >= 1
+    let n = len.to_u64()
+    let cells = rows * cols
+    assert path[0].to_u64() == start
+    assert path[n - 1].to_u64() == end
+    let safe = ref_sanitize_grid(cost, start, start_cost)
+    let diag = std.f64.hypot(sy, sx)
+    let total: f64 = 0.0
+    for i in 1..n {
+        let u = path[i - 1].to_u64()
+        let v = path[i].to_u64()
+        assert u < cells && v < cells && u != v
+        let ur = u / cols
+        let uc = u % cols
+        let vr = v / cols
+        let vc = v % cols
+        let dr = if ur >= vr { ur - vr } else { vr - ur }
+        let dc = if uc >= vc { uc - vc } else { vc - uc }
+        assert dr <= 1 && dc <= 1
+        let step = if dr == 0 { sx } else if dc == 0 { sy } else { diag }
+        total += 0.5 * (safe[u] + safe[v]) * step
+    }
+    total
+}
+
+fn assert_close(got: f64, want: f64) {
+    let diff = if got >= want { got - want } else { want - got }
+    let scale = if want > 1.0 { want } else { 1.0 }
+    assert diff <= scale * 1.0e-12
+}
+
+fn assert_matches_ref(cost: [f64], rows: u64, cols: u64, sy: f64, sx: f64, start: u64, end: u64) fails { costpath.Error } {
+    let path: Vec<u32> = Vec.filled(rows * cols, 0u32)
+    let n = costpath.least_cost(cost, rows, cols, sy, sx, start, end, mut path)?
+    let want = ref_dijkstra_cost(cost, rows, cols, sy, sx, start, end, .None)
+    let got = check_path_cost(cost, rows, cols, sy, sx, start, end, .None, path, n)
+    assert_close(got, want)
+}
+
+test "A* matches reference Dijkstra on uniform, barrier, diagonal and anisotropic grids" {
+    // Uniform 10x10
+    let uni: Vec<f64> = Vec.filled(100, 3.0f64)
+    assert_matches_ref(uni, 10, 10, 10.0, 10.0, 0, 99)?
+    assert_matches_ref(uni, 10, 10, 30.0, 7.5, 5, 92)?
+    assert_matches_ref(uni, 10, 10, 3.0, 25.0, 90, 9)?
+
+    // Barrier forcing a U-turn around a wall on an 8x8 grid
+    let wall: Vec<f64> = Vec.filled(64, 1.0f64)
+    for r in 0..7 { wall[r * 8 + 4] = 1.0e6 }
+    wall[3 * 8 + 2] = 1.0e6
+    wall[4 * 8 + 2] = 1.0e6
+    wall[5 * 8 + 2] = 1.0e6
+    wall[6 * 8 + 2] = 1.0e6
+    wall[7 * 8 + 2] = 1.0e6
+    assert_matches_ref(wall, 8, 8, 12.0, 9.0, 0, 7)?
+    assert_matches_ref(wall, 8, 8, 12.0, 9.0, 16, 22)?
+
+    // Diagonal corridor embedded in costly terrain
+    let diag_grid: Vec<f64> = Vec.filled(81, 25.0f64)
+    for i in 0..9 { diag_grid[i * 9 + i] = 1.0 }
+    diag_grid[4 * 9 + 4] = 8.0
+    diag_grid[3 * 9 + 4] = 1.2
+    diag_grid[4 * 9 + 5] = 1.2
+    assert_matches_ref(diag_grid, 9, 9, 10.0, 15.0, 0, 80)?
+    assert_matches_ref(diag_grid, 9, 9, 20.0, 5.0, 80, 0)?
+}
+
+test "A* matches reference Dijkstra on high-contrast, non-finite and extreme-scale grids" {
+    // High contrast: 1.0 open, 50.0 water, 1e9 private inholding
+    let hc: Vec<f64> = Vec.filled(64, 1.0f64)
+    for c in 1..7 { hc[2 * 8 + c] = 50.0 }
+    for r in 3..6 {
+        for c in 2..6 { hc[r * 8 + c] = 1.0e9 }
+    }
+    assert_matches_ref(hc, 8, 8, 30.0, 30.0, 0, 63)?
+    assert_matches_ref(hc, 8, 8, 30.0, 10.0, 8, 55)?
+
+    // Non-finite and non-positive mixed with positive values
+    let nf: Vec<f64> = [
+        1.0f64, std.f64.NAN, 0.0, -3.0, 2.0, std.f64.INFINITY,
+        5.0, 4.0, -std.f64.INFINITY, 1.5, std.f64.NAN, 2.0,
+        1.0, 10.0, 3.0, 0.5, 0.0, 1.0,
+        2.0, std.f64.INFINITY, 1.0, -1.0, 8.0, 1.0,
+    ]
+    assert_matches_ref(nf, 4, 6, 7.0, 11.0, 0, 23)?
+    assert_matches_ref(nf, 4, 6, 15.0, 4.0, 18, 5)?
+
+    // Large-scale (1e12) and small-scale (1e-9) cost grids
+    let big: Vec<f64> = Vec.filled(36, 1.0e12f64)
+    big[7] = 5.0e11
+    big[14] = 2.0e11
+    big[21] = 2.0e11
+    big[28] = 5.0e11
+    assert_matches_ref(big, 6, 6, 10.0, 13.0, 0, 35)?
+
+    let small: Vec<f64> = Vec.filled(36, 1.0e-9f64)
+    small[8] = 5.0e-8
+    small[14] = 1.0e-6
+    small[15] = 1.0e-6
+    small[20] = 1.0e-6
+    assert_matches_ref(small, 6, 6, 10.0, 13.0, 0, 35)?
+
+    // Heuristic overflow guard fallback (bound > 1e300 with large cell sizes)
+    let guard_grid: Vec<f64> = [
+        1.0e12f64, 1.0e12, 1.0e12,
+        1.0e12, 1.0e11, 1.0e12,
+        1.0e12, 1.0e12, 1.0e12,
+    ]
+    assert_matches_ref(guard_grid, 3, 3, 1.0e290, 1.0e290, 0, 8)?
+}
+
+@overflow(wrap)
+fn lcg_next(state: u64) -> u64 {
+    state * 6364136223846793005u64 + 1442695040888963407u64
+}
+
+test "A* matches reference Dijkstra on pseudo-random anisotropic grids" {
+    let state: u64 = 0x1234_5678_9abc_def0u64
+    let rows: u64 = 12
+    let cols: u64 = 11
+    let n = rows * cols
+    let grid: Vec<f64> = Vec.filled(n, 0.0f64)
+    for i in 0..n {
+        state = lcg_next(state)
+        let u = (state >> 33).to_f64() / 2147483648.0
+        grid[i] = 0.25 + u * u * 80.0
+    }
+    assert_matches_ref(grid, rows, cols, 30.0, 12.5, 0, n - 1)?
+    assert_matches_ref(grid, rows, cols, 30.0, 12.5, 10, n - 11)?
+    assert_matches_ref(grid, rows, cols, 4.0, 19.0, 13, 118)?
+}
+
+test "CostGrid validates build inputs" {
+    let empty: Vec<f64> = []
+    let empty_hit = try {
+        let _ = costpath.CostGrid.build(empty, 0, 3, 1.0, 1.0)?
+        0u32
+    } catch {
+        costpath.Error.EmptyGrid => 1u32
+        costpath.Error.Shape { .. } | costpath.Error.BadRowSize { .. } | costpath.Error.BadColSize { .. } | costpath.Error.StartOutOfRange { .. } | costpath.Error.EndOutOfRange { .. } | costpath.Error.PathTooShort { .. } => 0u32
+    }
+    assert empty_hit == 1
+
+    let bad_shape: Vec<f64> = Vec.filled(5, 1.0f64)
+    let shape_hit = try {
+        let _ = costpath.CostGrid.build(bad_shape, 2, 3, 1.0, 1.0)?
+        0u32
+    } catch {
+        costpath.Error.Shape { rows, cols, have } => if rows == 2 && cols == 3 && have == 5 { 1u32 } else { 0u32 }
+        costpath.Error.EmptyGrid | costpath.Error.BadRowSize { .. } | costpath.Error.BadColSize { .. } | costpath.Error.StartOutOfRange { .. } | costpath.Error.EndOutOfRange { .. } | costpath.Error.PathTooShort { .. } => 0u32
+    }
+    assert shape_hit == 1
+
+    let ok: Vec<f64> = Vec.filled(4, 1.0f64)
+    let bad_sy = try {
+        let _ = costpath.CostGrid.build(ok, 2, 2, -1.0, 1.0)?
+        0u32
+    } catch {
+        costpath.Error.BadRowSize { .. } => 1u32
+        costpath.Error.EmptyGrid | costpath.Error.Shape { .. } | costpath.Error.BadColSize { .. } | costpath.Error.StartOutOfRange { .. } | costpath.Error.EndOutOfRange { .. } | costpath.Error.PathTooShort { .. } => 0u32
+    }
+    assert bad_sy == 1
+
+    let bad_sx = try {
+        let _ = costpath.CostGrid.build(ok, 2, 2, 1.0, std.f64.NAN)?
+        0u32
+    } catch {
+        costpath.Error.BadColSize { .. } => 1u32
+        costpath.Error.EmptyGrid | costpath.Error.Shape { .. } | costpath.Error.BadRowSize { .. } | costpath.Error.StartOutOfRange { .. } | costpath.Error.EndOutOfRange { .. } | costpath.Error.PathTooShort { .. } => 0u32
+    }
+    assert bad_sx == 1
+}
+
+test "CostGrid.route validates endpoints and path buffer length" {
+    let cost: Vec<f64> = Vec.filled(6, 1.0f64)
+    let g = costpath.CostGrid.build(cost, 2, 3, 1.0, 1.0)?
+    let path: Vec<u32> = Vec.filled(6, 9u32)
+
+    let start_hit = try {
+        let _ = g.route(6, 0, .None, mut path)?
+        0u32
+    } catch {
+        costpath.Error.StartOutOfRange { start, cells } => if start == 6 && cells == 6 { 1u32 } else { 0u32 }
+        costpath.Error.EmptyGrid | costpath.Error.Shape { .. } | costpath.Error.BadRowSize { .. } | costpath.Error.BadColSize { .. } | costpath.Error.EndOutOfRange { .. } | costpath.Error.PathTooShort { .. } => 0u32
+    }
+    assert start_hit == 1
+
+    let end_hit = try {
+        let _ = g.route(0, 6, .None, mut path)?
+        0u32
+    } catch {
+        costpath.Error.EndOutOfRange { end, cells } => if end == 6 && cells == 6 { 1u32 } else { 0u32 }
+        costpath.Error.EmptyGrid | costpath.Error.Shape { .. } | costpath.Error.BadRowSize { .. } | costpath.Error.BadColSize { .. } | costpath.Error.StartOutOfRange { .. } | costpath.Error.PathTooShort { .. } => 0u32
+    }
+    assert end_hit == 1
+
+    let empty_path: Vec<u32> = []
+    let same_short = try {
+        let _ = g.route(2, 2, .Some(5.0), mut empty_path)?
+        0u32
+    } catch {
+        costpath.Error.PathTooShort { need, have } => if need == 1 && have == 0 { 1u32 } else { 0u32 }
+        costpath.Error.EmptyGrid | costpath.Error.Shape { .. } | costpath.Error.BadRowSize { .. } | costpath.Error.BadColSize { .. } | costpath.Error.StartOutOfRange { .. } | costpath.Error.EndOutOfRange { .. } => 0u32
+    }
+    assert same_short == 1
+
+    let one_path: Vec<u32> = Vec.filled(1, 77u32)
+    let n_same = g.route(4, 4, .Some(1.0), mut one_path)?
+    assert n_same == 1 && one_path[0] == 4
+
+    let short_hit = try {
+        let _ = g.route(0, 2, .None, mut one_path)?
+        0u32
+    } catch {
+        costpath.Error.PathTooShort { need, have } => if need == 3 && have == 1 { 1u32 } else { 0u32 }
+        costpath.Error.EmptyGrid | costpath.Error.Shape { .. } | costpath.Error.BadRowSize { .. } | costpath.Error.BadColSize { .. } | costpath.Error.StartOutOfRange { .. } | costpath.Error.EndOutOfRange { .. } => 0u32
+    }
+    assert short_hit == 1
+    assert one_path[0] == 4
+}
+
+test "CostGrid.route reuses buffers across many queries and restores start_cost" {
+    let rows: u64 = 10
+    let cols: u64 = 10
+    let n = rows * cols
+    let state: u64 = 0xfedc_ba98_7654_3210u64
+    let cost: Vec<f64> = Vec.filled(n, 0.0f64)
+    for i in 0..n {
+        state = lcg_next(state)
+        let u = (state >> 33).to_f64() / 2147483648.0
+        cost[i] = 1.0 + u * 20.0
+    }
+    // Cell 0 is a private inholding (1e9), cells 1 and 10 are roads (1.0).
+    cost[0] = 1.0e9
+    cost[1] = 1.0
+    cost[10] = 1.0
+    cost[11] = 1.0
+
+    let g = costpath.CostGrid.build(cost, rows, cols, 12.0, 8.0)?
+    let path: Vec<u32> = Vec.filled(n, 0u32)
+
+    // Many repeated queries exercising generation stamping without O(n) clears.
+    let starts: [u64; 5] = [1, 9, 45, 90, 99]
+    let ends: [u64; 5] = [99, 90, 2, 19, 1]
+    for si in 0..5 {
+        for ei in 0..5 {
+            let s = starts[si]
+            let e = ends[ei]
+            let len = g.route(s, e, .None, mut path)?
+            let want = ref_dijkstra_cost(cost, rows, cols, 12.0, 8.0, s, e, .None)
+            let got = check_path_cost(cost, rows, cols, 12.0, 8.0, s, e, .None, path, len)
+            assert_close(got, want)
+        }
+    }
+
+    // Override start_cost on cell 0 (1e9 -> 1.0), verify optimal cost matches override.
+    let len_ov = g.route(0, 99, .Some(1.0), mut path)?
+    let want_ov = ref_dijkstra_cost(cost, rows, cols, 12.0, 8.0, 0, 99, .Some(1.0))
+    let got_ov = check_path_cost(cost, rows, cols, 12.0, 8.0, 0, 99, .Some(1.0), path, len_ov)
+    assert_close(got_ov, want_ov)
+
+    // Subsequent query with .None must see the restored 1e9 cost at cell 0.
+    let len_restored = g.route(0, 99, .None, mut path)?
+    let want_restored = ref_dijkstra_cost(cost, rows, cols, 12.0, 8.0, 0, 99, .None)
+    let got_restored = check_path_cost(cost, rows, cols, 12.0, 8.0, 0, 99, .None, path, len_restored)
+    assert_close(got_restored, want_restored)
+    assert got_restored > got_ov + 1.0e8
+
+    // Override followed by PathTooShort must still restore original safe[start].
+    let tiny: Vec<u32> = Vec.filled(1, 55u32)
+    let short_hit = try {
+        let _ = g.route(0, 99, .Some(0.5), mut tiny)?
+        0u32
+    } catch {
+        costpath.Error.PathTooShort { .. } => 1u32
+        costpath.Error.EmptyGrid | costpath.Error.Shape { .. } | costpath.Error.BadRowSize { .. } | costpath.Error.BadColSize { .. } | costpath.Error.StartOutOfRange { .. } | costpath.Error.EndOutOfRange { .. } => 0u32
+    }
+    assert short_hit == 1
+    let len_after_err = g.route(0, 99, .None, mut path)?
+    let got_after_err = check_path_cost(cost, rows, cols, 12.0, 8.0, 0, 99, .None, path, len_after_err)
+    assert_close(got_after_err, want_restored)
+}
+
+test "CostGrid.route lowers effective min_safe with start_cost and restores it" {
+    let cost: Vec<f64> = Vec.filled(25, 100.0f64)
+    cost[12] = 500.0
+    let g = costpath.CostGrid.build(cost, 5, 5, 10.0, 10.0)?
+    let path: Vec<u32> = Vec.filled(25, 0u32)
+
+    // start_cost 1.0 is below grid min_safe (100.0)
+    let n1 = g.route(0, 24, .Some(1.0), mut path)?
+    let w1 = ref_dijkstra_cost(cost, 5, 5, 10.0, 10.0, 0, 24, .Some(1.0))
+    let g1 = check_path_cost(cost, 5, 5, 10.0, 10.0, 0, 24, .Some(1.0), path, n1)
+    assert_close(g1, w1)
+
+    // Non-finite and non-positive start_cost use grid penalty and floor respectively
+    let n_nan = g.route(0, 24, .Some(std.f64.NAN), mut path)?
+    let w_nan = ref_dijkstra_cost(cost, 5, 5, 10.0, 10.0, 0, 24, .Some(std.f64.NAN))
+    let g_nan = check_path_cost(cost, 5, 5, 10.0, 10.0, 0, 24, .Some(std.f64.NAN), path, n_nan)
+    assert_close(g_nan, w_nan)
+
+    let n_neg = g.route(0, 24, .Some(-5.0), mut path)?
+    let w_neg = ref_dijkstra_cost(cost, 5, 5, 10.0, 10.0, 0, 24, .Some(-5.0))
+    let g_neg = check_path_cost(cost, 5, 5, 10.0, 10.0, 0, 24, .Some(-5.0), path, n_neg)
+    assert_close(g_neg, w_neg)
+
+    // Restored original cost
+    let n_rest = g.route(0, 24, .None, mut path)?
+    let w_rest = ref_dijkstra_cost(cost, 5, 5, 10.0, 10.0, 0, 24, .None)
+    let g_rest = check_path_cost(cost, 5, 5, 10.0, 10.0, 0, 24, .None, path, n_rest)
+    assert_close(g_rest, w_rest)
+}
+
+test "CostGrid.route returns 0 when edge costs overflow to infinity and restores start_cost" {
+    let cost: Vec<f64> = [1.0e12f64, 1.0e12]
+    let g = costpath.CostGrid.build(cost, 1, 2, 1.0e308, 1.0e308)?
+    let path: Vec<u32> = Vec.filled(2, 99u32)
+    let n = g.route(0, 1, .Some(1.0), mut path)?
+    assert n == 0
+    assert path[0] == 99
+    let n2 = g.route(0, 1, .None, mut path)?
+    assert n2 == 0
+}

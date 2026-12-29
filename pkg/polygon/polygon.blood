@@ -32,6 +32,33 @@ pub enum BadInput {
     NoScanLines,
 }
 
+/// Why a mask refused its grid or output buffer.
+@derive(Copy, Eq, Show)
+pub enum GridError {
+    /// `g.west`, `g.south`, `g.east` or `g.north` or either span is not finite, or the bounds do
+    /// not satisfy `west < east` and `south < north`.
+    BadGrid,
+    /// `g.rows * g.cols` does not fit in a `u64`.
+    GridOverflow,
+    /// `out.len()` is not `g.rows * g.cols`: `got` and `want` give the lengths.
+    OutputSize { got: u64, want: u64 },
+}
+
+/// A north-up grid of `rows` by `cols` cells. Bounds `west`/`south`/`east`/`north` are in the
+/// same coordinate units as the polygons (for example degrees or metres); they must be finite with
+/// finite spans and `west < east` and `south < north`, otherwise a mask fails `GridError.BadGrid`.
+/// Row 0 is the northernmost row; column 0 is the westernmost column; cell centres sit half a cell
+/// in from the edges.
+@derive(Copy)
+pub struct Grid {
+    pub west: f64,
+    pub south: f64,
+    pub east: f64,
+    pub north: f64,
+    pub rows: u64,
+    pub cols: u64,
+}
+
 /// Where a query point lies relative to a set of polygons. `Polygons.locate` prefers `Inside`
 /// over `Edge`, then the lowest polygon index.
 @derive(Copy, Eq, Show)
@@ -127,93 +154,29 @@ priv fn orient_sign(ax: f64, ay: f64, bx: f64, by: f64, px: f64, py: f64) -> i32
 priv const MAX_COORD: f64 = 1e100
 priv const MIN_COORD: f64 = 1e-120
 
-/// True when any coordinate has absolute value above `MAX_COORD`.
-fn has_large(coords: [f64]) -> bool {
+/// Validates query coordinates in one pass, keeping `NonFinite` ahead of range errors.
+priv fn validate_query_coords(coords: [f64], p: Polygons) fails { BadInput } {
+    if coords.len() % 2 != 0 { fail .OddCoordinates { got: coords.len() } }
+    let (saw_large, saw_small) = (false, false)
     for i in 0..coords.len() {
-        if coords[i].abs() > MAX_COORD { return true }
+        let v = coords[i]
+        if !v.is_finite() { fail .NonFinite }
+        let a = v.abs()
+        if a > MAX_COORD { saw_large = true }
+        if a != 0.0 && a < MIN_COORD { saw_small = true }
     }
-    false
+    if saw_large || p.too_large { fail .TooLarge }
+    if saw_small || p.too_small { fail .TooSmall }
 }
 
-/// True when any nonzero coordinate has absolute value below `MIN_COORD`.
-fn has_small(coords: [f64]) -> bool {
-    for i in 0..coords.len() {
-        let a = coords[i].abs()
-        if a != 0.0 && a < MIN_COORD { return true }
-    }
-    false
-}
-
-@derive(Copy)
-priv struct Edge {
-    ax: f64, ay: f64, bx: f64, by: f64,
-    min_x: f64, max_x: f64, min_y: f64, max_y: f64,
-}
-
-priv fn make_edge(coords: [f64], a: u64, b: u64) -> Edge {
-    let (ax, ay) = (coords[a * 2], coords[a * 2 + 1])
-    let (bx, by) = (coords[b * 2], coords[b * 2 + 1])
-    let (min_x, max_x) = if ax < bx { (ax, bx) } else { (bx, ax) }
-    let (min_y, max_y) = if ay < by { (ay, by) } else { (by, ay) }
-    Edge { ax: ax, ay: ay, bx: bx, by: by, min_x: min_x, max_x: max_x, min_y: min_y, max_y: max_y }
-}
-
-priv const RUN: u64 = 8
-priv const GROUP: u64 = 20
-
-/// A reusable point-in-polygon index over flat coordinate slices.
-///
-/// Built once from `coords`, `rings` and `polygons` with `Polygons.build`, the index stores every
-/// ring edge with its endpoints and bounding box and groups each polygon's edges into consecutive
-/// runs with one bounding box per run. It also groups polygons in blocks with bounding boxes.
-/// Queries skip runs whose box cannot meet the query before testing the edges in that run. Rings
-/// within one polygon combine even-odd; separate polygons are tested independently in index order.
-pub struct Polygons {
-    priv coords: view [f64],
-    priv edges: Vec<Edge>,
-    priv run_first: Vec<u64>,
-    priv run_count: Vec<u64>,
-    priv run_min_x: Vec<f64>,
-    priv run_max_x: Vec<f64>,
-    priv run_min_y: Vec<f64>,
-    priv run_max_y: Vec<f64>,
-    priv poly_first_run: Vec<u64>,
-    priv poly_run_count: Vec<u64>,
-    priv poly_min_x: Vec<f64>,
-    priv poly_min_y: Vec<f64>,
-    priv poly_max_x: Vec<f64>,
-    priv poly_max_y: Vec<f64>,
-    priv group_min_x: Vec<f64>,
-    priv group_min_y: Vec<f64>,
-    priv group_max_x: Vec<f64>,
-    priv group_max_y: Vec<f64>,
-    priv too_large: bool,
-    priv too_small: bool,
-}
-
-/// Builds a reusable point-in-polygon index, checking the input once.
-///
-/// `coords` is flat `[x0, y0, x1, y1, ...]` in caller units. `rings` gives the first vertex of
-/// each ring: ring `i` runs from vertex `rings[i]` to vertex `rings[i + 1]` (the last ring ends
-/// at `coords.len() / 2`). Each ring needs at least 3 vertices and is implicitly closed when its
-/// last vertex differs from its first. `polygons` gives the first ring of each polygon: polygon
-/// `i` owns rings `polygons[i] .. polygons[i + 1]` (the last polygon owns the remaining rings),
-/// and rings within a polygon combine even-odd. Separate polygons combine as a union and may
-/// overlap or touch.
-///
-/// Validation happens here only: odd coordinates fail with `OddCoordinates`, NaN or infinite
-/// coordinates with `NonFinite`, invalid or non-increasing ring starts with `BadRings`, a ring
-/// with fewer than 3 vertices with `ShortRing`, and invalid or non-increasing polygon starts
-/// with `BadPolygons`. Rings without polygons fail with `NoPolygons`; polygons without rings, or
-/// coordinates without rings, fail with `NoRings`. An entirely empty input (empty `coords`,
-/// `rings` and `polygons`) is a valid empty polygon set whose queries are all outside. The index
-/// borrows `coords` for its lifetime and does no further validation during queries.
-pub fn Polygons.build(coords: [f64], rings: [u64], polygons: [u64]) -> Polygons fails { BadInput } {
+/// Validates flat polygon slices (`coords`, `rings`, `polygons`) and returns `(too_large, too_small)`.
+priv fn validate_polygons(coords: [f64], rings: [u64], polygons: [u64]) -> (bool, bool) fails { BadInput } {
     if coords.len() % 2 != 0 { fail .OddCoordinates { got: coords.len() } }
     let (too_large, too_small) = (false, false)
     for i in 0..coords.len() {
-        if !coords[i].is_finite() { fail .NonFinite }
-        let a = coords[i].abs()
+        let v = coords[i]
+        if !v.is_finite() { fail .NonFinite }
+        let a = v.abs()
         if a > MAX_COORD { too_large = true }
         if a != 0.0 && a < MIN_COORD { too_small = true }
     }
@@ -247,6 +210,122 @@ pub fn Polygons.build(coords: [f64], rings: [u64], polygons: [u64]) -> Polygons 
             if s >= rings.len() { fail .BadPolygons { polygon: i } }
         }
     }
+    (too_large, too_small)
+}
+
+@derive(Copy)
+priv struct Edge {
+    ax: f64, ay: f64, bx: f64, by: f64,
+    min_x: f64, max_x: f64, min_y: f64, max_y: f64,
+}
+
+priv fn make_edge(coords: [f64], a: u64, b: u64) -> Edge {
+    let (ax, ay) = (coords[a * 2], coords[a * 2 + 1])
+    let (bx, by) = (coords[b * 2], coords[b * 2 + 1])
+    let (min_x, max_x) = if ax < bx { (ax, bx) } else { (bx, ax) }
+    let (min_y, max_y) = if ay < by { (ay, by) } else { (by, ay) }
+    Edge { ax: ax, ay: ay, bx: bx, by: by, min_x: min_x, max_x: max_x, min_y: min_y, max_y: max_y }
+}
+
+priv const RUN: u64 = 8
+priv const LEAF_POLYS: u64 = 12
+priv const FLAT_LOCATE_MAX: u64 = 24
+priv const NO_NODE: u64 = std.u64.MAX
+
+/// Swaps two entries in a `Vec<u64>`.
+priv fn swap_u64(mut order: Vec<u64>, i: u64, j: u64) {
+    let tmp = order[i]
+    order[i] = order[j]
+    order[j] = tmp
+}
+
+/// Partitions `order[lo..hi]` around `mid` by `keys[order[k]]` using Hoare quickselect.
+/// Always terminates and splits all-equal keys near the middle in linear time.
+priv fn select_median(mut order: Vec<u64>, keys: [f64], lo: u64, hi: u64, mid: u64) {
+    let (l, r) = (lo, hi - 1)
+    while l < r {
+        let p_idx = l + (r - l) / 2
+        let pivot = keys[order[p_idx]]
+        let (i, j) = (l, r)
+        while i <= j {
+            while keys[order[i]] < pivot { i += 1 }
+            while keys[order[j]] > pivot {
+                if j == 0 { break }
+                j -= 1
+            }
+            if i <= j {
+                swap_u64(mut order, i, j)
+                i += 1
+                if j == 0 { break }
+                j -= 1
+            }
+        }
+        if mid <= j {
+            r = j
+        } else if mid >= i {
+            l = i
+        } else {
+            return
+        }
+    }
+}
+
+/// A reusable point-in-polygon index over flat coordinate slices.
+///
+/// Built once from `coords`, `rings` and `polygons` with `Polygons.build`, the index stores every
+/// ring edge with its endpoints and bounding box, groups each polygon's edges into consecutive
+/// runs with one bounding box per run, and organizes polygons in a balanced bounding-box tree
+/// (BVH) tracking the minimum original polygon index per subtree. Queries prune disjoint subtrees
+/// and subtrees that cannot beat the best interior hit already found. Rings within one polygon
+/// combine even-odd; separate polygons combine as a union.
+pub struct Polygons {
+    priv edges: Vec<Edge>,
+    priv run_first: Vec<u64>,
+    priv run_count: Vec<u64>,
+    priv run_min_x: Vec<f64>,
+    priv run_max_x: Vec<f64>,
+    priv run_min_y: Vec<f64>,
+    priv run_max_y: Vec<f64>,
+    priv poly_first_run: Vec<u64>,
+    priv poly_run_count: Vec<u64>,
+    priv poly_min_x: Vec<f64>,
+    priv poly_min_y: Vec<f64>,
+    priv poly_max_x: Vec<f64>,
+    priv poly_max_y: Vec<f64>,
+    priv poly_order: Vec<u64>,
+    priv node_lo: Vec<u64>,
+    priv node_hi: Vec<u64>,
+    priv node_left: Vec<u64>,
+    priv node_right: Vec<u64>,
+    priv node_min_x: Vec<f64>,
+    priv node_max_x: Vec<f64>,
+    priv node_min_y: Vec<f64>,
+    priv node_max_y: Vec<f64>,
+    priv node_min_poly: Vec<u64>,
+    priv too_large: bool,
+    priv too_small: bool,
+}
+
+/// Builds a reusable point-in-polygon index, checking the input once.
+///
+/// `coords` is flat `[x0, y0, x1, y1, ...]` in caller units. `rings` gives the first vertex of
+/// each ring: ring `i` runs from vertex `rings[i]` to vertex `rings[i + 1]` (the last ring ends
+/// at `coords.len() / 2`). Each ring needs at least 3 vertices and is implicitly closed when its
+/// last vertex differs from its first. `polygons` gives the first ring of each polygon: polygon
+/// `i` owns rings `polygons[i] .. polygons[i + 1]` (the last polygon owns the remaining rings),
+/// and rings within a polygon combine even-odd. Separate polygons combine as a union and may
+/// overlap or touch.
+///
+/// Validation happens here only: odd coordinates fail with `OddCoordinates`, NaN or infinite
+/// coordinates with `NonFinite`, invalid or non-increasing ring starts with `BadRings`, a ring
+/// with fewer than 3 vertices with `ShortRing`, and invalid or non-increasing polygon starts
+/// with `BadPolygons`. Rings without polygons fail with `NoPolygons`; polygons without rings, or
+/// coordinates without rings, fail with `NoRings`. An entirely empty input (empty `coords`,
+/// `rings` and `polygons`) is a valid empty polygon set whose queries are all outside. The index
+/// copies all edge geometry it needs and does no further validation during queries.
+pub fn Polygons.build(coords: [f64], rings: [u64], polygons: [u64]) -> Polygons fails { BadInput } {
+    let (too_large, too_small) = validate_polygons(coords, rings, polygons)?
+    let verts = coords.len() / 2
 
     let edges: Vec<Edge> = Vec.with_capacity(verts + polygons.len())
     let run_first: Vec<u64> = Vec.with_capacity(verts / RUN + polygons.len() + 1)
@@ -329,34 +408,111 @@ pub fn Polygons.build(coords: [f64], rings: [u64], polygons: [u64]) -> Polygons 
         poly_max_y.push(max_y)
     }
 
-    let groups = (np + GROUP - 1) / GROUP
-    let group_min_x: Vec<f64> = Vec.with_capacity(groups)
-    let group_min_y: Vec<f64> = Vec.with_capacity(groups)
-    let group_max_x: Vec<f64> = Vec.with_capacity(groups)
-    let group_max_y: Vec<f64> = Vec.with_capacity(groups)
-    let g: u64 = 0
-    while g < groups {
-        let first = g * GROUP
-        let end = if first + GROUP < np { first + GROUP } else { np }
-        let g_min_x = poly_min_x[first]
-        let g_max_x = poly_max_x[first]
-        let g_min_y = poly_min_y[first]
-        let g_max_y = poly_max_y[first]
-        for i in first + 1..end {
-            if poly_min_x[i] < g_min_x { g_min_x = poly_min_x[i] }
-            if poly_max_x[i] > g_max_x { g_max_x = poly_max_x[i] }
-            if poly_min_y[i] < g_min_y { g_min_y = poly_min_y[i] }
-            if poly_max_y[i] > g_max_y { g_max_y = poly_max_y[i] }
+    let est_nodes = if np == 0 { 0u64 } else { (np / LEAF_POLYS + 1) * 2 + 1 }
+    let poly_order: Vec<u64> = Vec.with_capacity(np)
+    let cx: Vec<f64> = Vec.with_capacity(np)
+    let cy: Vec<f64> = Vec.with_capacity(np)
+    for i in 0..np {
+        poly_order.push(i)
+        cx.push(poly_min_x[i] * 0.5 + poly_max_x[i] * 0.5)
+        cy.push(poly_min_y[i] * 0.5 + poly_max_y[i] * 0.5)
+    }
+
+    let node_lo: Vec<u64> = Vec.with_capacity(est_nodes)
+    let node_hi: Vec<u64> = Vec.with_capacity(est_nodes)
+    let node_left: Vec<u64> = Vec.with_capacity(est_nodes)
+    let node_right: Vec<u64> = Vec.with_capacity(est_nodes)
+    let node_min_x: Vec<f64> = Vec.with_capacity(est_nodes)
+    let node_max_x: Vec<f64> = Vec.with_capacity(est_nodes)
+    let node_min_y: Vec<f64> = Vec.with_capacity(est_nodes)
+    let node_max_y: Vec<f64> = Vec.with_capacity(est_nodes)
+    let node_min_poly: Vec<u64> = Vec.with_capacity(est_nodes)
+
+    let stack: [u64; 64] = [0u64; 64]
+    let top: u64 = 0
+    if np > 0 {
+        node_lo.push(0)
+        node_hi.push(np)
+        node_left.push(NO_NODE)
+        node_right.push(NO_NODE)
+        node_min_x.push(0.0)
+        node_max_x.push(0.0)
+        node_min_y.push(0.0)
+        node_max_y.push(0.0)
+        node_min_poly.push(0)
+        stack[0] = 0
+        top = 1
+    }
+    while top > 0 {
+        top -= 1
+        let node = stack[top]
+        let lo = node_lo[node]
+        let hi = node_hi[node]
+        let p0 = poly_order[lo]
+        let min_x = poly_min_x[p0]
+        let max_x = poly_max_x[p0]
+        let min_y = poly_min_y[p0]
+        let max_y = poly_max_y[p0]
+        let cmin_x = cx[p0]
+        let cmax_x = cmin_x
+        let cmin_y = cy[p0]
+        let cmax_y = cmin_y
+        let min_poly = p0
+        for k in lo + 1..hi {
+            let pi = poly_order[k]
+            if poly_min_x[pi] < min_x { min_x = poly_min_x[pi] }
+            if poly_max_x[pi] > max_x { max_x = poly_max_x[pi] }
+            if poly_min_y[pi] < min_y { min_y = poly_min_y[pi] }
+            if poly_max_y[pi] > max_y { max_y = poly_max_y[pi] }
+            let px = cx[pi]
+            let py = cy[pi]
+            if px < cmin_x { cmin_x = px }
+            if px > cmax_x { cmax_x = px }
+            if py < cmin_y { cmin_y = py }
+            if py > cmax_y { cmax_y = py }
+            if pi < min_poly { min_poly = pi }
         }
-        group_min_x.push(g_min_x)
-        group_min_y.push(g_min_y)
-        group_max_x.push(g_max_x)
-        group_max_y.push(g_max_y)
-        g += 1
+        node_min_x[node] = min_x
+        node_max_x[node] = max_x
+        node_min_y[node] = min_y
+        node_max_y[node] = max_y
+        node_min_poly[node] = min_poly
+        if hi - lo <= LEAF_POLYS { continue }
+        let mid = lo + (hi - lo) / 2
+        if cmax_x - cmin_x >= cmax_y - cmin_y {
+            select_median(mut poly_order, cx, lo, hi, mid)
+        } else {
+            select_median(mut poly_order, cy, lo, hi, mid)
+        }
+        let left = node_lo.len()
+        let right = left + 1
+        node_lo.push(lo)
+        node_hi.push(mid)
+        node_left.push(NO_NODE)
+        node_right.push(NO_NODE)
+        node_min_x.push(0.0)
+        node_max_x.push(0.0)
+        node_min_y.push(0.0)
+        node_max_y.push(0.0)
+        node_min_poly.push(0)
+        node_lo.push(mid)
+        node_hi.push(hi)
+        node_left.push(NO_NODE)
+        node_right.push(NO_NODE)
+        node_min_x.push(0.0)
+        node_max_x.push(0.0)
+        node_min_y.push(0.0)
+        node_max_y.push(0.0)
+        node_min_poly.push(0)
+        node_left[node] = left
+        node_right[node] = right
+        stack[top] = right
+        top += 1
+        stack[top] = left
+        top += 1
     }
 
     Polygons {
-        coords: coords,
         edges: edges,
         run_first: run_first,
         run_count: run_count,
@@ -370,12 +526,51 @@ pub fn Polygons.build(coords: [f64], rings: [u64], polygons: [u64]) -> Polygons 
         poly_min_y: poly_min_y,
         poly_max_x: poly_max_x,
         poly_max_y: poly_max_y,
-        group_min_x: group_min_x,
-        group_min_y: group_min_y,
-        group_max_x: group_max_x,
-        group_max_y: group_max_y,
+        poly_order: poly_order,
+        node_lo: node_lo,
+        node_hi: node_hi,
+        node_left: node_left,
+        node_right: node_right,
+        node_min_x: node_min_x,
+        node_max_x: node_max_x,
+        node_min_y: node_min_y,
+        node_max_y: node_max_y,
+        node_min_poly: node_min_poly,
         too_large: too_large,
         too_small: too_small,
+    }
+}
+
+/// Appends every original polygon index whose bounding box intersects `[min_x, max_x] x [min_y, max_y]`.
+priv fn Polygons.query_box(
+    p: Polygons, min_x: f64, min_y: f64, max_x: f64, max_y: f64, mut out: Vec<u64>,
+) {
+    if p.node_lo.len() == 0 { return }
+    let stack: [u64; 64] = [0u64; 64]
+    let top: u64 = 1
+    while top > 0 {
+        top -= 1
+        let node = stack[top]
+        if p.node_max_x[node] < min_x || p.node_min_x[node] > max_x ||
+           p.node_max_y[node] < min_y || p.node_min_y[node] > max_y {
+            continue
+        }
+        let left = p.node_left[node]
+        if left == NO_NODE {
+            for k in p.node_lo[node]..p.node_hi[node] {
+                let pi = p.poly_order[k]
+                if p.poly_max_x[pi] < min_x || p.poly_min_x[pi] > max_x ||
+                   p.poly_max_y[pi] < min_y || p.poly_min_y[pi] > max_y {
+                    continue
+                }
+                out.push(pi)
+            }
+        } else {
+            stack[top] = p.node_right[node]
+            top += 1
+            stack[top] = left
+            top += 1
+        }
     }
 }
 
@@ -481,71 +676,574 @@ priv fn classify_pair(p: Polygons, poly: u64, x1: f64, y1: f64, x2: f64, y2: f64
 /// query coordinate returns `Place.Outside`, and an empty polygon set has no inside or edge.
 pub fn Polygons.locate(p: Polygons, x: f64, y: f64) -> Place {
     if !x.is_finite() || !y.is_finite() { return .Outside }
-    let np = p.poly_first_run.len()
-    let groups = p.group_min_x.len()
-    let edge_poly: u64 = 0
-    let has_edge = false
-    for g in 0..groups {
-        if x < p.group_min_x[g] || x > p.group_max_x[g] ||
-           y < p.group_min_y[g] || y > p.group_max_y[g] {
-            continue
-        }
-        let first = g * GROUP
-        let end = if first + GROUP < np { first + GROUP } else { np }
-        for i in first..end {
+    if p.node_lo.len() == 0 { return .Outside }
+    if x < p.node_min_x[0] || x > p.node_max_x[0] ||
+       y < p.node_min_y[0] || y > p.node_max_y[0] {
+        return .Outside
+    }
+    let np = p.poly_min_x.len()
+    if np <= FLAT_LOCATE_MAX {
+        let best_edge: u64 = std.u64.MAX
+        for i in 0..np {
             if x < p.poly_min_x[i] || x > p.poly_max_x[i] ||
                y < p.poly_min_y[i] || y > p.poly_max_y[i] {
                 continue
             }
             let c = classify_polygon(p, i, x, y)
             if c == 2 { return .Inside { polygon: i } }
-            if c == 1 && !has_edge {
-                has_edge = true
-                edge_poly = i
+            if c == 1 && best_edge == std.u64.MAX { best_edge = i }
+        }
+        if best_edge != std.u64.MAX { return .Edge { polygon: best_edge } }
+        return .Outside
+    }
+    let best_inside: u64 = std.u64.MAX
+    let best_edge: u64 = std.u64.MAX
+    let stack: [u32; 64] = [0u32; 64]
+    let top: u64 = 1
+    while top > 0 {
+        top -= 1
+        let node = stack[top].to_u64()
+        if p.node_min_poly[node] >= best_inside { continue }
+        let left = p.node_left[node]
+        if left == NO_NODE {
+            for k in p.node_lo[node]..p.node_hi[node] {
+                let i = p.poly_order[k]
+                if i >= best_inside { continue }
+                if x < p.poly_min_x[i] || x > p.poly_max_x[i] ||
+                   y < p.poly_min_y[i] || y > p.poly_max_y[i] {
+                    continue
+                }
+                let c = classify_polygon(p, i, x, y)
+                if c == 2 {
+                    best_inside = i
+                } else if c == 1 && i < best_edge {
+                    best_edge = i
+                }
+            }
+        } else {
+            let right = p.node_right[node]
+            let lmin = p.node_min_poly[left]
+            let rmin = p.node_min_poly[right]
+            let lhit = lmin < best_inside &&
+                x >= p.node_min_x[left] && x <= p.node_max_x[left] &&
+                y >= p.node_min_y[left] && y <= p.node_max_y[left]
+            let rhit = rmin < best_inside &&
+                x >= p.node_min_x[right] && x <= p.node_max_x[right] &&
+                y >= p.node_min_y[right] && y <= p.node_max_y[right]
+            if lmin <= rmin {
+                if rhit {
+                    stack[top] = right.to_u32()
+                    top += 1
+                }
+                if lhit {
+                    stack[top] = left.to_u32()
+                    top += 1
+                }
+            } else {
+                if lhit {
+                    stack[top] = left.to_u32()
+                    top += 1
+                }
+                if rhit {
+                    stack[top] = right.to_u32()
+                    top += 1
+                }
             }
         }
     }
-    if has_edge { return .Edge { polygon: edge_poly } }
+    if best_inside != std.u64.MAX { return .Inside { polygon: best_inside } }
+    if best_edge != std.u64.MAX { return .Edge { polygon: best_edge } }
     .Outside
+}
+
+priv struct GridInfo {
+    west: f64,
+    south: f64,
+    east: f64,
+    north: f64,
+    rows: u64,
+    cols: u64,
+    span_x: f64,
+    span_y: f64,
+    inv_dx: f64,
+    inv_dy: f64,
+    frows: f64,
+    fcols: f64,
+}
+
+priv fn validate_grid(g: Grid, out_len: u64) -> GridInfo fails { GridError } {
+    let span_x = g.east - g.west
+    let span_y = g.north - g.south
+    if !std.f64.is_finite(g.west) || !std.f64.is_finite(g.south) ||
+       !std.f64.is_finite(g.east) || !std.f64.is_finite(g.north) ||
+       !std.f64.is_finite(span_x) || !std.f64.is_finite(span_y) ||
+       !(g.west < g.east) || !(g.south < g.north) {
+        fail .BadGrid
+    }
+    if g.rows != 0 && g.cols > std.u64.MAX / g.rows { fail .GridOverflow }
+    let cells = g.rows * g.cols
+    if out_len != cells { fail .OutputSize { got: out_len, want: cells } }
+    let frows = g.rows.to_f64()
+    let fcols = g.cols.to_f64()
+    GridInfo {
+        west: g.west,
+        south: g.south,
+        east: g.east,
+        north: g.north,
+        rows: g.rows,
+        cols: g.cols,
+        span_x: span_x,
+        span_y: span_y,
+        inv_dx: fcols / span_x,
+        inv_dy: frows / span_y,
+        frows: frows,
+        fcols: fcols,
+    }
+}
+
+@inline(always)
+priv fn GridInfo.lon(g: GridInfo, c: u64) -> f64 {
+    g.west + (c.to_f64() + 0.5) * g.span_x / g.fcols
+}
+
+@inline(always)
+priv fn GridInfo.lat(g: GridInfo, r: u64) -> f64 {
+    g.north - (r.to_f64() + 0.5) * g.span_y / g.frows
+}
+
+/// First row whose centre latitude is < y (rows run north to south), clamped to 0..rows.
+priv fn GridInfo.row_below(g: GridInfo, y: f64) -> u64 {
+    if y > g.north { return 0 }
+    if y < g.south { return g.rows }
+    let guess = if g.inv_dy.is_finite() {
+        ((g.north - y) * g.inv_dy - 0.5).floor()
+    } else {
+        ((g.north - y) / g.span_y * g.frows - 0.5).floor()
+    }
+    let r: u64 = std.num.clamp(guess, 0.0, g.frows).to_u64()
+    while r > 0 && g.lat(r - 1) < y { r -= 1 }
+    while r < g.rows && g.lat(r) >= y { r += 1 }
+    r
+}
+
+/// First column whose centre longitude is > x, clamped to 0..cols.
+priv fn GridInfo.col_after(g: GridInfo, x: f64) -> u64 {
+    if x < g.west { return 0 }
+    if x > g.east { return g.cols }
+    let guess = if g.inv_dx.is_finite() {
+        ((x - g.west) * g.inv_dx - 0.5).floor()
+    } else {
+        ((x - g.west) / g.span_x * g.fcols - 0.5).floor()
+    }
+    let c: u64 = std.num.clamp(guess, 0.0, g.fcols).to_u64()
+    while c > 0 && g.lon(c - 1) > x { c -= 1 }
+    while c < g.cols && g.lon(c) <= x { c += 1 }
+    c
+}
+
+/// Side of P relative to non-horizontal edge AB scanning west to east: 1 right, 0 on, -1 left.
+@inline(always)
+priv fn edge_side(ax: f64, ay: f64, bx: f64, by: f64, px: f64, py: f64) -> i32 {
+    let s = orient_sign(ax, ay, bx, by, px, py)
+    if s == 0 { return 0 }
+    let right = if ay < by { s < 0 } else { s > 0 }
+    if right { 1 } else { -1 }
+}
+
+/// Rasterises polygons one vertex at a time, so a caller that streams coordinates needs no flat
+/// slices. For each ring call `move_to`, then `line_to` for every further vertex, then `close`;
+/// after the last ring of a polygon call `fill`. `mask`, `Polygons.mask` and `geojson` all burn
+/// through this type, so they agree on every cell.
+///
+/// Row 0 is the northernmost row and column 0 is the westernmost column; cell centres sit half a
+/// cell in from the grid edges. Coordinates share the units of the grid bounds and must be finite,
+/// with nonzero magnitudes in the range `orient` accepts; with a NaN, infinite or more extreme
+/// vertex, which cells that polygon burns is unspecified. Which side of an edge a centre lies on is
+/// decided by exact orientation, not by a rounded crossing. The builder does not check vertex
+/// counts: a ring of one or two vertices only excludes the centres lying on it.
+pub struct MaskBuilder {
+    priv g: GridInfo,
+    /// Per cell: bit 0 toggles inside/outside from that column on, bit 1 marks a boundary centre.
+    /// Allocated on the first vertex and all zero between polygons.
+    priv flip: Vec<u8>,
+    /// Bounds of the cells of `flip` that the current polygon may have changed.
+    priv lo: u64,
+    priv hi: u64,
+    priv min_col: u64,
+    priv max_col: u64,
+    priv first_x: f64,
+    priv first_y: f64,
+    priv x: f64,
+    priv y: f64,
+}
+
+/// Starts a mask over `g` for an output buffer of `out_len` cells.
+///
+/// Fails `GridError.BadGrid` for invalid bounds, `GridError.GridOverflow` when `g.rows * g.cols`
+/// does not fit in a `u64`, and `GridError.OutputSize` when `out_len` is not that product. A grid
+/// with no rows or no columns is valid, and burns nothing.
+pub fn MaskBuilder.new(g: Grid, out_len: u64) -> MaskBuilder fails { GridError } {
+    MaskBuilder {
+        g: validate_grid(g, out_len)?,
+        flip: Vec.with_capacity(0),
+        lo: g.rows,
+        hi: 0,
+        min_col: g.cols,
+        max_col: 0,
+        first_x: 0.0,
+        first_y: 0.0,
+        x: 0.0,
+        y: 0.0,
+    }
+}
+
+/// Starts a ring at `(x, y)`.
+pub fn MaskBuilder.move_to(mut m: MaskBuilder, x: f64, y: f64) {
+    m.first_x = x
+    m.first_y = y
+    m.x = x
+    m.y = y
+    m.mark_point(x, y)
+}
+
+/// Adds the edge from the ring's last vertex to `(x, y)`.
+pub fn MaskBuilder.line_to(mut m: MaskBuilder, x: f64, y: f64) {
+    m.mark_point(x, y)
+    m.toggle_edge(m.x, m.y, x, y)
+    m.x = x
+    m.y = y
+}
+
+/// Closes the ring with an edge back to its first vertex, unless it already ends there.
+pub fn MaskBuilder.close(mut m: MaskBuilder) {
+    if m.x != m.first_x || m.y != m.first_y {
+        m.toggle_edge(m.x, m.y, m.first_x, m.first_y)
+        m.x = m.first_x
+        m.y = m.first_y
+    }
+}
+
+/// Burns the rings added since the last `fill` as one polygon, and readies the builder for the
+/// next one. Rings combine even-odd, so holes subtract. ORs bit 0 into `out` for each cell whose
+/// centre is strictly inside; every other cell is left unchanged, including centres on an edge or
+/// vertex. Fails `GridError.OutputSize` when `out` is not the length given to `MaskBuilder.new`.
+pub fn MaskBuilder.fill(mut m: MaskBuilder, mut out: [u8]) fails { GridError } {
+    let cols = m.g.cols
+    let cells = m.g.rows * cols
+    if out.len() != cells { fail .OutputSize { got: out.len(), want: cells } }
+    for r in m.lo..m.hi {
+        let inside: u8 = 0
+        let row_base = r * cols
+        for at in row_base + m.min_col..row_base + m.max_col {
+            let f = m.flip[at]
+            inside = inside ^ (f & 1)
+            m.flip[at] = 0
+            if inside == 1 && (f & 2) == 0 { out[at] = out[at] | 1 }
+        }
+    }
+    m.lo = m.g.rows
+    m.hi = 0
+    m.min_col = cols
+    m.max_col = 0
+}
+
+/// Whether the grid has any cells; allocates `flip` the first time it does.
+@inline
+priv fn MaskBuilder.ready(mut m: MaskBuilder) -> bool {
+    let cells = m.g.rows * m.g.cols
+    if cells == 0 { return false }
+    if m.flip.len() == 0 { m.flip = Vec.filled(cells, 0u8) }
+    true
+}
+
+/// Widens the changed bounds to rows `r0..r1` and columns `c0..c1`.
+@inline
+priv fn MaskBuilder.touch(mut m: MaskBuilder, r0: u64, r1: u64, c0: u64, c1: u64) {
+    if r0 < m.lo { m.lo = r0 }
+    if r1 > m.hi { m.hi = r1 }
+    if c0 < m.min_col { m.min_col = c0 }
+    if c1 > m.max_col { m.max_col = c1 }
+}
+
+/// Marks the cell whose centre is exactly (x, y) as lying on a ring boundary.
+priv fn MaskBuilder.mark_point(mut m: MaskBuilder, x: f64, y: f64) {
+    if !(x >= m.g.west && x <= m.g.east && y >= m.g.south && y <= m.g.north) { return }
+    if !m.ready() { return }
+    let rb = m.g.row_below(y)
+    if rb == 0 { return }
+    let r = rb - 1
+    if r >= m.g.rows || m.g.lat(r) != y { return }
+    let ca = m.g.col_after(x)
+    if ca == 0 { return }
+    let c = ca - 1
+    if c >= m.g.cols || m.g.lon(c) != x { return }
+    let at = r * m.g.cols + c
+    m.flip[at] = m.flip[at] | 2
+    m.touch(r, r + 1, c, c + 1)
+}
+
+/// Marks every cell whose centre lies on the horizontal edge from x0 to x1 at y.
+priv fn MaskBuilder.mark_horizontal(mut m: MaskBuilder, x0: f64, x1: f64, y: f64) {
+    if !(y >= m.g.south && y <= m.g.north) { return }
+    let rb = m.g.row_below(y)
+    if rb == 0 { return }
+    let r = rb - 1
+    if r >= m.g.rows || m.g.lat(r) != y { return }
+    let (a, b) = if x0 < x1 { (x0, x1) } else { (x1, x0) }
+    if a > m.g.east || b < m.g.west { return }
+    let first = m.g.col_after(a)
+    if first > 0 && m.g.lon(first - 1) == a { first -= 1 }
+    let last = m.g.col_after(b)
+    if first >= last { return }
+    let row_base = r * m.g.cols
+    for c in first..last { m.flip[row_base + c] = m.flip[row_base + c] | 2 }
+    m.touch(r, r + 1, first, last)
+}
+
+/// Toggles the first cell right of edge (x0,y0)-(x1,y1) on every row centre it crosses and marks
+/// cell centres exactly on the edge as boundary. A prefix XOR along each row in `fill` then gives
+/// even-odd containment.
+priv fn MaskBuilder.toggle_edge(mut m: MaskBuilder, x0: f64, y0: f64, x1: f64, y1: f64) {
+    if !m.ready() { return }
+    if y0 == y1 {
+        m.mark_horizontal(x0, x1, y0)
+        return
+    }
+    let (top, bot) = if y0 > y1 { (y0, y1) } else { (y1, y0) }
+    if bot >= m.g.north || top <= m.g.south { return }
+    let (ex_min, ex_max) = if x0 < x1 { (x0, x1) } else { (x1, x0) }
+    if ex_min > m.g.east {
+        m.max_col = m.g.cols
+        return
+    }
+    let first = m.g.row_below(top)
+    let last = m.g.row_below(bot)
+    if last <= first { return }
+    if ex_max < m.g.west {
+        for r in first..last {
+            let at = r * m.g.cols
+            m.flip[at] = m.flip[at] ^ 1
+        }
+        m.touch(first, last, 0, 1)
+        return
+    }
+    let dx_dy = (x1 - x0) / (y1 - y0)
+    let slope_ok = dx_dy.is_finite()
+    let min_col = m.min_col
+    let max_col = m.max_col
+    for r in first..last {
+        let y = m.g.lat(r)
+        let x = if slope_ok {
+            x0 + (y - y0) * dx_dy
+        } else {
+            x0 + (y - y0) * (x1 - x0) / (y1 - y0)
+        }
+        let c = m.g.col_after(x)
+        while c > 0 && edge_side(x0, y0, x1, y1, m.g.lon(c - 1), y) > 0 { c -= 1 }
+        while c < m.g.cols && edge_side(x0, y0, x1, y1, m.g.lon(c), y) <= 0 { c += 1 }
+        let row_base = r * m.g.cols
+        if c < m.g.cols {
+            m.flip[row_base + c] = m.flip[row_base + c] ^ 1
+            if c < min_col { min_col = c }
+            if c + 1 > max_col { max_col = c + 1 }
+        } else {
+            max_col = m.g.cols
+        }
+        if c > 0 && edge_side(x0, y0, x1, y1, m.g.lon(c - 1), y) == 0 {
+            m.flip[row_base + c - 1] = m.flip[row_base + c - 1] | 2
+            if c - 1 < min_col { min_col = c - 1 }
+        }
+    }
+    m.touch(first, last, min_col, max_col)
+}
+
+/// Rasterises flat polygon slices into `out` without building a BVH.
+///
+/// Row 0 is the northernmost row and column 0 is the westernmost column; cell centres sit half a
+/// cell in from the grid edges. Rings within one polygon combine even-odd so holes subtract, and
+/// separate polygons OR bit 0 into `out`; unburned cells are left unchanged. A cell is burned if
+/// and only if its centre is strictly inside at least one polygon (matching `Polygons.locate`
+/// returning `Place.Inside`); centres on an edge or vertex are not burned by that polygon, though
+/// strict containment in another overlapping polygon still burns `1`.
+///
+/// Coordinates and grid bounds share caller units. Empty grids (`rows == 0` or `cols == 0`) or
+/// empty polygon sets are valid and write nothing. Fails `GridError.BadGrid`,
+/// `GridError.GridOverflow` or `GridError.OutputSize` for invalid grids or buffers, and the same
+/// polygon validation errors as `Polygons.build`.
+pub fn mask(
+    coords: [f64], rings: [u64], polygons: [u64], g: Grid, mut out: [u8],
+) fails { BadInput, GridError } {
+    let m = MaskBuilder.new(g, out.len())?
+    let _ = validate_polygons(coords, rings, polygons)?
+    let np = polygons.len()
+    if g.rows == 0 || g.cols == 0 { return }
+    let verts = coords.len() / 2
+    for pi in 0..np {
+        let rs = polygons[pi]
+        let re = if pi + 1 < np { polygons[pi + 1] } else { rings.len() }
+        let fv = rings[rs]
+        let min_x = coords[fv * 2]
+        let max_x = min_x
+        let min_y = coords[fv * 2 + 1]
+        let max_y = min_y
+        for ri in rs..re {
+            let vs = rings[ri]
+            let ve = if ri + 1 < rings.len() { rings[ri + 1] } else { verts }
+            for vi in vs..ve {
+                let vx = coords[vi * 2]
+                let vy = coords[vi * 2 + 1]
+                if vx < min_x { min_x = vx }
+                if vx > max_x { max_x = vx }
+                if vy < min_y { min_y = vy }
+                if vy > max_y { max_y = vy }
+            }
+        }
+        if max_x <= g.west || min_x >= g.east || max_y <= g.south || min_y >= g.north { continue }
+        for ri in rs..re {
+            let vs = rings[ri]
+            let ve = if ri + 1 < rings.len() { rings[ri + 1] } else { verts }
+            m.move_to(coords[vs * 2], coords[vs * 2 + 1])
+            for vi in vs + 1..ve { m.line_to(coords[vi * 2], coords[vi * 2 + 1]) }
+            m.close()
+        }
+        m.fill(mut out)?
+    }
+}
+
+/// Rasterises an already-built `Polygons` index into `out`, using the BVH to skip disjoint polygons.
+///
+/// Semantics and errors match `mask`: row 0 is northmost, column 0 is westmost, rings within one
+/// polygon combine even-odd, separate polygons OR bit 0 into `out` (unburned cells stay
+/// unchanged), and a cell is burned iff its centre matches `Place.Inside` for at least one
+/// polygon. Empty grids or empty polygon sets write nothing.
+pub fn Polygons.mask(p: Polygons, g: Grid, mut out: [u8]) fails { GridError } {
+    let m = MaskBuilder.new(g, out.len())?
+    if g.rows == 0 || g.cols == 0 || p.node_lo.len() == 0 { return }
+    let stack: [u64; 64] = [0u64; 64]
+    let top: u64 = 1
+    while top > 0 {
+        top -= 1
+        let node = stack[top]
+        if p.node_max_x[node] <= g.west || p.node_min_x[node] >= g.east ||
+           p.node_max_y[node] <= g.south || p.node_min_y[node] >= g.north {
+            continue
+        }
+        let left = p.node_left[node]
+        if left == NO_NODE {
+            for k in p.node_lo[node]..p.node_hi[node] {
+                let pi = p.poly_order[k]
+                if p.poly_max_x[pi] <= g.west || p.poly_min_x[pi] >= g.east ||
+                   p.poly_max_y[pi] <= g.south || p.poly_min_y[pi] >= g.north {
+                    continue
+                }
+                let first_run = p.poly_first_run[pi]
+                for r in first_run..first_run + p.poly_run_count[pi] {
+                    let first_edge = p.run_first[r]
+                    for j in 0..p.run_count[r] {
+                        let ed = p.edges[first_edge + j]
+                        m.mark_point(ed.ax, ed.ay)
+                        m.toggle_edge(ed.ax, ed.ay, ed.bx, ed.by)
+                    }
+                }
+                m.fill(mut out)?
+            }
+        } else {
+            stack[top] = p.node_right[node]
+            top += 1
+            stack[top] = left
+            top += 1
+        }
+    }
 }
 
 /// An x interval along one horizontal scan line.
 @derive(Copy, Eq, Ord)
 priv struct Span { a: f64, b: f64 }
 
-fn collect_polygon_crossings(p: Polygons, poly: u64, y: f64, mut xs: Vec<f64>) {
-    let first = p.poly_first_run[poly]
-    for r in first..first + p.poly_run_count[poly] {
-        if y < p.run_min_y[r] || y >= p.run_max_y[r] { continue }
-        for j in 0..p.run_count[r] {
-            let ed = p.edges[p.run_first[r] + j]
-            if ed.ay == ed.by || y < ed.min_y || y >= ed.max_y { continue }
-            xs.push(ed.ax + ((y - ed.ay) / (ed.by - ed.ay)) * (ed.bx - ed.ax))
-        }
+/// A non-horizontal edge prepared for an ascending-y active-edge-table sweep.
+@derive(Copy, Eq, Ord)
+priv struct SweepEdge {
+    min_y: f64,
+    max_y: f64,
+    ax: f64,
+    ay: f64,
+    bx: f64,
+    by: f64,
+    dx_dy: f64,
+    owner: u64,
+}
+
+/// A cover edge crossing grouped by local cover polygon index, then x.
+@derive(Copy, Eq, Ord)
+priv struct CoverCrossing {
+    owner: u64,
+    x: f64,
+}
+
+/// The horizontal scan lines of an area sweep: `count` equal slabs of height `slab` from `min_y`
+/// to `max_y`, each measured at its midpoint. `per_y` is the number of slabs per unit of y.
+@derive(Copy)
+priv struct ScanLines { min_y: f64, max_y: f64, slab: f64, per_y: f64, count: u64 }
+
+/// Midpoint y of slab `i`; never decreases as `i` grows.
+@inline(always)
+priv fn ScanLines.y(s: ScanLines, i: u64) -> f64 {
+    s.min_y + (i.to_f64() + 0.5) * s.slab
+}
+
+/// False only when no scan line has `lo <= y < hi`, the rule that makes an edge active. It may
+/// return true for an edge that no line crosses, and the sweep then ignores that edge.
+@inline(always)
+priv fn ScanLines.may_hit(s: ScanLines, lo: f64, hi: f64) -> bool {
+    if hi <= s.min_y || lo >= s.max_y { return false }
+    hi - lo >= s.slab || s.hits_short(lo, hi)
+}
+
+/// `may_hit` for a range shorter than one slab: finds the first line at or above `lo` among those
+/// around its computed position, and returns true if rounding has put `lo` outside them.
+priv fn ScanLines.hits_short(s: ScanLines, lo: f64, hi: f64) -> bool {
+    let end = s.count - 1
+    let at = std.num.clamp((lo - s.min_y) * s.per_y - 0.5, 0.0, end.to_f64()).to_u64()
+    if at > 0 && s.y(at - 1) >= lo { return true }
+    let last = if end - at > 2 { at + 2 } else { end }
+    for i in at..last + 1 {
+        let y = s.y(i)
+        if y >= lo { return y < hi }
+    }
+    last < end
+}
+
+@inline(always)
+priv fn sweep_crossing(e: SweepEdge, y: f64) -> f64 {
+    if e.dx_dy.is_finite() {
+        e.ax + (y - e.ay) * e.dx_dy
+    } else {
+        e.ax + ((y - e.ay) / (e.by - e.ay)) * (e.bx - e.ax)
     }
 }
 
-fn collect_cover_spans(
-    cover: Polygons, y: f64, xmin: f64, xmax: f64, mut spans: Vec<Span>, mut xs: Vec<f64>,
+/// Appends the edges of one polygon that cross at least one scan line. Detailed polygons have many
+/// edges that fall between two lines, and dropping those first keeps the sort small.
+priv fn push_poly_sweep_edges(
+    p: Polygons, poly: u64, owner: u64, lines: ScanLines, mut out: Vec<SweepEdge>,
 ) {
-    let np = cover.poly_first_run.len()
-    for g in 0..cover.group_min_x.len() {
-        if y < cover.group_min_y[g] || y >= cover.group_max_y[g] ||
-           cover.group_max_x[g] < xmin || cover.group_min_x[g] > xmax { continue }
-        let first = g * GROUP
-        let end = if first + GROUP < np { first + GROUP } else { np }
-        for pi in first..end {
-            if y < cover.poly_min_y[pi] || y >= cover.poly_max_y[pi] ||
-               cover.poly_max_x[pi] < xmin || cover.poly_min_x[pi] > xmax { continue }
-            xs.clear()
-            collect_polygon_crossings(cover, pi, y, mut xs)
-            xs.sort()
-            let k: u64 = 0
-            while k + 1 < xs.len() {
-                let (a, b) = (xs[k], xs[k + 1])
-                if b > a { spans.push(Span { a: a, b: b }) }
-                k += 2
-            }
+    let first = p.poly_first_run[poly]
+    for r in first..first + p.poly_run_count[poly] {
+        if !lines.may_hit(p.run_min_y[r], p.run_max_y[r]) { continue }
+        let fe = p.run_first[r]
+        for j in 0..p.run_count[r] {
+            let ed = p.edges[fe + j]
+            if ed.ay == ed.by || !lines.may_hit(ed.min_y, ed.max_y) { continue }
+            out.push(SweepEdge {
+                min_y: ed.min_y,
+                max_y: ed.max_y,
+                ax: ed.ax,
+                ay: ed.ay,
+                bx: ed.bx,
+                by: ed.by,
+                dx_dy: (ed.bx - ed.ax) / (ed.by - ed.ay),
+                owner: owner,
+            })
         }
     }
 }
@@ -589,36 +1287,151 @@ fn intersect_width(targets: [Span], cover: [Span]) -> f64 {
     width
 }
 
+/// Appends or overwrites an active-edge slot at logical length `n` and returns `n + 1`.
+@inline(always)
+priv fn push_active(mut active: Vec<SweepEdge>, n: u64, e: SweepEdge) -> u64 {
+    if n < active.len() {
+        active[n] = e
+    } else {
+        active.push(e)
+    }
+    n + 1
+}
+
+/// Drops expired edges (`max_y <= y`) from `active[0..n]` in place and appends newly active
+/// edges from `sorted[next..]` with `min_y <= y`. Returns `(new_n, new_next)`.
+@inline(always)
+priv fn update_active(
+    sorted: [SweepEdge], mut active: Vec<SweepEdge>, n: u64, next: u64, y: f64,
+) -> (u64, u64) {
+    let cur_n = n
+    let cur_next = next
+    let k: u64 = 0
+    while k < cur_n {
+        if active[k].max_y <= y {
+            cur_n -= 1
+            active[k] = active[cur_n]
+        } else {
+            k += 1
+        }
+    }
+    while cur_next < sorted.len() && sorted[cur_next].min_y <= y {
+        let e = sorted[cur_next]
+        cur_next += 1
+        if e.max_y > y {
+            cur_n = push_active(mut active, cur_n, e)
+        }
+    }
+    (cur_n, cur_next)
+}
+
 fn scan_area_polygon(target: Polygons, poly: u64, cover: Polygons, scan_lines: u64) -> (f64, f64) {
+    let (min_x, max_x) = (target.poly_min_x[poly], target.poly_max_x[poly])
     let (min_y, max_y) = (target.poly_min_y[poly], target.poly_max_y[poly])
-    if !(max_y > min_y) { return (0.0, 0.0) }
+    if !(max_y > min_y) || !(max_x > min_x) { return (0.0, 0.0) }
     let slab = (max_y - min_y) / scan_lines.to_f64()
-    let (targets, tx): (Vec<Span>, Vec<f64>) = (Vec.with_capacity(16), Vec.with_capacity(32))
-    let (cover_spans, merged, cx): (Vec<Span>, Vec<Span>, Vec<f64>) =
-        (Vec.with_capacity(32), Vec.with_capacity(32), Vec.with_capacity(32))
-    let (covered_area, total_area) = (0.0f64, 0.0f64)
+    let lines = ScanLines { min_y: min_y, max_y: max_y, slab: slab, per_y: 1.0 / slab, count: scan_lines }
+
+    let target_edges: Vec<SweepEdge> = Vec.with_capacity(16)
+    push_poly_sweep_edges(target, poly, 0, lines, mut target_edges)
+    if target_edges.len() == 0 { return (0.0, 0.0) }
+    target_edges.sort()
+
+    let cover_cands: Vec<u64> = Vec.with_capacity(8)
+    cover.query_box(min_x, min_y, max_x, max_y, mut cover_cands)
+
+    let active_target: Vec<SweepEdge> = Vec.with_capacity(16)
+    let targets: Vec<Span> = Vec.with_capacity(16)
+    let tx: Vec<f64> = Vec.with_capacity(32)
+    let (n_target, next_t, total_area) = (0u64, 0u64, 0.0f64)
+
+    if cover_cands.len() == 0 {
+        for i in 0..scan_lines {
+            let y = lines.y(i)
+            let (nt, nxt) = update_active(target_edges, mut active_target, n_target, next_t, y)
+            n_target = nt
+            next_t = nxt
+            if n_target < 2 { continue }
+            tx.clear()
+            for j in 0..n_target { tx.push(sweep_crossing(active_target[j], y)) }
+            tx.sort()
+            let total_width: f64 = 0.0
+            let m: u64 = 0
+            while m + 1 < tx.len() {
+                let (a, b) = (tx[m], tx[m + 1])
+                if b > a { total_width += b - a }
+                m += 2
+            }
+            total_area += total_width * slab
+        }
+        return (0.0, total_area)
+    }
+
+    let cover_edges: Vec<SweepEdge> = Vec.with_capacity(cover_cands.len() * 8)
+    for ci in 0..cover_cands.len() {
+        push_poly_sweep_edges(cover, cover_cands[ci], ci, lines, mut cover_edges)
+    }
+    cover_edges.sort()
+
+    let active_cover: Vec<SweepEdge> = Vec.with_capacity(32)
+    let crossings: Vec<CoverCrossing> = Vec.with_capacity(32)
+    let (cover_spans, merged): (Vec<Span>, Vec<Span>) = (Vec.with_capacity(32), Vec.with_capacity(32))
+    let (n_cover, next_c, covered_area) = (0u64, 0u64, 0.0f64)
+
     for i in 0..scan_lines {
-        let y = min_y + (i.to_f64() + 0.5) * slab
-        targets.clear()
+        let y = lines.y(i)
+        let (nt, nxt) = update_active(target_edges, mut active_target, n_target, next_t, y)
+        n_target = nt
+        next_t = nxt
+        if n_target < 2 { continue }
         tx.clear()
-        collect_polygon_crossings(target, poly, y, mut tx)
+        for j in 0..n_target { tx.push(sweep_crossing(active_target[j], y)) }
         tx.sort()
+        targets.clear()
         let total_width: f64 = 0.0
-        let k: u64 = 0
-        while k + 1 < tx.len() {
-            let (a, b) = (tx[k], tx[k + 1])
+        let m: u64 = 0
+        while m + 1 < tx.len() {
+            let (a, b) = (tx[m], tx[m + 1])
             if b > a {
                 targets.push(Span { a: a, b: b })
                 total_width += b - a
             }
-            k += 2
+            m += 2
         }
         if targets.len() == 0 { continue }
-        let (xmin, xmax) = (targets[0].a, targets[targets.len() - 1].b)
-        cover_spans.clear()
-        collect_cover_spans(cover, y, xmin, xmax, mut cover_spans, mut cx)
-        merge_spans(mut cover_spans, mut merged)
         total_area += total_width * slab
+
+        let (nc, nxc) = update_active(cover_edges, mut active_cover, n_cover, next_c, y)
+        n_cover = nc
+        next_c = nxc
+        if n_cover < 2 { continue }
+
+        let (xmin, xmax) = (targets[0].a, targets[targets.len() - 1].b)
+        crossings.clear()
+        for j in 0..n_cover {
+            let e = active_cover[j]
+            crossings.push(CoverCrossing { owner: e.owner, x: sweep_crossing(e, y) })
+        }
+        crossings.sort()
+        cover_spans.clear()
+        let ci: u64 = 0
+        while ci < crossings.len() {
+            let owner = crossings[ci].owner
+            let run_end = ci + 1
+            while run_end < crossings.len() && crossings[run_end].owner == owner {
+                run_end += 1
+            }
+            let p_idx = ci
+            while p_idx + 1 < run_end {
+                let (a, b) = (crossings[p_idx].x, crossings[p_idx + 1].x)
+                if b > a && b > xmin && a < xmax {
+                    cover_spans.push(Span { a: a, b: b })
+                }
+                p_idx += 2
+            }
+            ci = run_end
+        }
+        merge_spans(mut cover_spans, mut merged)
         covered_area += intersect_width(targets, merged) * slab
     }
     let covered = if covered_area < 0.0 { 0.0 } else if covered_area > total_area { total_area } else { covered_area }
@@ -672,6 +1485,188 @@ priv fn covered_pair_candidates(
     (c1, c2)
 }
 
+/// Reusable scratch buffers for `Polygons.covered_length_with` so batch callers reuse
+/// allocations across polylines.
+pub struct CoverScratch {
+    priv ts: Vec<f64>,
+    priv spans: Vec<f64>,
+    priv cands: Vec<u64>,
+}
+
+/// Creates empty reusable scratch buffers for `Polygons.covered_length_with`.
+pub fn CoverScratch.new() -> CoverScratch {
+    CoverScratch {
+        ts: Vec.with_capacity(16),
+        spans: Vec.with_capacity(4),
+        cands: Vec.with_capacity(8),
+    }
+}
+
+/// Computes `(covered, total)` for a validated polyline with `n >= 2` vertices using `scratch`.
+priv fn covered_length_core(
+    p: Polygons, line: [f64], n: u64, mut scratch: CoverScratch,
+) -> (f64, f64) {
+    let (covered, total) = (0.0f64, 0.0f64)
+    let has_nodes = p.node_lo.len() > 0
+    for i in 0..n - 1 {
+        let (ax, ay, bx, by) = (line[i * 2], line[i * 2 + 1], line[i * 2 + 2], line[i * 2 + 3])
+        let (dx, dy) = (bx - ax, by - ay)
+        let len2 = dx * dx + dy * dy
+        let seg_len = std.f64.sqrt(len2)
+        if !(seg_len > 0.0) { continue }
+        total += seg_len
+        if !has_nodes { continue }
+        scratch.ts.clear()
+        scratch.ts.push(0.0)
+        scratch.ts.push(1.0)
+        scratch.spans.clear()
+        scratch.cands.clear()
+        let (sminx, smaxx) = if ax < bx { (ax, bx) } else { (bx, ax) }
+        let (sminy, smaxy) = if ay < by { (ay, by) } else { (by, ay) }
+        let stack: [u64; 64] = [0u64; 64]
+        let top: u64 = 1
+        while top > 0 {
+            top -= 1
+            let node = stack[top]
+            if p.node_max_x[node] < sminx || p.node_min_x[node] > smaxx ||
+               p.node_max_y[node] < sminy || p.node_min_y[node] > smaxy {
+                continue
+            }
+            let left = p.node_left[node]
+            if left == NO_NODE {
+                for k in p.node_lo[node]..p.node_hi[node] {
+                    let pi = p.poly_order[k]
+                    if p.poly_max_x[pi] < sminx || p.poly_min_x[pi] > smaxx ||
+                       p.poly_max_y[pi] < sminy || p.poly_min_y[pi] > smaxy {
+                        continue
+                    }
+                    scratch.cands.push(pi)
+                    let first_run = p.poly_first_run[pi]
+                    for r in first_run..first_run + p.poly_run_count[pi] {
+                        if p.run_max_x[r] < sminx || p.run_min_x[r] > smaxx ||
+                           p.run_max_y[r] < sminy || p.run_min_y[r] > smaxy {
+                            continue
+                        }
+                        for j in 0..p.run_count[r] {
+                            let ed = p.edges[p.run_first[r] + j]
+                            if ed.max_x < sminx || ed.min_x > smaxx ||
+                               ed.max_y < sminy || ed.min_y > smaxy {
+                                continue
+                            }
+                            let (cx, cy, ex, ey) = (ed.ax, ed.ay, ed.bx, ed.by)
+                            let o1 = orient_sign(ax, ay, bx, by, cx, cy)
+                            let o2 = orient_sign(ax, ay, bx, by, ex, ey)
+                            if o1 == 0 && o2 == 0 {
+                                let t0 = ((cx - ax) * dx + (cy - ay) * dy) / len2
+                                let t1 = ((ex - ax) * dx + (ey - ay) * dy) / len2
+                                let (lo, hi) = if t0 < t1 { (t0, t1) } else { (t1, t0) }
+                                let clo = if lo < 0.0 { 0.0 } else if lo > 1.0 { 1.0 } else { lo }
+                                let chi = if hi < 0.0 { 0.0 } else if hi > 1.0 { 1.0 } else { hi }
+                                if chi > clo {
+                                    scratch.spans.push(clo)
+                                    scratch.spans.push(chi)
+                                    if clo > 0.0 && clo < 1.0 { scratch.ts.push(clo) }
+                                    if chi > 0.0 && chi < 1.0 { scratch.ts.push(chi) }
+                                }
+                                continue
+                            }
+                            if o1 == 0 || o2 == 0 {
+                                if o1 == 0 {
+                                    let t0 = ((cx - ax) * dx + (cy - ay) * dy) / len2
+                                    if t0 > 0.0 && t0 < 1.0 { scratch.ts.push(t0) }
+                                }
+                                if o2 == 0 {
+                                    let t1 = ((ex - ax) * dx + (ey - ay) * dy) / len2
+                                    if t1 > 0.0 && t1 < 1.0 { scratch.ts.push(t1) }
+                                }
+                                continue
+                            } else if (o1 > 0) == (o2 > 0) {
+                                // The whole piece can lie along a near-collinear edge, where both
+                                // interior samples still round onto the border; split at edge endpoints.
+                                let (s0, s1) = (
+                                    dx * (cy - ay) - dy * (cx - ax),
+                                    dx * (ey - ay) - dy * (ex - ax),
+                                )
+                                let tol = std.f64.EPSILON
+                                let near0 = s0.abs() <= tol * (dx.abs() * (cy - ay).abs() + dy.abs() * (cx - ax).abs())
+                                let near1 = s1.abs() <= tol * (dx.abs() * (ey - ay).abs() + dy.abs() * (ex - ax).abs())
+                                if near0 || near1 {
+                                    let t0 = ((cx - ax) * dx + (cy - ay) * dy) / len2
+                                    let t1 = ((ex - ax) * dx + (ey - ay) * dy) / len2
+                                    if near0 && t0 > 0.0 && t0 < 1.0 { scratch.ts.push(t0) }
+                                    if near1 && t1 > 0.0 && t1 < 1.0 { scratch.ts.push(t1) }
+                                    if near0 && near1 {
+                                        let (lo, hi) = if t0 < t1 { (t0, t1) } else { (t1, t0) }
+                                        let clo = if lo < 0.0 { 0.0 } else if lo > 1.0 { 1.0 } else { lo }
+                                        let chi = if hi < 0.0 { 0.0 } else if hi > 1.0 { 1.0 } else { hi }
+                                        if chi > clo {
+                                            scratch.spans.push(clo)
+                                            scratch.spans.push(chi)
+                                        }
+                                    }
+                                }
+                                continue
+                            }
+                            let o3 = orient_sign(cx, cy, ex, ey, ax, ay)
+                            let o4 = orient_sign(cx, cy, ex, ey, bx, by)
+                            if !(o3 == 0 || o4 == 0 || (o3 > 0) != (o4 > 0)) { continue }
+                            let (exd, eyd) = (ex - cx, ey - cy)
+                            let den = dx * eyd - dy * exd
+                            if den == 0.0 { continue }
+                            let raw_t = ((cx - ax) * eyd - (cy - ay) * exd) / den
+                            let t = if raw_t < 0.0 { 0.0 } else if raw_t > 1.0 { 1.0 } else { raw_t }
+                            if t > 0.0 && t < 1.0 { scratch.ts.push(t) }
+                        }
+                    }
+                }
+            } else {
+                stack[top] = p.node_right[node]
+                top += 1
+                stack[top] = left
+                top += 1
+            }
+        }
+        if scratch.cands.len() == 0 { continue }
+        scratch.ts.sort()
+        for j in 0..scratch.ts.len() - 1 {
+            let (t0, t1) = (scratch.ts[j], scratch.ts[j + 1])
+            if !(t1 > t0) { continue }
+            let span = t1 - t0
+            let t_a = t0 + span * 0.35
+            let t_b = t0 + span * 0.7
+            let (xa, ya) = (ax + t_a * dx, ay + t_a * dy)
+            let (xb, yb) = (ax + t_b * dx, ay + t_b * dy)
+            let (covered_a, covered_b): (bool, bool) = if scratch.spans.len() == 0 {
+                covered_pair_candidates(p, xa, ya, xb, yb, scratch.cands)
+            } else {
+                (
+                    point_covered(p, xa, ya, t_a, scratch.cands, scratch.spans),
+                    point_covered(p, xb, yb, t_b, scratch.cands, scratch.spans),
+                )
+            }
+            let is_covered = if covered_a == covered_b {
+                covered_a
+            } else {
+                let tc = t0 + span * 0.5
+                point_covered(p, ax + tc * dx, ay + tc * dy, tc, scratch.cands, scratch.spans)
+            }
+            if is_covered { covered += seg_len * span }
+        }
+    }
+    let result = if covered < 0.0 { 0.0 } else if covered > total { total } else { covered }
+    (result, total)
+}
+
+/// Same as `Polygons.covered_length`, reusing caller-owned `scratch` buffers across calls.
+pub fn Polygons.covered_length_with(
+    p: Polygons, line: [f64], mut scratch: CoverScratch,
+) -> (f64, f64) fails { BadInput } {
+    validate_query_coords(line, p)?
+    let n = line.len() / 2
+    if n < 2 { return (0.0, 0.0) }
+    covered_length_core(p, line, n, mut scratch)
+}
+
 /// Length of a polyline covered by the indexed polygons, and the polyline's total length.
 ///
 /// `line` is flat `[x0, y0, x1, y1, ...]` in caller units; nonzero coordinate magnitudes in the
@@ -688,144 +1683,11 @@ priv fn covered_pair_candidates(
 /// Shapely 2.2.0 `line.intersection(union).length` within 1e-9 relative in the recorded oracle
 /// cases.
 pub fn Polygons.covered_length(p: Polygons, line: [f64]) -> (f64, f64) fails { BadInput } {
-    if line.len() % 2 != 0 { fail .OddCoordinates { got: line.len() } }
-    for i in 0..line.len() {
-        if !line[i].is_finite() { fail .NonFinite }
-    }
-    if has_large(line) || p.too_large { fail .TooLarge }
-    if has_small(line) || p.too_small { fail .TooSmall }
+    validate_query_coords(line, p)?
     let n = line.len() / 2
     if n < 2 { return (0.0, 0.0) }
-    let (covered, total) = (0.0f64, 0.0f64)
-    let (ts, spans): (Vec<f64>, Vec<f64>) = (Vec.with_capacity(16), Vec.with_capacity(4))
-    let cands: Vec<u64> = Vec.with_capacity(8)
-    for i in 0..n - 1 {
-        let (ax, ay, bx, by) = (line[i * 2], line[i * 2 + 1], line[i * 2 + 2], line[i * 2 + 3])
-        let (dx, dy) = (bx - ax, by - ay)
-        let seg_len = std.f64.sqrt(dx * dx + dy * dy)
-        if !(seg_len > 0.0) { continue }
-        total += seg_len
-        ts.clear()
-        ts.push(0.0)
-        ts.push(1.0)
-        spans.clear()
-        cands.clear()
-        let (sminx, smaxx) = if ax < bx { (ax, bx) } else { (bx, ax) }
-        let (sminy, smaxy) = if ay < by { (ay, by) } else { (by, ay) }
-        let np = p.poly_first_run.len()
-        for g in 0..p.group_min_x.len() {
-            if p.group_max_x[g] < sminx || p.group_min_x[g] > smaxx ||
-               p.group_max_y[g] < sminy || p.group_min_y[g] > smaxy { continue }
-            let first = g * GROUP
-            let end = if first + GROUP < np { first + GROUP } else { np }
-            for pi in first..end {
-                if p.poly_max_x[pi] < sminx || p.poly_min_x[pi] > smaxx ||
-                   p.poly_max_y[pi] < sminy || p.poly_min_y[pi] > smaxy { continue }
-                cands.push(pi)
-                let first_run = p.poly_first_run[pi]
-                for r in first_run..first_run + p.poly_run_count[pi] {
-                    if p.run_max_x[r] < sminx || p.run_min_x[r] > smaxx ||
-                       p.run_max_y[r] < sminy || p.run_min_y[r] > smaxy { continue }
-                    for j in 0..p.run_count[r] {
-                        let ed = p.edges[p.run_first[r] + j]
-                        if ed.max_x < sminx || ed.min_x > smaxx ||
-                           ed.max_y < sminy || ed.min_y > smaxy { continue }
-                        let (cx, cy, ex, ey) = (ed.ax, ed.ay, ed.bx, ed.by)
-                        let o1 = orient_sign(ax, ay, bx, by, cx, cy)
-                        let o2 = orient_sign(ax, ay, bx, by, ex, ey)
-                        let len2 = dx * dx + dy * dy
-                        if o1 == 0 && o2 == 0 {
-                            let t0 = ((cx - ax) * dx + (cy - ay) * dy) / len2
-                            let t1 = ((ex - ax) * dx + (ey - ay) * dy) / len2
-                            let (lo, hi) = if t0 < t1 { (t0, t1) } else { (t1, t0) }
-                            let clo = if lo < 0.0 { 0.0 } else if lo > 1.0 { 1.0 } else { lo }
-                            let chi = if hi < 0.0 { 0.0 } else if hi > 1.0 { 1.0 } else { hi }
-                            if chi > clo {
-                                spans.push(clo)
-                                spans.push(chi)
-                                if clo > 0.0 && clo < 1.0 { ts.push(clo) }
-                                if chi > 0.0 && chi < 1.0 { ts.push(chi) }
-                            }
-                            continue
-                        }
-                        if o1 == 0 || o2 == 0 {
-                            if o1 == 0 {
-                                let t0 = ((cx - ax) * dx + (cy - ay) * dy) / len2
-                                if t0 > 0.0 && t0 < 1.0 { ts.push(t0) }
-                            }
-                            if o2 == 0 {
-                                let t1 = ((ex - ax) * dx + (ey - ay) * dy) / len2
-                                if t1 > 0.0 && t1 < 1.0 { ts.push(t1) }
-                            }
-                            continue
-                        } else if (o1 > 0) == (o2 > 0) {
-                            // The whole piece can lie along a near-collinear edge, where both
-                            // interior samples still round onto the border; split at edge endpoints.
-                            let (s0, s1) = (
-                                dx * (cy - ay) - dy * (cx - ax),
-                                dx * (ey - ay) - dy * (ex - ax),
-                            )
-                            let tol = std.f64.EPSILON
-                            let near0 = s0.abs() <= tol * (dx.abs() * (cy - ay).abs() + dy.abs() * (cx - ax).abs())
-                            let near1 = s1.abs() <= tol * (dx.abs() * (ey - ay).abs() + dy.abs() * (ex - ax).abs())
-                            if near0 || near1 {
-                                let t0 = ((cx - ax) * dx + (cy - ay) * dy) / len2
-                                let t1 = ((ex - ax) * dx + (ey - ay) * dy) / len2
-                                if near0 && t0 > 0.0 && t0 < 1.0 { ts.push(t0) }
-                                if near1 && t1 > 0.0 && t1 < 1.0 { ts.push(t1) }
-                                if near0 && near1 {
-                                    let (lo, hi) = if t0 < t1 { (t0, t1) } else { (t1, t0) }
-                                    let clo = if lo < 0.0 { 0.0 } else if lo > 1.0 { 1.0 } else { lo }
-                                    let chi = if hi < 0.0 { 0.0 } else if hi > 1.0 { 1.0 } else { hi }
-                                    if chi > clo {
-                                        spans.push(clo)
-                                        spans.push(chi)
-                                    }
-                                }
-                            }
-                            continue
-                        }
-                        let o3 = orient_sign(cx, cy, ex, ey, ax, ay)
-                        let o4 = orient_sign(cx, cy, ex, ey, bx, by)
-                        if !(o3 == 0 || o4 == 0 || (o3 > 0) != (o4 > 0)) { continue }
-                        let (exd, eyd) = (ex - cx, ey - cy)
-                        let den = dx * eyd - dy * exd
-                        if den == 0.0 { continue }
-                        let raw_t = ((cx - ax) * eyd - (cy - ay) * exd) / den
-                        let t = if raw_t < 0.0 { 0.0 } else if raw_t > 1.0 { 1.0 } else { raw_t }
-                        if t > 0.0 && t < 1.0 { ts.push(t) }
-                    }
-                }
-            }
-        }
-        ts.sort()
-        for j in 0..ts.len() - 1 {
-            let (t0, t1) = (ts[j], ts[j + 1])
-            if !(t1 > t0) { continue }
-            let span = t1 - t0
-            let t_a = t0 + span * 0.35
-            let t_b = t0 + span * 0.7
-            let (xa, ya) = (ax + t_a * dx, ay + t_a * dy)
-            let (xb, yb) = (ax + t_b * dx, ay + t_b * dy)
-            let (covered_a, covered_b): (bool, bool) = if spans.len() == 0 {
-                covered_pair_candidates(p, xa, ya, xb, yb, cands)
-            } else {
-                (
-                    point_covered(p, xa, ya, t_a, cands, spans),
-                    point_covered(p, xb, yb, t_b, cands, spans),
-                )
-            }
-            let is_covered = if covered_a == covered_b {
-                covered_a
-            } else {
-                let tc = t0 + span * 0.5
-                point_covered(p, ax + tc * dx, ay + tc * dy, tc, cands, spans)
-            }
-            if is_covered { covered += seg_len * span }
-        }
-    }
-    let result = if covered < 0.0 { 0.0 } else if covered > total { total } else { covered }
-    (result, total)
+    let scratch = CoverScratch.new()
+    covered_length_core(p, line, n, mut scratch)
 }
 
 /// Area of polygon `polygon` of an already-built `target` set covered by `p`, and its total area.
@@ -867,12 +1729,7 @@ pub fn Polygons.covered_area(
     p: Polygons, coords: [f64], rings: [u64], scan_lines: u64,
 ) -> (f64, f64) fails { BadInput } {
     if scan_lines == 0 { fail .NoScanLines }
-    if coords.len() % 2 != 0 { fail .OddCoordinates { got: coords.len() } }
-    for i in 0..coords.len() {
-        if !coords[i].is_finite() { fail .NonFinite }
-    }
-    if has_large(coords) || p.too_large { fail .TooLarge }
-    if has_small(coords) || p.too_small { fail .TooSmall }
+    validate_query_coords(coords, p)?
     if coords.len() == 0 && rings.len() == 0 { return (0.0, 0.0) }
     let target = Polygons.build(coords, rings, [0u64])?
     scan_area_polygon(target, 0, p, scan_lines)
