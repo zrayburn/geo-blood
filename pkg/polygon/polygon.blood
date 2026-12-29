@@ -857,7 +857,8 @@ priv fn edge_side(ax: f64, ay: f64, bx: f64, by: f64, px: f64, py: f64) -> i32 {
 ///
 /// Row 0 is the northernmost row and column 0 is the westernmost column; cell centres sit half a
 /// cell in from the grid edges. Coordinates share the units of the grid bounds and must be finite,
-/// with nonzero magnitudes in the range `orient` accepts. Which side of an edge a centre lies on is
+/// with nonzero magnitudes in the range `orient` accepts; with a NaN, infinite or more extreme
+/// vertex, which cells that polygon burns is unspecified. Which side of an edge a centre lies on is
 /// decided by exact orientation, not by a rounded crossing. The builder does not check vertex
 /// counts: a ring of one or two vertices only excludes the centres lying on it.
 pub struct MaskBuilder {
