@@ -228,9 +228,31 @@ priv fn make_edge(coords: [f64], a: u64, b: u64) -> Edge {
 }
 
 priv const RUN: u64 = 8
+// Details: groups of 32 consecutive runs, groups again by 32. Polygons with up to 64 runs scan
+// flat; with that cutoff the run groups stay below one box and two indices per 16 runs. A 32-ary
+// tree over any u64 run index has at most 13 levels, so a 384-entry DFS stack (1 + 12 * 31 = 373
+// worst-case entries) cannot overflow.
+priv const RUN_GROUP: u64 = 32
+priv const FLAT_RUNS: u64 = 64
+// High bit of `poly_first_run` marks the packed root node of a grouped polygon; the same bit in
+// `run_group_count` marks a group whose children are runs instead of group nodes.
+priv const INDEX_FLAG: u64 = 0x8000_0000_0000_0000u64
+priv const INDEX_MASK: u64 = 0x7fff_ffff_ffff_ffffu64
 priv const LEAF_POLYS: u64 = 12
 priv const FLAT_LOCATE_MAX: u64 = 24
 priv const NO_NODE: u64 = std.u64.MAX
+
+/// Number of run-group nodes built for a polygon with `runs` runs; zero for a flat polygon.
+priv fn run_tree_nodes(runs: u64) -> u64 {
+    if runs <= FLAT_RUNS { return 0 }
+    let n = runs
+    let total: u64 = 0
+    while n > 1 {
+        n = (n - 1) / RUN_GROUP + 1
+        total += n
+    }
+    total
+}
 
 /// Swaps two entries in a `Vec<u64>`.
 priv fn swap_u64(mut order: Vec<u64>, i: u64, j: u64) {
@@ -274,10 +296,11 @@ priv fn select_median(mut order: Vec<u64>, keys: [f64], lo: u64, hi: u64, mid: u
 ///
 /// Built once from `coords`, `rings` and `polygons` with `Polygons.build`, the index stores every
 /// ring edge with its endpoints and bounding box, groups each polygon's edges into consecutive
-/// runs with one bounding box per run, and organizes polygons in a balanced bounding-box tree
-/// (BVH) tracking the minimum original polygon index per subtree. Queries prune disjoint subtrees
-/// and subtrees that cannot beat the best interior hit already found. Rings within one polygon
-/// combine even-odd; separate polygons combine as a union.
+/// runs with one bounding box per run, groups runs of detailed polygons into a small hierarchy of
+/// consecutive boxes (32 runs per group, groups again by 32), and organizes polygons in a balanced
+/// bounding-box tree (BVH) tracking the minimum original polygon index per subtree. Queries prune
+/// disjoint subtrees and run groups, along with subtrees that cannot beat the best interior hit
+/// already found. Rings within one polygon combine even-odd; separate polygons combine as a union.
 pub struct Polygons {
     priv edges: Vec<Edge>,
     priv run_first: Vec<u64>,
@@ -286,6 +309,12 @@ pub struct Polygons {
     priv run_max_x: Vec<f64>,
     priv run_min_y: Vec<f64>,
     priv run_max_y: Vec<f64>,
+    priv run_group_first: Vec<u64>,
+    priv run_group_count: Vec<u64>,
+    priv run_group_min_x: Vec<f64>,
+    priv run_group_max_x: Vec<f64>,
+    priv run_group_min_y: Vec<f64>,
+    priv run_group_max_y: Vec<f64>,
     priv poly_first_run: Vec<u64>,
     priv poly_run_count: Vec<u64>,
     priv poly_min_x: Vec<f64>,
@@ -342,6 +371,7 @@ pub fn Polygons.build(coords: [f64], rings: [u64], polygons: [u64]) -> Polygons 
     let poly_max_y: Vec<f64> = Vec.with_capacity(polygons.len())
 
     let np = polygons.len()
+    let run_node_total: u64 = 0
     for pi in 0..np {
         let rs = polygons[pi]
         let re = if pi + 1 < np { polygons[pi + 1] } else { rings.len() }
@@ -401,11 +431,81 @@ pub fn Polygons.build(coords: [f64], rings: [u64], polygons: [u64]) -> Polygons 
             e += count
         }
         poly_first_run.push(first_run)
-        poly_run_count.push(run_first.len() - first_run)
+        let run_total = run_first.len() - first_run
+        poly_run_count.push(run_total)
+        run_node_total += run_tree_nodes(run_total)
         poly_min_x.push(min_x)
         poly_min_y.push(min_y)
         poly_max_x.push(max_x)
         poly_max_y.push(max_y)
+    }
+
+    let run_group_first: Vec<u64> = Vec.with_capacity(run_node_total)
+    let run_group_count: Vec<u64> = Vec.with_capacity(run_node_total)
+    let run_group_min_x: Vec<f64> = Vec.with_capacity(run_node_total)
+    let run_group_max_x: Vec<f64> = Vec.with_capacity(run_node_total)
+    let run_group_min_y: Vec<f64> = Vec.with_capacity(run_node_total)
+    let run_group_max_y: Vec<f64> = Vec.with_capacity(run_node_total)
+    if run_node_total > 0 {
+        for pi in 0..np {
+            let nr = poly_run_count[pi]
+            if nr <= FLAT_RUNS { continue }
+            let first_run = poly_first_run[pi]
+            let base = run_group_first.len()
+            let groups = (nr - 1) / RUN_GROUP + 1
+            for gi in 0..groups {
+                let r0 = first_run + gi * RUN_GROUP
+                let left = nr - gi * RUN_GROUP
+                let r1 = if left > RUN_GROUP { r0 + RUN_GROUP } else { first_run + nr }
+                let gmin_x = run_min_x[r0]
+                let gmax_x = run_max_x[r0]
+                let gmin_y = run_min_y[r0]
+                let gmax_y = run_max_y[r0]
+                for r in r0 + 1..r1 {
+                    if run_min_x[r] < gmin_x { gmin_x = run_min_x[r] }
+                    if run_max_x[r] > gmax_x { gmax_x = run_max_x[r] }
+                    if run_min_y[r] < gmin_y { gmin_y = run_min_y[r] }
+                    if run_max_y[r] > gmax_y { gmax_y = run_max_y[r] }
+                }
+                run_group_first.push(r0)
+                run_group_count.push((r1 - r0) | INDEX_FLAG)
+                run_group_min_x.push(gmin_x)
+                run_group_max_x.push(gmax_x)
+                run_group_min_y.push(gmin_y)
+                run_group_max_y.push(gmax_y)
+            }
+            let level_base = base
+            let level_count = groups
+            while level_count > 1 {
+                let next_base = run_group_first.len()
+                let next_count = (level_count - 1) / RUN_GROUP + 1
+                for gi in 0..next_count {
+                    let c0 = level_base + gi * RUN_GROUP
+                    let left = level_count - gi * RUN_GROUP
+                    let c1 = if left > RUN_GROUP { c0 + RUN_GROUP } else { level_base + level_count }
+                    let gmin_x = run_group_min_x[c0]
+                    let gmax_x = run_group_max_x[c0]
+                    let gmin_y = run_group_min_y[c0]
+                    let gmax_y = run_group_max_y[c0]
+                    for c in c0 + 1..c1 {
+                        if run_group_min_x[c] < gmin_x { gmin_x = run_group_min_x[c] }
+                        if run_group_max_x[c] > gmax_x { gmax_x = run_group_max_x[c] }
+                        if run_group_min_y[c] < gmin_y { gmin_y = run_group_min_y[c] }
+                        if run_group_max_y[c] > gmax_y { gmax_y = run_group_max_y[c] }
+                    }
+                    run_group_first.push(c0)
+                    run_group_count.push(c1 - c0)
+                    run_group_min_x.push(gmin_x)
+                    run_group_max_x.push(gmax_x)
+                    run_group_min_y.push(gmin_y)
+                    run_group_max_y.push(gmax_y)
+                }
+                level_base = next_base
+                level_count = next_count
+            }
+            let root = run_group_first.len() - 1
+            poly_first_run[pi] = root | INDEX_FLAG
+        }
     }
 
     let est_nodes = if np == 0 { 0u64 } else { (np / LEAF_POLYS + 1) * 2 + 1 }
@@ -520,6 +620,12 @@ pub fn Polygons.build(coords: [f64], rings: [u64], polygons: [u64]) -> Polygons 
         run_max_x: run_max_x,
         run_min_y: run_min_y,
         run_max_y: run_max_y,
+        run_group_first: run_group_first,
+        run_group_count: run_group_count,
+        run_group_min_x: run_group_min_x,
+        run_group_max_x: run_group_max_x,
+        run_group_min_y: run_group_min_y,
+        run_group_max_y: run_group_max_y,
         poly_first_run: poly_first_run,
         poly_run_count: poly_run_count,
         poly_min_x: poly_min_x,
@@ -574,31 +680,89 @@ priv fn Polygons.query_box(
     }
 }
 
+/// First run index of a polygon, descending through the packed run-group tree when present.
+priv fn first_run_of(p: Polygons, poly: u64) -> u64 {
+    let packed = p.poly_first_run[poly]
+    if (packed & INDEX_FLAG) == 0 { return packed }
+    let current = packed & INDEX_MASK
+    loop {
+        let raw = p.run_group_count[current]
+        let first = p.run_group_first[current]
+        if (raw & INDEX_FLAG) != 0 { return first }
+        current = first
+    }
+}
+
+/// Classifies a point against every edge of run `r` whose box can touch it. Returns whether the
+/// point is on an edge and the updated even-odd `inside` parity.
+@inline(always)
+priv fn classify_run(p: Polygons, r: u64, px: f64, py: f64, inside_in: bool) -> (bool, bool) {
+    let inside = inside_in
+    if py < p.run_min_y[r] || py > p.run_max_y[r] || px > p.run_max_x[r] {
+        return (false, inside)
+    }
+    let first_edge = p.run_first[r]
+    let count = p.run_count[r]
+    for j in 0..count {
+        let ed = p.edges[first_edge + j]
+        if py < ed.min_y || py > ed.max_y || px > ed.max_x { continue }
+        let (ax, ay, bx, by) = (ed.ax, ed.ay, ed.bx, ed.by)
+        if ay == by {
+            if px >= ed.min_x { return (true, inside) }
+            continue
+        }
+        let o = orient_sign(ax, ay, bx, by, px, py)
+        if o == 0 && px >= ed.min_x { return (true, inside) }
+        if (ay > py) != (by > py) {
+            if ay <= py {
+                if o > 0 { inside = !inside }
+            } else {
+                if o < 0 { inside = !inside }
+            }
+        }
+    }
+    (false, inside)
+}
+
 /// Classifies a point against one polygon: 0 outside, 1 on an edge or vertex, 2 inside.
 /// Rings of the polygon combine even-odd; horizontal edges only test whether the point lies on them.
 fn classify_polygon(p: Polygons, poly: u64, px: f64, py: f64) -> u8 {
-    let first_run = p.poly_first_run[poly]
-    let end_run = first_run + p.poly_run_count[poly]
     let inside = false
-    for r in first_run..end_run {
-        if py < p.run_min_y[r] || py > p.run_max_y[r] || px > p.run_max_x[r] { continue }
-        let first_edge = p.run_first[r]
-        let count = p.run_count[r]
-        for j in 0..count {
-            let ed = p.edges[first_edge + j]
-            if py < ed.min_y || py > ed.max_y || px > ed.max_x { continue }
-            let (ax, ay, bx, by) = (ed.ax, ed.ay, ed.bx, ed.by)
-            if ay == by {
-                if px >= ed.min_x { return 1 }
+    let packed = p.poly_first_run[poly]
+    if (packed & INDEX_FLAG) == 0 {
+        let first_run = packed
+        let end_run = first_run + p.poly_run_count[poly]
+        for r in first_run..end_run {
+            let (hit, next_inside) = classify_run(p, r, px, py, inside)
+            inside = next_inside
+            if hit { return 1 }
+        }
+    } else {
+        let stack: [u32; 384] = [0u32; 384]
+        stack[0] = (packed & INDEX_MASK).to_u32()
+        let top: u64 = 1
+        while top > 0 {
+            top -= 1
+            let node = stack[top].to_u64()
+            if py < p.run_group_min_y[node] || py > p.run_group_max_y[node] ||
+               px > p.run_group_max_x[node] {
                 continue
             }
-            let o = orient_sign(ax, ay, bx, by, px, py)
-            if o == 0 && px >= ed.min_x { return 1 }
-            if (ay > py) != (by > py) {
-                if ay <= py {
-                    if o > 0 { inside = !inside }
-                } else {
-                    if o < 0 { inside = !inside }
+            let raw = p.run_group_count[node]
+            let first = p.run_group_first[node]
+            let count = raw & INDEX_MASK
+            if (raw & INDEX_FLAG) != 0 {
+                for k in 0..count {
+                    let (hit, next_inside) = classify_run(p, first + k, px, py, inside)
+                    inside = next_inside
+                    if hit { return 1 }
+                }
+            } else {
+                let k = count
+                while k > 0 {
+                    k -= 1
+                    stack[top] = (first + k).to_u32()
+                    top += 1
                 }
             }
         }
@@ -606,60 +770,111 @@ fn classify_polygon(p: Polygons, poly: u64, px: f64, py: f64) -> u8 {
     if inside { 2 } else { 0 }
 }
 
+/// Running point-in-polygon state for a two-point classification.
+@derive(Copy)
+priv struct PairState {
+    hit1: bool,
+    hit2: bool,
+    in1: bool,
+    in2: bool,
+}
+
+/// Classifies two points against every edge of run `r`; returns true once both points hit an edge.
+@inline(always)
+priv fn classify_run_pair(
+    p: Polygons, r: u64, x1: f64, y1: f64, x2: f64, y2: f64, mut st: PairState,
+) -> bool {
+    let ymin = p.run_min_y[r]
+    let ymax = p.run_max_y[r]
+    let rmax = p.run_max_x[r]
+    let act1 = !st.hit1 && y1 >= ymin && y1 <= ymax && x1 <= rmax
+    let act2 = !st.hit2 && y2 >= ymin && y2 <= ymax && x2 <= rmax
+    if !act1 && !act2 { return false }
+    let first_edge = p.run_first[r]
+    for j in 0..p.run_count[r] {
+        let ed = p.edges[first_edge + j]
+        let (ax, ay) = (ed.ax, ed.ay)
+        let (bx, by) = (ed.bx, ed.by)
+        if act1 && !st.hit1 && y1 >= ed.min_y && y1 <= ed.max_y && x1 <= ed.max_x {
+            if ay == by {
+                if x1 >= ed.min_x { st.hit1 = true }
+            } else {
+                let o = orient_sign(ax, ay, bx, by, x1, y1)
+                if o == 0 && x1 >= ed.min_x {
+                    st.hit1 = true
+                } else if (ay > y1) != (by > y1) {
+                    if ay <= y1 {
+                        if o > 0 { st.in1 = !st.in1 }
+                    } else {
+                        if o < 0 { st.in1 = !st.in1 }
+                    }
+                }
+            }
+        }
+        if act2 && !st.hit2 && y2 >= ed.min_y && y2 <= ed.max_y && x2 <= ed.max_x {
+            if ay == by {
+                if x2 >= ed.min_x { st.hit2 = true }
+            } else {
+                let o = orient_sign(ax, ay, bx, by, x2, y2)
+                if o == 0 && x2 >= ed.min_x {
+                    st.hit2 = true
+                } else if (ay > y2) != (by > y2) {
+                    if ay <= y2 {
+                        if o > 0 { st.in2 = !st.in2 }
+                    } else {
+                        if o < 0 { st.in2 = !st.in2 }
+                    }
+                }
+            }
+        }
+        if st.hit1 && st.hit2 { return true }
+    }
+    false
+}
+
 /// Classifies two points against one polygon in a single edge traversal. Returns whether each
 /// point is covered (inside or on an edge).
 priv fn classify_pair(p: Polygons, poly: u64, x1: f64, y1: f64, x2: f64, y2: f64) -> (bool, bool) {
-    let (hit1, hit2) = (false, false)
-    let (in1, in2) = (false, false)
-    let first_run = p.poly_first_run[poly]
-    for r in first_run..first_run + p.poly_run_count[poly] {
-        let ymin = p.run_min_y[r]
-        let ymax = p.run_max_y[r]
-        let rmax = p.run_max_x[r]
-        let act1 = !hit1 && y1 >= ymin && y1 <= ymax && x1 <= rmax
-        let act2 = !hit2 && y2 >= ymin && y2 <= ymax && x2 <= rmax
-        if !act1 && !act2 { continue }
-        let first_edge = p.run_first[r]
-        for j in 0..p.run_count[r] {
-            let ed = p.edges[first_edge + j]
-            let (ax, ay) = (ed.ax, ed.ay)
-            let (bx, by) = (ed.bx, ed.by)
-            if act1 && !hit1 && y1 >= ed.min_y && y1 <= ed.max_y && x1 <= ed.max_x {
-                if ay == by {
-                    if x1 >= ed.min_x { hit1 = true }
-                } else {
-                    let o = orient_sign(ax, ay, bx, by, x1, y1)
-                    if o == 0 && x1 >= ed.min_x {
-                        hit1 = true
-                    } else if (ay > y1) != (by > y1) {
-                        if ay <= y1 {
-                            if o > 0 { in1 = !in1 }
-                        } else {
-                            if o < 0 { in1 = !in1 }
-                        }
+    let st = PairState { hit1: false, hit2: false, in1: false, in2: false }
+    let packed = p.poly_first_run[poly]
+    if (packed & INDEX_FLAG) == 0 {
+        let first_run = packed
+        for r in first_run..first_run + p.poly_run_count[poly] {
+            if classify_run_pair(p, r, x1, y1, x2, y2, mut st) { return (true, true) }
+        }
+    } else {
+        let stack: [u32; 384] = [0u32; 384]
+        stack[0] = (packed & INDEX_MASK).to_u32()
+        let top: u64 = 1
+        while top > 0 {
+            top -= 1
+            let node = stack[top].to_u64()
+            let gmin = p.run_group_min_y[node]
+            let gmax = p.run_group_max_y[node]
+            let gmaxx = p.run_group_max_x[node]
+            let gact1 = !st.hit1 && y1 >= gmin && y1 <= gmax && x1 <= gmaxx
+            let gact2 = !st.hit2 && y2 >= gmin && y2 <= gmax && x2 <= gmaxx
+            if !gact1 && !gact2 { continue }
+            let raw = p.run_group_count[node]
+            let first = p.run_group_first[node]
+            let count = raw & INDEX_MASK
+            if (raw & INDEX_FLAG) != 0 {
+                for k in 0..count {
+                    if classify_run_pair(p, first + k, x1, y1, x2, y2, mut st) {
+                        return (true, true)
                     }
                 }
-            }
-            if act2 && !hit2 && y2 >= ed.min_y && y2 <= ed.max_y && x2 <= ed.max_x {
-                if ay == by {
-                    if x2 >= ed.min_x { hit2 = true }
-                } else {
-                    let o = orient_sign(ax, ay, bx, by, x2, y2)
-                    if o == 0 && x2 >= ed.min_x {
-                        hit2 = true
-                    } else if (ay > y2) != (by > y2) {
-                        if ay <= y2 {
-                            if o > 0 { in2 = !in2 }
-                        } else {
-                            if o < 0 { in2 = !in2 }
-                        }
-                    }
+            } else {
+                let k = count
+                while k > 0 {
+                    k -= 1
+                    stack[top] = (first + k).to_u32()
+                    top += 1
                 }
             }
-            if hit1 && hit2 { return (true, true) }
         }
     }
-    (hit1 || in1, hit2 || in2)
+    (st.hit1 || st.in1, st.hit2 || st.in2)
 }
 
 /// Locates `(x, y)` against the indexed polygons.
@@ -1136,7 +1351,7 @@ pub fn Polygons.mask(p: Polygons, g: Grid, mut out: [u8]) fails { GridError } {
                    p.poly_max_y[pi] <= g.south || p.poly_min_y[pi] >= g.north {
                     continue
                 }
-                let first_run = p.poly_first_run[pi]
+                let first_run = first_run_of(p, pi)
                 for r in first_run..first_run + p.poly_run_count[pi] {
                     let first_edge = p.run_first[r]
                     for j in 0..p.run_count[r] {
@@ -1222,28 +1437,63 @@ priv fn sweep_crossing(e: SweepEdge, y: f64) -> f64 {
     }
 }
 
+/// Appends the edges of run `r` that cross at least one scan line.
+@inline(always)
+priv fn push_run_sweep_edges(
+    p: Polygons, r: u64, owner: u64, lines: ScanLines, mut out: Vec<SweepEdge>,
+) {
+    if !lines.may_hit(p.run_min_y[r], p.run_max_y[r]) { return }
+    let fe = p.run_first[r]
+    for j in 0..p.run_count[r] {
+        let ed = p.edges[fe + j]
+        if ed.ay == ed.by || !lines.may_hit(ed.min_y, ed.max_y) { continue }
+        out.push(SweepEdge {
+            min_y: ed.min_y,
+            max_y: ed.max_y,
+            ax: ed.ax,
+            ay: ed.ay,
+            bx: ed.bx,
+            by: ed.by,
+            dx_dy: (ed.bx - ed.ax) / (ed.by - ed.ay),
+            owner: owner,
+        })
+    }
+}
+
 /// Appends the edges of one polygon that cross at least one scan line. Detailed polygons have many
 /// edges that fall between two lines, and dropping those first keeps the sort small.
 priv fn push_poly_sweep_edges(
     p: Polygons, poly: u64, owner: u64, lines: ScanLines, mut out: Vec<SweepEdge>,
 ) {
-    let first = p.poly_first_run[poly]
-    for r in first..first + p.poly_run_count[poly] {
-        if !lines.may_hit(p.run_min_y[r], p.run_max_y[r]) { continue }
-        let fe = p.run_first[r]
-        for j in 0..p.run_count[r] {
-            let ed = p.edges[fe + j]
-            if ed.ay == ed.by || !lines.may_hit(ed.min_y, ed.max_y) { continue }
-            out.push(SweepEdge {
-                min_y: ed.min_y,
-                max_y: ed.max_y,
-                ax: ed.ax,
-                ay: ed.ay,
-                bx: ed.bx,
-                by: ed.by,
-                dx_dy: (ed.bx - ed.ax) / (ed.by - ed.ay),
-                owner: owner,
-            })
+    let packed = p.poly_first_run[poly]
+    if (packed & INDEX_FLAG) == 0 {
+        let first = packed
+        for r in first..first + p.poly_run_count[poly] {
+            push_run_sweep_edges(p, r, owner, lines, mut out)
+        }
+    } else {
+        let stack: [u32; 384] = [0u32; 384]
+        stack[0] = (packed & INDEX_MASK).to_u32()
+        let top: u64 = 1
+        while top > 0 {
+            top -= 1
+            let node = stack[top].to_u64()
+            if !lines.may_hit(p.run_group_min_y[node], p.run_group_max_y[node]) { continue }
+            let raw = p.run_group_count[node]
+            let first = p.run_group_first[node]
+            let count = raw & INDEX_MASK
+            if (raw & INDEX_FLAG) != 0 {
+                for k in 0..count {
+                    push_run_sweep_edges(p, first + k, owner, lines, mut out)
+                }
+            } else {
+                let k = count
+                while k > 0 {
+                    k -= 1
+                    stack[top] = (first + k).to_u32()
+                    top += 1
+                }
+            }
         }
     }
 }
@@ -1502,6 +1752,104 @@ pub fn CoverScratch.new() -> CoverScratch {
     }
 }
 
+/// The segment geometry and bounding box shared by run scans in `covered_length_core`.
+priv struct SegmentProbe {
+    ax: f64,
+    ay: f64,
+    bx: f64,
+    by: f64,
+    dx: f64,
+    dy: f64,
+    len2: f64,
+    min_x: f64,
+    max_x: f64,
+    min_y: f64,
+    max_y: f64,
+}
+
+/// Adds crossings and exact-collinear overlap ends between a segment and run `r`'s edges.
+@inline(always)
+priv fn scan_run_for_segment(p: Polygons, r: u64, seg: SegmentProbe, mut scratch: CoverScratch) {
+    if p.run_max_x[r] < seg.min_x || p.run_min_x[r] > seg.max_x ||
+       p.run_max_y[r] < seg.min_y || p.run_min_y[r] > seg.max_y {
+        return
+    }
+    let (ax, ay) = (seg.ax, seg.ay)
+    let (bx, by) = (seg.bx, seg.by)
+    let (dx, dy, len2) = (seg.dx, seg.dy, seg.len2)
+    let first_edge = p.run_first[r]
+    for j in 0..p.run_count[r] {
+        let ed = p.edges[first_edge + j]
+        if ed.max_x < seg.min_x || ed.min_x > seg.max_x ||
+           ed.max_y < seg.min_y || ed.min_y > seg.max_y {
+            continue
+        }
+        let (cx, cy, ex, ey) = (ed.ax, ed.ay, ed.bx, ed.by)
+        let o1 = orient_sign(ax, ay, bx, by, cx, cy)
+        let o2 = orient_sign(ax, ay, bx, by, ex, ey)
+        if o1 == 0 && o2 == 0 {
+            let t0 = ((cx - ax) * dx + (cy - ay) * dy) / len2
+            let t1 = ((ex - ax) * dx + (ey - ay) * dy) / len2
+            let (lo, hi) = if t0 < t1 { (t0, t1) } else { (t1, t0) }
+            let clo = if lo < 0.0 { 0.0 } else if lo > 1.0 { 1.0 } else { lo }
+            let chi = if hi < 0.0 { 0.0 } else if hi > 1.0 { 1.0 } else { hi }
+            if chi > clo {
+                scratch.spans.push(clo)
+                scratch.spans.push(chi)
+                if clo > 0.0 && clo < 1.0 { scratch.ts.push(clo) }
+                if chi > 0.0 && chi < 1.0 { scratch.ts.push(chi) }
+            }
+            continue
+        }
+        if o1 == 0 || o2 == 0 {
+            if o1 == 0 {
+                let t0 = ((cx - ax) * dx + (cy - ay) * dy) / len2
+                if t0 > 0.0 && t0 < 1.0 { scratch.ts.push(t0) }
+            }
+            if o2 == 0 {
+                let t1 = ((ex - ax) * dx + (ey - ay) * dy) / len2
+                if t1 > 0.0 && t1 < 1.0 { scratch.ts.push(t1) }
+            }
+            continue
+        } else if (o1 > 0) == (o2 > 0) {
+            // The whole piece can lie along a near-collinear edge, where both interior samples
+            // still round onto the border; split at edge endpoints.
+            let (s0, s1) = (
+                dx * (cy - ay) - dy * (cx - ax),
+                dx * (ey - ay) - dy * (ex - ax),
+            )
+            let tol = std.f64.EPSILON
+            let near0 = s0.abs() <= tol * (dx.abs() * (cy - ay).abs() + dy.abs() * (cx - ax).abs())
+            let near1 = s1.abs() <= tol * (dx.abs() * (ey - ay).abs() + dy.abs() * (ex - ax).abs())
+            if near0 || near1 {
+                let t0 = ((cx - ax) * dx + (cy - ay) * dy) / len2
+                let t1 = ((ex - ax) * dx + (ey - ay) * dy) / len2
+                if near0 && t0 > 0.0 && t0 < 1.0 { scratch.ts.push(t0) }
+                if near1 && t1 > 0.0 && t1 < 1.0 { scratch.ts.push(t1) }
+                if near0 && near1 {
+                    let (lo, hi) = if t0 < t1 { (t0, t1) } else { (t1, t0) }
+                    let clo = if lo < 0.0 { 0.0 } else if lo > 1.0 { 1.0 } else { lo }
+                    let chi = if hi < 0.0 { 0.0 } else if hi > 1.0 { 1.0 } else { hi }
+                    if chi > clo {
+                        scratch.spans.push(clo)
+                        scratch.spans.push(chi)
+                    }
+                }
+            }
+            continue
+        }
+        let o3 = orient_sign(cx, cy, ex, ey, ax, ay)
+        let o4 = orient_sign(cx, cy, ex, ey, bx, by)
+        if !(o3 == 0 || o4 == 0 || (o3 > 0) != (o4 > 0)) { continue }
+        let (exd, eyd) = (ex - cx, ey - cy)
+        let den = dx * eyd - dy * exd
+        if den == 0.0 { continue }
+        let raw_t = ((cx - ax) * eyd - (cy - ay) * exd) / den
+        let t = if raw_t < 0.0 { 0.0 } else if raw_t > 1.0 { 1.0 } else { raw_t }
+        if t > 0.0 && t < 1.0 { scratch.ts.push(t) }
+    }
+}
+
 /// Computes `(covered, total)` for a validated polyline with `n >= 2` vertices using `scratch`.
 priv fn covered_length_core(
     p: Polygons, line: [f64], n: u64, mut scratch: CoverScratch,
@@ -1523,6 +1871,19 @@ priv fn covered_length_core(
         scratch.cands.clear()
         let (sminx, smaxx) = if ax < bx { (ax, bx) } else { (bx, ax) }
         let (sminy, smaxy) = if ay < by { (ay, by) } else { (by, ay) }
+        let seg = SegmentProbe {
+            ax: ax,
+            ay: ay,
+            bx: bx,
+            by: by,
+            dx: dx,
+            dy: dy,
+            len2: len2,
+            min_x: sminx,
+            max_x: smaxx,
+            min_y: sminy,
+            max_y: smaxy,
+        }
         let stack: [u64; 64] = [0u64; 64]
         let top: u64 = 1
         while top > 0 {
@@ -1541,81 +1902,40 @@ priv fn covered_length_core(
                         continue
                     }
                     scratch.cands.push(pi)
-                    let first_run = p.poly_first_run[pi]
-                    for r in first_run..first_run + p.poly_run_count[pi] {
-                        if p.run_max_x[r] < sminx || p.run_min_x[r] > smaxx ||
-                           p.run_max_y[r] < sminy || p.run_min_y[r] > smaxy {
-                            continue
+                    let packed = p.poly_first_run[pi]
+                    if (packed & INDEX_FLAG) == 0 {
+                        let first_run = packed
+                        for r in first_run..first_run + p.poly_run_count[pi] {
+                            scan_run_for_segment(p, r, seg, mut scratch)
                         }
-                        for j in 0..p.run_count[r] {
-                            let ed = p.edges[p.run_first[r] + j]
-                            if ed.max_x < sminx || ed.min_x > smaxx ||
-                               ed.max_y < sminy || ed.min_y > smaxy {
+                    } else {
+                        let tree_stack: [u32; 384] = [0u32; 384]
+                        tree_stack[0] = (packed & INDEX_MASK).to_u32()
+                        let tree_top: u64 = 1
+                        while tree_top > 0 {
+                            tree_top -= 1
+                            let tnode = tree_stack[tree_top].to_u64()
+                            if p.run_group_max_x[tnode] < sminx ||
+                               p.run_group_min_x[tnode] > smaxx ||
+                               p.run_group_max_y[tnode] < sminy ||
+                               p.run_group_min_y[tnode] > smaxy {
                                 continue
                             }
-                            let (cx, cy, ex, ey) = (ed.ax, ed.ay, ed.bx, ed.by)
-                            let o1 = orient_sign(ax, ay, bx, by, cx, cy)
-                            let o2 = orient_sign(ax, ay, bx, by, ex, ey)
-                            if o1 == 0 && o2 == 0 {
-                                let t0 = ((cx - ax) * dx + (cy - ay) * dy) / len2
-                                let t1 = ((ex - ax) * dx + (ey - ay) * dy) / len2
-                                let (lo, hi) = if t0 < t1 { (t0, t1) } else { (t1, t0) }
-                                let clo = if lo < 0.0 { 0.0 } else if lo > 1.0 { 1.0 } else { lo }
-                                let chi = if hi < 0.0 { 0.0 } else if hi > 1.0 { 1.0 } else { hi }
-                                if chi > clo {
-                                    scratch.spans.push(clo)
-                                    scratch.spans.push(chi)
-                                    if clo > 0.0 && clo < 1.0 { scratch.ts.push(clo) }
-                                    if chi > 0.0 && chi < 1.0 { scratch.ts.push(chi) }
+                            let raw = p.run_group_count[tnode]
+                            let first = p.run_group_first[tnode]
+                            let count = raw & INDEX_MASK
+                            if (raw & INDEX_FLAG) != 0 {
+                                for gk in 0..count {
+                                    scan_run_for_segment(p, first + gk, seg, mut scratch)
                                 }
-                                continue
+                            } else {
+                                let gk = count
+                                while gk > 0 {
+                                    gk -= 1
+                                    tree_stack[tree_top] = (first + gk).to_u32()
+                                    tree_top += 1
+                                }
                             }
-                            if o1 == 0 || o2 == 0 {
-                                if o1 == 0 {
-                                    let t0 = ((cx - ax) * dx + (cy - ay) * dy) / len2
-                                    if t0 > 0.0 && t0 < 1.0 { scratch.ts.push(t0) }
-                                }
-                                if o2 == 0 {
-                                    let t1 = ((ex - ax) * dx + (ey - ay) * dy) / len2
-                                    if t1 > 0.0 && t1 < 1.0 { scratch.ts.push(t1) }
-                                }
-                                continue
-                            } else if (o1 > 0) == (o2 > 0) {
-                                // The whole piece can lie along a near-collinear edge, where both
-                                // interior samples still round onto the border; split at edge endpoints.
-                                let (s0, s1) = (
-                                    dx * (cy - ay) - dy * (cx - ax),
-                                    dx * (ey - ay) - dy * (ex - ax),
-                                )
-                                let tol = std.f64.EPSILON
-                                let near0 = s0.abs() <= tol * (dx.abs() * (cy - ay).abs() + dy.abs() * (cx - ax).abs())
-                                let near1 = s1.abs() <= tol * (dx.abs() * (ey - ay).abs() + dy.abs() * (ex - ax).abs())
-                                if near0 || near1 {
-                                    let t0 = ((cx - ax) * dx + (cy - ay) * dy) / len2
-                                    let t1 = ((ex - ax) * dx + (ey - ay) * dy) / len2
-                                    if near0 && t0 > 0.0 && t0 < 1.0 { scratch.ts.push(t0) }
-                                    if near1 && t1 > 0.0 && t1 < 1.0 { scratch.ts.push(t1) }
-                                    if near0 && near1 {
-                                        let (lo, hi) = if t0 < t1 { (t0, t1) } else { (t1, t0) }
-                                        let clo = if lo < 0.0 { 0.0 } else if lo > 1.0 { 1.0 } else { lo }
-                                        let chi = if hi < 0.0 { 0.0 } else if hi > 1.0 { 1.0 } else { hi }
-                                        if chi > clo {
-                                            scratch.spans.push(clo)
-                                            scratch.spans.push(chi)
-                                        }
-                                    }
-                                }
-                                continue
-                            }
-                            let o3 = orient_sign(cx, cy, ex, ey, ax, ay)
-                            let o4 = orient_sign(cx, cy, ex, ey, bx, by)
-                            if !(o3 == 0 || o4 == 0 || (o3 > 0) != (o4 > 0)) { continue }
-                            let (exd, eyd) = (ex - cx, ey - cy)
-                            let den = dx * eyd - dy * exd
-                            if den == 0.0 { continue }
-                            let raw_t = ((cx - ax) * eyd - (cy - ay) * exd) / den
-                            let t = if raw_t < 0.0 { 0.0 } else if raw_t > 1.0 { 1.0 } else { raw_t }
-                            if t > 0.0 && t < 1.0 { scratch.ts.push(t) }
                         }
                     }
                 }
