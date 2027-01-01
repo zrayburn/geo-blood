@@ -925,3 +925,74 @@ test "gaussian_filter caps the kernel radius" {
         assert bad
     }
 }
+
+test "uniform_filter_f64 takes a 2x2 mean with the window one cell back" {
+    let z: Vec<f64> = [1.0, 2.0, 3.0, 4.0, 5.0, 9.0]
+    let want: Vec<f64> = [1.0, 1.5, 2.5, 2.5, 3.0, 4.75]
+    let out: Vec<f64> = Vec.filled(6, 0.0f64)
+    raster.uniform_filter_f64(z, 2, 3, 2, 2, mut out)?
+    assert out == want
+    // A 1 by 1 window copies the grid, even where a running sum would lose the small value.
+    let wide: Vec<f64> = [1.0e20, 1.0, -0.0]
+    let copy: Vec<f64> = Vec.filled(3, 7.0f64)
+    raster.uniform_filter_f64(wide, 1, 3, 1, 1, mut copy)?
+    for i in 0..3 { assert same_float(copy[i], wide[i]) }
+}
+
+test "uniform_filter_f64 keeps double precision where uniform_filter does not" {
+    let z: Vec<f64> = [4400000.000125, 4400000.000375, 4400000.000625]
+    let out: Vec<f64> = Vec.filled(3, 0.0f64)
+    raster.uniform_filter_f64(z, 1, 3, 1, 3, mut out)?
+    assert (out[1] - 4400000.000375).abs() <= 1e-8
+    raster.uniform_filter(z, 1, 3, 1, 3, mut out)?
+    assert out[1] == 4400000.0
+    let big: Vec<f64> = [1.0e39, 1.0e39]
+    let mean: Vec<f64> = Vec.filled(2, 0.0f64)
+    raster.uniform_filter_f64(big, 1, 2, 3, 3, mut mean)?
+    for i in 0..2 { assert (mean[i] - 1.0e39).abs() <= 1.0e24 }
+    raster.uniform_filter(big, 1, 2, 3, 3, mut mean)?
+    assert !mean[0].is_finite()
+}
+
+// 0 for success, otherwise a code that tells the `BadShape` variants and their fields apart.
+priv fn uniform_refusal(z: [f64], rows: u64, cols: u64, size_y: u64, size_x: u64, mut out: [f64], double: bool) -> (u32, u64, u64) {
+    try {
+        if double {
+            raster.uniform_filter_f64(z, rows, cols, size_y, size_x, mut out)?
+        } else {
+            raster.uniform_filter(z, rows, cols, size_y, size_x, mut out)?
+        }
+        (0u32, 0u64, 0u64)
+    } catch {
+        raster.BadShape.GridOverflow => (1u32, 0u64, 0u64),
+        raster.BadShape.GridTooLarge => (2u32, 0u64, 0u64),
+        raster.BadShape.Length { buffer, got, want } => (if buffer == "z" { 3u32 } else { 4u32 }, got, want),
+        raster.BadShape.FilterSizeZero => (5u32, 0u64, 0u64),
+        raster.BadShape.FilterTooLarge => (6u32, 0u64, 0u64),
+        raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => (7u32, 0u64, 0u64),
+    }
+}
+
+test "uniform_filter_f64 refuses what uniform_filter refuses" {
+    let z: Vec<f64> = [1.0, 2.0]
+    let short: Vec<f64> = [1.0]
+    let out: Vec<f64> = [0.0, 0.0]
+    let long: Vec<f64> = [0.0, 0.0, 0.0]
+    for double in [false, true] {
+        assert uniform_refusal(z, 1, 2, 0, 1, mut out, double).0 == 5
+        assert uniform_refusal(z, 1, 2, 1, 0, mut out, double).0 == 5
+        assert uniform_refusal(z, 1, 2, 4294967296u64, 1, mut out, double).0 == 6
+        assert uniform_refusal(z, 1, 2, 1, std.u64.MAX, mut out, double).0 == 6
+        assert uniform_refusal(z, std.u64.MAX, 2, 1, 1, mut out, double).0 == 1
+        assert uniform_refusal(z, 1, 4294967296u64, 1, 1, mut out, double).0 == 2
+        let bad_z = uniform_refusal(short, 1, 2, 1, 1, mut out, double)
+        assert bad_z.0 == 3 && bad_z.1 == 1 && bad_z.2 == 2
+        let bad_out = uniform_refusal(z, 1, 2, 3, 3, mut long, double)
+        assert bad_out.0 == 4 && bad_out.1 == 3 && bad_out.2 == 2
+    }
+    let none: Vec<f64> = []
+    let empty: Vec<f64> = []
+    for shape in [(0u64, 0u64), (0, 5), (7, 0)] {
+        raster.uniform_filter_f64(none, shape.0, shape.1, 3, 2, mut empty)?
+    }
+}

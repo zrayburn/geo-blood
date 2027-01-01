@@ -102,6 +102,22 @@ case("raster", "uniform_filter matches scipy on a float32 smooth trend around 30
     "raster.uniform_filter(z, 32, 32, 9, 9, mut out)?",
     "assert out == want"])
 
+# uniform_filter_f64 against SciPy on float64 input, with its own generator so no other case moves.
+urng = np.random.default_rng(20270101)
+for title, r, c, size, z in [
+    ("an odd window", 5, 6, (3, 5), urng.random((5, 6)) * 200),
+    ("an even window", 6, 5, (4, 2), urng.random((6, 5)) * 200),
+    ("UTM-scale values", 4, 7, (3, 4), 4.4e6 + urng.random((4, 7))),
+    ("a window larger than the grid", 3, 4, (9, 12), urng.normal(size=(3, 4)) * 1000),
+]:
+    smooth = ndimage.uniform_filter(z, size=size, mode="nearest")
+    case("raster", f"uniform_filter_f64 matches scipy on float64, {title}", [
+        f"let z: Vec<f64> = {lit(z, 'f64')}",
+        f"let want: Vec<f64> = {lit(smooth, 'f64')}",
+        f"let out: Vec<f64> = Vec.filled({r * c}, 0.0f64)",
+        f"raster.uniform_filter_f64(z, {r}, {c}, {size[0]}, {size[1]}, mut out)?",
+        "assert out == want"])
+
 cost = np.round(1 + rng.random((6, 8)) * 9, 3)
 path, _ = None, None
 mcp = MCP_Geometric(cost, sampling=(10.0, 7.0))

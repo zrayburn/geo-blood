@@ -31,7 +31,7 @@ pub enum BadShape {
     GridTooLarge,
     /// A buffer's length is not `rows * cols`: `buffer` names it and `got`/`want` give the lengths.
     Length { buffer: str, got: u64, want: u64 },
-    /// `uniform_filter` was given a zero `size_y` or `size_x`.
+    /// `uniform_filter` or `uniform_filter_f64` was given a zero `size_y` or `size_x`.
     FilterSizeZero,
     /// A filter window size exceeds `u32.MAX`, or a Gaussian radius exceeds `MAX_GAUSSIAN_RADIUS`.
     FilterTooLarge,
@@ -322,7 +322,7 @@ pub fn label_sum(labels: [i32], values: [f64], rows: u64, cols: u64, count: u64,
     }
 }
 
-/// One box line for `uniform_filter`: `out[i]` for `i` in `0..n` is the mean of the window starting
+/// One box line for `uniform_filter` and `uniform_filter_f64`: `out[i]` for `i` in `0..n` is the mean of the window starting
 /// at position `i` of the edge-padded line `line[clamp(p - size / 2, 0, n - 1)]`. The padding is
 /// never materialised. Keeps a running sum and divides once per cell like SciPy; the order of the
 /// additions is fixed, because results are bit-exact. `n >= 1` and `n, size <= u32.MAX`, so no index
@@ -351,15 +351,25 @@ fn box_line(line: [f64], n: u64, size: u64, mut out: [f64]) {
 }
 
 /// `size_y` by `size_x` cell box mean with the nearest border (`Border.Nearest`:
-/// edge-replicated values; SciPy `uniform_filter` with `mode="nearest"`), storing through `f32`
-/// between axes like SciPy.
+/// edge-replicated values; SciPy `uniform_filter` with `mode="nearest"`), in single precision.
+///
+/// Each pass (columns, then rows) is stored as `f32`, although the buffers are `f64`. The result
+/// therefore equals SciPy on a `float32` array and carries only about 7 significant digits (near
+/// 4.4e6 the step between neighbouring `f32` values is 0.5), and a result beyond the `f32` range
+/// overflows to infinity (which can then turn into NaN). Use `uniform_filter_f64` for
+/// double-precision data such as coordinates or large sums.
+///
+/// One difference from SciPy: an axis whose size is 1 is still summed here, where SciPy skips it.
+/// This shows only with NaN or infinite cells, values of very different magnitudes in one line, or
+/// the sign of a zero.
 ///
 /// Buffers are row-major, north row first, with values in any unit; `z` and `out` must have exactly
 /// `rows * cols` elements and `out` is fully overwritten. `size_y` and `size_x` are window lengths
-/// in cells, from 1 to `u32.MAX`. NaN in `z` is not filtered out: running sums keep it and spread
-/// it down affected columns and then right across affected rows, beyond the windows that contain
-/// it. A grid with `rows == 0` or `cols == 0` and empty buffers is valid and returns at once;
-/// shapes whose `rows * cols` overflows or exceeds `u32.MAX` are refused.
+/// in cells, from 1 to `u32.MAX`; the window of cell `i` starts at `i - size / 2`, so an even size
+/// reaches one cell further back than forward. NaN in `z` is not filtered out: running sums keep it
+/// and spread it down affected columns and then right across affected rows, beyond the windows that
+/// contain it. A grid with `rows == 0` or `cols == 0` and empty buffers is valid and returns at
+/// once; shapes whose `rows * cols` overflows or exceeds `u32.MAX` are refused.
 ///
 /// Extra memory is `O(rows + cols)` whatever the window size. Time is proportional to
 /// `lines * (length + size)` on each axis, since each line's first window sum has `size` terms (as
@@ -367,8 +377,33 @@ fn box_line(line: [f64], n: u64, size: u64, mut out: [f64]) {
 ///
 /// Recorded reference cases match SciPy 1.17.1 exactly in every cell for `f32` inputs with
 /// `mode="nearest"`.
-@overflow(wrap)
 pub fn uniform_filter(z: [f64], rows: u64, cols: u64, size_y: u64, size_x: u64, mut out: [f64]) fails { BadShape } {
+    box_mean(z, rows, cols, size_y, size_x, mut out, true)?
+}
+
+/// `uniform_filter` in double precision: the same `size_y` by `size_x` box mean with the nearest
+/// border, with no rounding through `f32`.
+///
+/// Buffers, units, window sizes and origin, empty grids, errors, memory and time are as for
+/// `uniform_filter`. An axis whose size is 1 is not filtered, so a 1 by 1 window copies `z`.
+///
+/// The means come from a running sum along each line, as in SciPy, so a result is not the
+/// correctly rounded mean: rounding error is relative to the largest magnitudes the line has held
+/// so far, and a huge value can swamp small ones in later cells of its line even after it has left
+/// the window. NaN spreads as in `uniform_filter` along each filtered axis; an infinite cell leaves
+/// infinities or NaN in the rest of its line, and a window sum beyond the `f64` range overflows.
+///
+/// Recorded reference cases match SciPy 1.17.1 exactly in every cell for `f64` inputs with
+/// `mode="nearest"`.
+pub fn uniform_filter_f64(z: [f64], rows: u64, cols: u64, size_y: u64, size_x: u64, mut out: [f64]) fails { BadShape } {
+    box_mean(z, rows, cols, size_y, size_x, mut out, false)?
+}
+
+/// The two passes behind `uniform_filter` (`single`: each pass is stored through `f32`) and
+/// `uniform_filter_f64`. Without `single`, an axis of size 1 is skipped as SciPy skips it: the
+/// running sum would not reproduce the values exactly.
+@overflow(wrap)
+fn box_mean(z: [f64], rows: u64, cols: u64, size_y: u64, size_x: u64, mut out: [f64], single: bool) fails { BadShape } {
     let n = shape(rows, cols)?
     if size_y == 0 || size_x == 0 { fail BadShape.FilterSizeZero }
     if size_y > std.u32.MAX_U64 || size_x > std.u32.MAX_U64 { fail BadShape.FilterTooLarge }
@@ -378,16 +413,22 @@ pub fn uniform_filter(z: [f64], rows: u64, cols: u64, size_y: u64, size_x: u64, 
     let big = if rows > cols { rows } else { cols }
     let line: Vec<f64> = Vec.filled(big, 0.0f64)
     let res: Vec<f64> = Vec.filled(big, 0.0f64)
-    for c in 0..cols {
-        for r in 0..rows { line[r] = z[r * cols + c] }
-        box_line(line, rows, size_y, mut res)
-        for r in 0..rows { out[r * cols + c] = res[r].to_f32().to_f64() }
+    if single || size_y > 1 {
+        for c in 0..cols {
+            for r in 0..rows { line[r] = z[r * cols + c] }
+            box_line(line, rows, size_y, mut res)
+            for r in 0..rows { out[r * cols + c] = if single { res[r].to_f32().to_f64() } else { res[r] } }
+        }
+    } else {
+        for i in 0..n { out[i] = z[i] }
     }
-    for r in 0..rows {
-        let base = r * cols
-        for c in 0..cols { line[c] = out[base + c] }
-        box_line(line, cols, size_x, mut res)
-        for c in 0..cols { out[base + c] = res[c].to_f32().to_f64() }
+    if single || size_x > 1 {
+        for r in 0..rows {
+            let base = r * cols
+            for c in 0..cols { line[c] = out[base + c] }
+            box_line(line, cols, size_x, mut res)
+            for c in 0..cols { out[base + c] = if single { res[c].to_f32().to_f64() } else { res[c] } }
+        }
     }
 }
 

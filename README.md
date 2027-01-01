@@ -24,7 +24,7 @@ trap code.
 
 | Package | What it does | Checked against |
 | --- | --- | --- |
-| `raster` | Exact Euclidean distance transform with nearest-cell indices, 8-connected labels, per-label sizes/bounds and sums, box mean, Gaussian blur, bilinear sampling, percentiles | SciPy 1.17.1, NumPy 2.4.6 |
+| `raster` | Exact Euclidean distance transform with nearest-cell indices, 8-connected labels, per-label sizes/bounds and sums, box mean (single or double precision), Gaussian blur, bilinear sampling, percentiles | SciPy 1.17.1, NumPy 2.4.6 |
 | `costpath` | Least-cost path over a cost grid with metric cell sizes | scikit-image 0.26.0 `MCP_Geometric` |
 | `geotiff` | Reads uncompressed single-band classic TIFF (8/16 bit integer or 32 bit float), tiled or stripped, with sparse tiles as NoData | tifffile 2026.3.3 |
 | `geojson` | Burns (Multi)Polygons into a grid without building a tree | Shapely 2.2.0 |
@@ -65,10 +65,18 @@ let nearest: Vec<u32> = Vec.filled(6, 0u32)
 raster.edt(mask, 2, 3, 30.0, 20.0, mut dist, mut nearest)?
 ```
 
-`edt`, `label8`, `label_regions`, `label_sum`, `uniform_filter`, `gaussian_filter` and `bilinear` fail with `raster.BadShape` when a buffer's
+`edt`, `label8`, `label_regions`, `label_sum`, `uniform_filter`, `uniform_filter_f64`, `gaussian_filter` and `bilinear` fail with `raster.BadShape` when a buffer's
 length is not `rows * cols` (or `count` for label outputs), `rows * cols` overflows or exceeds `u32.MAX`, or a required size is out of range;
 empty grids with empty buffers return at once. With no zero cell, `edt` writes `+inf` distances and `raster.NONE`
 indices where SciPy 1.17.1 returns distances to an implicit cell at row -1, column 0.
+
+Both box means match `scipy.ndimage.uniform_filter(z, size=(size_y, size_x), mode="nearest")`, and differ in the
+type of `z` they match. `uniform_filter` stores each pass as single precision, although its buffers are `f64`: it
+equals SciPy on a `float32` array, carries about 7 significant digits (a UTM northing near 4.4e6 is only good to
+0.5 m) and overflows beyond the `f32` range. It also sums along an axis of size 1, which SciPy skips; that shows
+only with NaN, infinities, very different magnitudes or signed zeros. `uniform_filter_f64` equals SciPy on a `float64` array;
+use it for coordinates, large sums and other double-precision data. Their WebAssembly exports are `geo_uniform`
+and `geo_uniform_f64`.
 
 `gaussian_filter` takes an explicit `raster.Border.Reflect` or `raster.Border.Nearest` and matches
 `scipy.ndimage.gaussian_filter` with `mode="reflect"` or `mode="nearest"` at its default `truncate=4.0`,
