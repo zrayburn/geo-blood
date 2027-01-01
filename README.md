@@ -73,10 +73,10 @@ indices where SciPy 1.17.1 returns distances to an implicit cell at row -1, colu
 Both box means match `scipy.ndimage.uniform_filter(z, size=(size_y, size_x), mode="nearest")`, and differ in the
 type of `z` they match. `uniform_filter` stores each pass as single precision, although its buffers are `f64`: it
 equals SciPy on a `float32` array, carries about 7 significant digits (a UTM northing near 4.4e6 is only good to
-0.5 m) and overflows beyond the `f32` range. It also sums along an axis of size 1, which SciPy skips; that shows
-only with NaN, infinities, very different magnitudes or signed zeros. `uniform_filter_f64` equals SciPy on a `float64` array;
+0.5 m) and overflows beyond the `f32` range. `uniform_filter_f64` equals SciPy on a `float64` array;
 use it for coordinates, large sums and other double-precision data. Their WebAssembly exports are `geo_uniform`
-and `geo_uniform_f64`.
+and `geo_uniform_f64`. Neither filters an axis of size 1, as in SciPy; `uniform_filter` still rounds the values to
+`f32`.
 
 `gaussian_filter` takes an explicit `raster.Border.Reflect` or `raster.Border.Nearest` and matches
 `scipy.ndimage.gaussian_filter` with `mode="reflect"` or `mode="nearest"` at its default `truncate=4.0`,
