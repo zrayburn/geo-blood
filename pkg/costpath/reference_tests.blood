@@ -9,3 +9,57 @@ test "least_cost matches scikit-image" {
     assert n.to_u64() == want.len()
     for i in 0..want.len() { assert path[i] == want[i] }
 }
+
+test "least_cost crosses a wall of inf and negative cells that stops scikit-image on the raw grid" {
+    let cost: Vec<f64> = [2.0f64, 3.0, std.f64.INFINITY, 1.0, 4.0, 1.0, 0.0, -5.0, 2.0, 2.0, 5.0, 2.0, std.f64.INFINITY, 0.0, 1.0, 3.0, 1.0, std.f64.INFINITY, 6.0, 2.0]
+    let effective: Vec<f64> = [2.0f64, 3.0, 60.0, 1.0, 4.0, 1.0, 0.001, 0.001, 2.0, 2.0, 5.0, 2.0, 60.0, 0.001, 1.0, 3.0, 1.0, 60.0, 6.0, 2.0]
+    let path: Vec<u32> = Vec.filled(20, 0u32)
+    let n = costpath.least_cost(cost, 4, 5, 10.0, 7.0, 0, 19, mut path)?.to_u64()
+    assert n > 0 && path[0] == 0 && path[n - 1] == 19
+    let total: f64 = 0.0
+    for i in 1..n {
+        let a = path[i - 1].to_u64()
+        let b = path[i].to_u64()
+        let (ar, ac, br, bc) = (a / 5, a % 5, b / 5, b % 5)
+        assert a != b && ar <= br + 1 && br <= ar + 1 && ac <= bc + 1 && bc <= ac + 1
+        let step = if ar == br { 7.0 } else if ac == bc { 10.0 } else { std.f64.hypot(10.0, 7.0) }
+        total += 0.5 * (effective[a] + effective[b]) * step
+    }
+    assert (total - 24.44452434269887).abs() <= 2.4444524342698872e-08
+}
+
+test "least_cost matches scikit-image on the substituted grid with inf, negative and zero cells" {
+    let cost: Vec<f64> = [1.0f64, 1.0, std.f64.INFINITY, 1.0, 1.0, 1.0, 1.0, std.f64.INFINITY, std.f64.INFINITY, 1.0, -1.0, 1.0, 1.0, 1.0, 0.0, std.f64.INFINITY, std.f64.INFINITY, 1.0, 4.0, -2.0, 1.0, 1.0, std.f64.INFINITY, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+    let effective: Vec<f64> = [1.0f64, 1.0, 40.0, 1.0, 1.0, 1.0, 1.0, 40.0, 40.0, 1.0, 0.001, 1.0, 1.0, 1.0, 0.001, 40.0, 40.0, 1.0, 4.0, 0.001, 1.0, 1.0, 40.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+    let path: Vec<u32> = Vec.filled(30, 0u32)
+    let n = costpath.least_cost(cost, 5, 6, 1.0, 1.0, 0, 5, mut path)?.to_u64()
+    assert n > 0 && path[0] == 0 && path[n - 1] == 5
+    let total: f64 = 0.0
+    for i in 1..n {
+        let a = path[i - 1].to_u64()
+        let b = path[i].to_u64()
+        let (ar, ac, br, bc) = (a / 6, a % 6, b / 6, b % 6)
+        assert a != b && ar <= br + 1 && br <= ar + 1 && ac <= bc + 1 && bc <= ac + 1
+        let step = if ar == br { 1.0 } else if ac == bc { 1.0 } else { std.f64.hypot(1.0, 1.0) }
+        total += 0.5 * (effective[a] + effective[b]) * step
+    }
+    assert (total - 4.625355877465575).abs() <= 4.625355877465575e-09
+}
+
+test "least_cost matches scikit-image on a substituted random grid" {
+    let cost: Vec<f64> = [8.554f64, std.f64.INFINITY, 8.631, std.f64.INFINITY, 1.078, 1.843, 5.669, 9.291, 0.0, 7.375, 6.036, -1.0, 9.714, std.f64.INFINITY, 2.247, 5.062, 1.984, std.f64.INFINITY, 6.888, 4.053, 9.678, 4.566, 5.771, -1.0, 9.511, 2.065, 5.056, 9.613, 3.53, 0.0, 8.545, 6.29, 4.145, 0.0, -1.0, 4.021, 8.054, 4.744, 7.57, -1.0, 8.272, 7.418, 8.454, 3.705, 8.701, 7.877, 8.538, 8.145, 9.495, 7.509, 2.512, 5.219, 0.0, 4.546, 3.822, 8.787]
+    let effective: Vec<f64> = [8.554f64, 97.14, 8.631, 97.14, 1.078, 1.843, 5.669, 9.291, 0.0010780000000000002, 7.375, 6.036, 0.0010780000000000002, 9.714, 97.14, 2.247, 5.062, 1.984, 97.14, 6.888, 4.053, 9.678, 4.566, 5.771, 0.0010780000000000002, 9.511, 2.065, 5.056, 9.613, 3.53, 0.0010780000000000002, 8.545, 6.29, 4.145, 0.0010780000000000002, 0.0010780000000000002, 4.021, 8.054, 4.744, 7.57, 0.0010780000000000002, 8.272, 7.418, 8.454, 3.705, 8.701, 7.877, 8.538, 8.145, 9.495, 7.509, 2.512, 5.219, 0.0010780000000000002, 4.546, 3.822, 8.787]
+    let path: Vec<u32> = Vec.filled(56, 0u32)
+    let n = costpath.least_cost(cost, 7, 8, 30.0, 20.0, 0, 55, mut path)?.to_u64()
+    assert n > 0 && path[0] == 0 && path[n - 1] == 55
+    let total: f64 = 0.0
+    for i in 1..n {
+        let a = path[i - 1].to_u64()
+        let b = path[i].to_u64()
+        let (ar, ac, br, bc) = (a / 8, a % 8, b / 8, b % 8)
+        assert a != b && ar <= br + 1 && br <= ar + 1 && ac <= bc + 1 && bc <= ac + 1
+        let step = if ar == br { 20.0 } else if ac == bc { 30.0 } else { std.f64.hypot(30.0, 20.0) }
+        total += 0.5 * (effective[a] + effective[b]) * step
+    }
+    assert (total - 650.9747781704588).abs() <= 6.509747781704588e-07
+}

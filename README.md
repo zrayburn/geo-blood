@@ -25,7 +25,7 @@ trap code.
 | Package | What it does | Checked against |
 | --- | --- | --- |
 | `raster` | Exact Euclidean distance transform with nearest-cell indices, 8-connected labels, per-label sizes/bounds and sums, box mean, Gaussian blur, bilinear sampling, percentiles | SciPy 1.17.1, NumPy 2.4.6 |
-| `costpath` | Least-cost path over a cost grid with metric cell sizes | scikit-image 0.26.0 `MCP_Geometric` |
+| `costpath` | Least-cost path over a cost grid with metric cell sizes; no cell is a barrier | scikit-image 0.26.0 `MCP_Geometric` on the substituted grid (see below) |
 | `geotiff` | Reads uncompressed single-band classic TIFF (8/16 bit integer or 32 bit float), tiled or stripped, with sparse tiles as NoData | tifffile 2026.3.3 |
 | `geojson` | Burns (Multi)Polygons into a grid without building a tree | Shapely 2.2.0 |
 | `polygon` | Point-in-polygon location, covered line length and scan-line covered area against polygons with even-odd holes, plus exact orientation | Shapely 2.2.0 |
@@ -143,6 +143,15 @@ cells and UTM-sized coordinates. The `geo_eigh2` WebAssembly export writes four 
 return `0` on success and `1` on failure.
 
 `costpath.CostGrid.build(cost, rows, cols, sy, sx)` validates and sanitizes a cost grid once so repeated `CostGrid.route(start, end, start_cost, mut path)` calls reuse generation-stamped A* buffers (with an optional per-route `start_cost` override restored before returning); `geo_path_batch` exposes batched routing over one grid.
+
+`costpath` replaces some costs before routing: NaN and infinite cells become ten times the highest positive finite cost
+(10 when there is none, clamped to 1..1e12); zero and negative cells are raised to a thousandth of the lowest positive
+finite cost (1e-3 when there is none), so they are nearly free; every cost is then clamped to 1e-9..1e12. **`+inf` and
+negative cells are not barriers**, unlike in scikit-image: a path between valid endpoints always exists and may cross
+them (in a grid of ones, a wall of `+inf` is crossed once going round is costlier than the penalty). A caller who needs
+a hard barrier must check the returned path for such cells. A returned path has the same total cost, up to rounding, as
+`MCP_Geometric` on the substituted grid; tied routes may differ. This equals `MCP_Geometric` on the raw grid only when
+every cost is finite, positive and within 1e-9..1e12.
 
 `vector.Lines.within(x, y, max_distance)` and `vector.Points.within(x, y, max_distance)` short-circuit threshold checks without computing exact nearest distances or projections; `geo_nearest_line_within_batch` and `geo_nearest_point_within_batch` expose batched versions writing `1`/`0` bytes.
 
