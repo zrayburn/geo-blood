@@ -197,6 +197,8 @@ fn tiff_code(e: geotiff.BadTiff) -> u32 {
         geotiff.BadTiff.BadByteCountTable => 13,
         geotiff.BadTiff.BadWindow => 14,
         geotiff.BadTiff.BadTileBytes => 15,
+        geotiff.BadTiff.UnsupportedFormat => 18,
+        geotiff.BadTiff.UnsupportedSamples => 19,
     }
 }
 
@@ -211,8 +213,8 @@ fn position_code(p: geotiff.Position) -> f64 {
 /// Opens a TIFF from a prefix. Returns 0 and fills info with width, height, bits, west, north,
 /// scale_x, scale_y when ready; if info has at least 8 entries, info[7] receives the placement
 /// state (0 missing, 1 north-up, 2 rotated/sheared/non-north-up). Returns 16 and sets info[0] to
-/// the bytes needed when more input is required; otherwise a BadTiff code. Returns 17 if info has
-/// fewer than 7 entries.
+/// the bytes needed when more input is required; otherwise a BadTiff code (18 unsupported
+/// SampleFormat, 19 more than one sample per pixel). Returns 17 if info has fewer than 7 entries.
 @export("geo_tiff_open_prefix")
 pub fn x_tiff_open_prefix(d: [u8], mut info: [f64]) -> u32 {
     if info.len() < 7 { return 17 }
@@ -292,7 +294,7 @@ pub fn x_tiff_decode_tile(
 /// their meanings (west/north/scales are 0 unless placement is north-up), and an 8th entry, when
 /// info has at least 8 entries, receives the placement state (0 missing, 1 north-up, 2
 /// rotated/sheared/non-north-up). Returns 0 on success, 17 if info has fewer than 7 entries, or a
-/// BadTiff code.
+/// BadTiff code (18 unsupported SampleFormat, 19 more than one sample per pixel).
 @export("geo_tiff_info")
 pub fn x_tiff_info(d: [u8], mut info: [f64]) -> u32 {
     if info.len() < 7 { return 17 }
@@ -305,6 +307,9 @@ pub fn x_tiff_info(d: [u8], mut info: [f64]) -> u32 {
     } catch { e => tiff_code(e) }
 }
 
+/// Reads the whole image into out (width * height values, row-major, north row first), filling
+/// sparse tiles with nodata. Returns 0 on success or a BadTiff code (18 unsupported SampleFormat,
+/// 19 more than one sample per pixel).
 @export("geo_tiff_read")
 pub fn x_tiff_read(d: [u8], nodata: f32, mut out: [f32]) -> u32 {
     try { let t = geotiff.Tiff.open(d)?; t.read(d, nodata, mut out)?; 0u32 } catch { e => tiff_code(e) }

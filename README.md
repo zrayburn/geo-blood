@@ -19,7 +19,7 @@ non-finite cell sizes) follow each kernel's doc comment.
 | --- | --- | --- |
 | `raster` | Exact Euclidean distance transform with nearest-cell indices, 8-connected labels, per-label sizes/bounds and sums, box mean, Gaussian blur, bilinear sampling, percentiles | SciPy 1.17.1, NumPy 2.4.6 |
 | `costpath` | Least-cost path over a cost grid with metric cell sizes | scikit-image 0.26.0 `MCP_Geometric` |
-| `geotiff` | Reads uncompressed single-band classic TIFF, tiled or stripped, with sparse tiles as NoData | tifffile 2026.3.3 |
+| `geotiff` | Reads uncompressed single-band classic TIFF (8/16 bit integer or 32 bit float), tiled or stripped, with sparse tiles as NoData | tifffile 2026.3.3 |
 | `geojson` | Burns (Multi)Polygons into a grid without building a tree | Shapely 2.2.0 |
 | `polygon` | Point-in-polygon location, covered line length and scan-line covered area against polygons with even-odd holes, plus exact orientation | Shapely 2.2.0 |
 | `utm` | WGS84 longitude/latitude to and from UTM metres, plus zone lookup | PROJ through pyproj 3.7.2; zone lookup hand-worked |
@@ -29,6 +29,10 @@ non-finite cell sizes) follow each kernel's doc comment.
 | `outline` | Polygon rings around the nonzero cells of a mask, with holes and islands | Shapely 2.2.0 |
 | `vector` | Nearest line, nearest point of a point set, principal axis and 2x2 eigenvectors, Douglas-Peucker simplification and minimum-area rotated rectangle over coordinate slices | Shapely 2.2.0 (nearest line and rectangle 1e-9, simplify 1e-12), NumPy 2.4.6 (eigh2 and principal_axis 1e-12 relative), SciPy 1.17.1 (`cKDTree` distances) |
 | `wasm` | WebAssembly exports for all of the above | |
+
+`geotiff` decodes one sample per pixel: 8 or 16 bit unsigned or signed integers and 32 bit IEEE floats. Other
+sample types fail with `BadTiff.UnsupportedFormat` and multi-sample files (such as RGB or an alpha band) with
+`BadTiff.UnsupportedSamples`; the `wasm` codes are 18 and 19.
 
 `geotiff.Tiff.position` distinguishes missing placement (`.Missing`), a north-up placement including one at
 `(0, 0)` (`.NorthUp`), and a rotated/sheared/degenerate ModelTransformation (`.NotNorthUp`). Both
