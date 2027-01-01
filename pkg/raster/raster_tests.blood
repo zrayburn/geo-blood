@@ -813,3 +813,115 @@ test "label_regions and label_sum stay linear over thousands of small regions" {
         assert sums[at] == at.to_f64() * 0.25
     }
 }
+
+// The box mean as it was first written, materialising the edge-padded line: the bit-for-bit
+// reference for `uniform_filter`, which reads the same positions through a clamped index.
+@overflow(wrap)
+priv fn padded_box_line(line: [f64], n: u64, size: u64, mut out: [f64]) {
+    let half = size / 2
+    let padded: Vec<f64> = Vec.with_capacity(n + size - 1)
+    for i in 0..n + size - 1 {
+        let at = if i < half { 0 } else if i - half >= n { n - 1 } else { i - half }
+        padded.push(line[at])
+    }
+    let sz: f64 = size.to_f64()
+    let acc: f64 = 0.0
+    for i in 0..size { acc += padded[i] }
+    out[0] = acc / sz
+    for i in 1..n {
+        acc = acc + (padded[i + size - 1] - padded[i - 1])
+        out[i] = acc / sz
+    }
+}
+
+@overflow(wrap)
+priv fn check_uniform(z: [f64], rows: u64, cols: u64, size_y: u64, size_x: u64) fails { raster.BadShape } {
+    let n = rows * cols
+    let want: Vec<f64> = Vec.filled(n, 0.0f64)
+    let big = if rows > cols { rows } else { cols }
+    let line: Vec<f64> = Vec.filled(big, 0.0f64)
+    let res: Vec<f64> = Vec.filled(big, 0.0f64)
+    for c in 0..cols {
+        for r in 0..rows { line[r] = z[r * cols + c] }
+        padded_box_line(line, rows, size_y, mut res)
+        for r in 0..rows { want[r * cols + c] = res[r].to_f32().to_f64() }
+    }
+    for r in 0..rows {
+        let base = r * cols
+        for c in 0..cols { line[c] = want[base + c] }
+        padded_box_line(line, cols, size_x, mut res)
+        for c in 0..cols { want[base + c] = res[c].to_f32().to_f64() }
+    }
+    let out: Vec<f64> = Vec.filled(n, 0.0f64)
+    raster.uniform_filter(z, rows, cols, size_y, size_x, mut out)?
+    for i in 0..n { assert same_float(out[i], want[i]) }
+}
+
+@overflow(wrap)
+priv fn next_random(x: u64) -> u64 {
+    x * 6364136223846793005 + 1442695040888963407
+}
+
+test "uniform_filter matches the padded-line box mean bit for bit" {
+    let seed: u64 = 12345
+    for case in 0..600 {
+        seed = next_random(seed)
+        let rows = 1 + (seed >> 33) % 9
+        seed = next_random(seed)
+        let cols = 1 + (seed >> 33) % 9
+        seed = next_random(seed)
+        let size_y = 1 + (seed >> 33) % 25
+        seed = next_random(seed)
+        let size_x = 1 + (seed >> 33) % 25
+        let z: Vec<f64> = Vec.with_capacity(rows * cols)
+        for _ in 0..rows * cols {
+            seed = next_random(seed)
+            let v = (seed >> 11).to_f64() / 9007199254740992.0
+            seed = next_random(seed)
+            let kind = (seed >> 33) % 40
+            z.push(if kind == 0 { -0.0 } else if kind == 1 && case % 5 == 0 { std.f64.NAN } else if kind == 2 && case % 5 == 0 { std.f64.INFINITY } else if kind < 12 { v * 1.0e9 } else { v - 0.5 })
+        }
+        check_uniform(z, rows, cols, size_y, size_x)?
+    }
+}
+
+test "uniform_filter takes windows much larger than the grid" {
+    let z: Vec<f64> = [1.5, -2.0, 7.25, 0.1, 1000.0, 3.0, -0.3, 4.0, 9.0, 2.0, 5.5, -8.0]
+    for size in [(1000001u64, 1000001u64), (1000000, 1000000), (1000001, 2), (3, 1000000)] {
+        check_uniform(z, 3, 4, size.0, size.1)?
+        check_uniform(z, 1, 12, size.0, size.1)?
+        check_uniform(z, 12, 1, size.0, size.1)?
+    }
+    // By hand: a window of 1,000,001 centred on cell `i` of a four-cell row holds the first cell
+    // `500001 - i` times, the last `499998 + i` times and the two middle cells once each.
+    let row: Vec<f64> = [1.0, 2.0, 3.0, 5.0]
+    let out: Vec<f64> = Vec.filled(4, 0.0f64)
+    raster.uniform_filter(row, 1, 4, 1, 1000001, mut out)?
+    for i in 0..4 {
+        let first = if i == 0 { 500001u64 } else { 500001 - i }
+        let last = 499998 + i
+        let inner = 1000001 - first - last
+        assert inner == 2
+        let sum = first.to_f64() * 1.0 + last.to_f64() * 5.0 + 5.0
+        assert out[i] == (sum / 1000001.0).to_f32().to_f64()
+    }
+}
+
+test "gaussian_filter caps the kernel radius" {
+    // radius = int(4 * sigma + 0.5): 262144.0 gives exactly the cap, 262144.25 one cell more.
+    assert raster.MAX_GAUSSIAN_RADIUS == 1048576
+    let one: Vec<f64> = [7.5]
+    let out: Vec<f64> = [0.0]
+    raster.gaussian_filter(one, 1, 1, 262144.0, 0.0, raster.Border.Nearest, mut out)?
+    assert (out[0] - 7.5).abs() <= 1e-9
+    for sigmas in [(262144.25f64, 0.0f64), (0.0, 262144.25), (3.0e8, 3.0e8)] {
+        let bad = try {
+            raster.gaussian_filter(one, 1, 1, sigmas.0, sigmas.1, raster.Border.Reflect, mut out)?
+            false
+        } catch {
+            raster.BadShape.FilterTooLarge => true,
+            raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => false,
+        }
+        assert bad
+    }
+}
