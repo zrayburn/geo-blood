@@ -465,6 +465,55 @@ for title, byteorder in [("applies a nonzero tiepoint as tifffile wrote it", "<"
     tiepoint_reference_case(title, byteorder, (30.0, 20.0, 0.0), (2.0, 3.0, 0.0, -91.5, 32.5, 0.0))
 
 
+def pixel_reference_case(title, pixels):
+    f = io.BytesIO()
+    tifffile.imwrite(f, pixels, photometric="minisblack", metadata=None, software=False)
+    raw = f.getvalue()
+    with tifffile.TiffFile(io.BytesIO(raw)) as tf:
+        want = tf.pages[0].asarray()
+    case("geotiff", title, [
+        f"let file: Vec<u8> = {lit(np.frombuffer(raw, np.uint8), 'u8')}",
+        f"let want: Vec<f32> = {lit(want.astype(np.float32), 'f32')}",
+        "let t = geotiff.Tiff.open(file)?",
+        f"let out: Vec<f32> = Vec.filled({want.size}, 0.0f32)",
+        "t.read(file, 0.0, mut out)?",
+        "assert out == want",
+        "geotiff.tests.check_truncations(file)",
+        "geotiff.tests.check_byte_flips(file)"])
+
+
+def rejection_reference_case(title, pixels, error, **options):
+    f = io.BytesIO()
+    tifffile.imwrite(f, pixels, photometric="minisblack", metadata=None, software=False, **options)
+    case("geotiff", title, [
+        f"let file: Vec<u8> = {lit(np.frombuffer(f.getvalue(), np.uint8), 'u8')}",
+        "match try { geotiff.Tiff.open(file)? } {",
+        "    .Ok(_) => assert false,",
+        f"    .Err(e) => assert e == geotiff.BadTiff.{error},",
+        "}",
+        "match try { geotiff.Tiff.open_prefix(file)? } {",
+        "    .Ok(_) => assert false,",
+        f"    .Err(e) => assert e == geotiff.BadTiff.{error},",
+        "}"])
+
+
+pixel_reference_case("reads signed 8-bit samples as tifffile wrote them",
+    np.array([[-1, -128, 5], [127, 0, -2]], dtype=np.int8))
+for name, values, dtype in [
+    ("uint32", [[1, 1000000, 4294967295]], np.uint32),
+    ("int32", [[-1, 7, -2147483648]], np.int32),
+    ("float16", [[1.0, -2.5, 0.0]], np.float16),
+]:
+    rejection_reference_case(f"refuses {name} samples as tifffile wrote them",
+        np.array(values, dtype=dtype), "UnsupportedFormat")
+rejection_reference_case("refuses two contiguous samples per pixel as tifffile wrote them",
+    np.array([[[1, 2], [3, 4], [5, 6]]], dtype=np.uint8), "UnsupportedSamples",
+    planarconfig="contig", extrasamples=["unassalpha"])
+rejection_reference_case("refuses two planar samples per pixel as tifffile wrote them",
+    np.array([[[1, 3, 5]], [[2, 4, 6]]], dtype=np.uint8), "UnsupportedSamples",
+    planarconfig="separate", extrasamples=["unassalpha"])
+
+
 def gaussian_record(title, z, r, c, sy, sx, mode, border):
     smooth = ndimage.gaussian_filter(z, sigma=(sy, sx), mode=mode)
     case("raster", title, [
