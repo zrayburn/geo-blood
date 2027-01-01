@@ -1,4 +1,10 @@
 /// WebAssembly exports for all packages. Every export takes pointer/length pairs and returns a code.
+///
+/// An output slice must not overlap any other slice passed to the same call, so no call may work in
+/// place. The compiler's entry wrapper refuses such a call before the kernel runs: the WebAssembly
+/// build traps (`unreachable`), and the native C library returns 0 and records the trap
+/// (`blood_last_trap_code()` is nonzero). 0 is also the success code of most exports, so native
+/// callers must keep their buffers separate or check the trap code.
 namespace wasm
 
 @export("geo_edt")

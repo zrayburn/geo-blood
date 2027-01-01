@@ -6,7 +6,8 @@ masks, UTM and vector geometry. Pure Blood, no capabilities, no C. They also bui
 **Early.** Blood is pre-alpha, and the interfaces here will change before 1.0. The compiler is pinned to 0.0.26.
 
 **Known problems.** Interfaces will still change before `v0.1.0`; see the
-[issues](https://github.com/zrayburn/geo-blood/issues). Malformed input no longer traps: every package rejects it
+[issues](https://github.com/zrayburn/geo-blood/issues). Malformed input no longer traps, with one exception: calls
+into the `wasm` exports with overlapping buffers (below). Every package rejects malformed input
 with typed errors: `raster` fails with `raster.BadShape` (and accepts empty grids except an empty percentile sample),
 `costpath` with `costpath.Error`, `geotiff` with `geotiff.BadTiff`, `geojson` with `geojson.Error` (plus
 `std.json.Bad` for malformed JSON), `utm` with `utm.BadUtm`, `draw` with `draw.Error`, `morphology` with
@@ -14,6 +15,12 @@ with typed errors: `raster` fails with `raster.BadShape` (and accepts empty grid
 `vector.BadInput`, and `polygon` with `polygon.BadInput`; `wasm` exports translate failures to error codes. Documented
 exceptional inputs (such as NaN coordinates in `utm`, `raster` and `morphology`, or `edt` with
 non-finite cell sizes) follow each kernel's doc comment.
+
+**No aliasing.** An output slice passed to a `wasm` export must not overlap any other slice passed to the same call, so
+no call may work in place. The compiler's entry wrapper refuses such a call before the kernel runs: the WebAssembly
+build traps (`unreachable`), and the native C library returns 0 and records the trap (`blood_last_trap_code()` is
+nonzero). 0 is also the success code of most exports, so native callers must keep their buffers separate or check the
+trap code.
 
 | Package | What it does | Checked against |
 | --- | --- | --- |
@@ -66,7 +73,8 @@ takes the border as `0` for reflect or `1` for nearest. `bilinear` matches
 `scipy.ndimage.map_coordinates(..., order=1)` at its default constant mode (`cval=0.0`), and
 `percentile`/`percentiles` match `numpy.percentile(..., method="linear")`. Recorded cases match within `1e-9`
 absolute for Gaussian blur and bilinear sampling, and `1e-12` absolute for percentiles. A sigma at or below
-`1e-15` skips its axis; negative or non-finite sigmas, a percentile `q` outside `0..=100`, and an empty percentile
+`1e-15` skips its axis; a Gaussian radius `int(4 * sigma + 0.5)` above `raster.MAX_GAUSSIAN_RADIUS` (`1 << 20` =
+1,048,576 cells, a sigma of about 262,144), negative or non-finite sigmas, a percentile `q` outside `0..=100`, and an empty percentile
 sample fail with `raster.BadShape`. Any NaN in percentile input returns NaN like `numpy.percentile` (not
 `nanpercentile`), and bilinear uses SciPy's constant border (`0.0` outside the grid or for non-finite
 coordinates, like `cval`; clamping coordinates first gives SciPy's `mode="nearest"`), while NaN or infinite cells
