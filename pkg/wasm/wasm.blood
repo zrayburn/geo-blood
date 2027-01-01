@@ -66,10 +66,26 @@ pub fn x_label_sum(labels: [i32], values: [f64], rows: u32, cols: u32, count: u3
     }
 }
 
+/// `size_y` by `size_x` box mean with the nearest border, stored through `f32` after each pass
+/// (about 7 significant digits, like SciPy on `float32`; use `geo_uniform_f64` for double
+/// precision). Returns 0 on success and 1 for bad shapes, lengths or filter sizes.
 @export("geo_uniform")
 pub fn x_uniform(z: [f64], rows: u32, cols: u32, size_y: u32, size_x: u32, mut out: [f64]) -> u32 {
     try {
         raster.uniform_filter(z, rows.to_u64(), cols.to_u64(), size_y.to_u64(), size_x.to_u64(), mut out)?
+        0u32
+    } catch {
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => 1u32
+    }
+}
+
+/// `geo_uniform` in double precision, with no rounding through `f32` (SciPy `uniform_filter` on
+/// `float64` with `mode="nearest"`). Returns 0 on success and 1 for bad shapes, lengths or filter
+/// sizes.
+@export("geo_uniform_f64")
+pub fn x_uniform_f64(z: [f64], rows: u32, cols: u32, size_y: u32, size_x: u32, mut out: [f64]) -> u32 {
+    try {
+        raster.uniform_filter_f64(z, rows.to_u64(), cols.to_u64(), size_y.to_u64(), size_x.to_u64(), mut out)?
         0u32
     } catch {
         raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => 1u32
@@ -985,6 +1001,7 @@ pub fn root(flag: u32) -> u32 {
         let _ = x_label_regions(s, 1, 1, 1, mut reg5)
         let _ = x_label_sum(s, z, 1, 1, 1, mut o)
         let _ = x_uniform(z, 1, 1, 1, 1, mut o)
+        let _ = x_uniform_f64(z, 1, 1, 1, 1, mut o)
         let _ = x_gaussian(z, 1, 1, 1.0, 1.0, 0, mut o)
         let _ = x_bilinear(z, 1, 1, 0.0, 0.0, mut o)
         let _ = x_percentiles(z, z, mut o)
