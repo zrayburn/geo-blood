@@ -147,8 +147,8 @@ return `0` on success and `1` on failure.
 `costpath` replaces some costs before routing: NaN and infinite cells become ten times the highest positive finite cost
 (10 when there is none, clamped to 1..1e12); zero and negative cells are raised to a thousandth of the lowest positive
 finite cost (1e-3 when there is none), so they are nearly free; every cost is then clamped to 1e-9..1e12. **`+inf` and
-negative cells are not barriers**, unlike in scikit-image: a path between valid endpoints always exists and may cross
-them (in a grid of ones, a wall of `+inf` is crossed once going round is costlier than the penalty). A caller who needs
+negative cells are not barriers**, unlike in scikit-image: a path between valid endpoints exists whenever its summed
+cost fits in `f64` (otherwise the call returns 0), and it may cross them (in a grid of ones, a wall of `+inf` is crossed once going round is costlier than the penalty). A caller who needs
 a hard barrier must check the returned path for such cells. A returned path has the same total cost, up to rounding, as
 `MCP_Geometric` on the substituted grid; tied routes may differ. This equals `MCP_Geometric` on the raw grid only when
 every cost is finite, positive and within 1e-9..1e12.

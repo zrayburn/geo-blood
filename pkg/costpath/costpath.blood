@@ -11,7 +11,8 @@
 ///
 /// A returned path has the same total cost, up to rounding, as `MCP_Geometric` on the substituted
 /// grid; tied routes may differ. On the raw grid that holds only when every cost is finite,
-/// positive and within 1e-9..1e12. A path therefore exists between any two cells of a valid grid.
+/// positive and within 1e-9..1e12. A path therefore exists between any two cells of a valid grid
+/// (a call returns 0 only when the summed cost overflows `f64`).
 /// A caller who needs a hard barrier must check the returned path for such cells.
 namespace costpath
 
