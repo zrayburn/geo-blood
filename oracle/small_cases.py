@@ -969,6 +969,13 @@ record_simplify("simplify matches Shapely on repeated and collinear points",
                 [(0.0, 0.0), (0.0, 0.0), (1.0, 1.0), (2.0, 2.0), (2.0, 2.0), (4.0, 4.0)], 0.25)
 record_simplify("simplify matches Shapely when every point repeats",
                 [(3.5, -2.25), (3.5, -2.25), (3.5, -2.25), (3.5, -2.25)], 0.5)
+record_simplify("simplify matches Shapely on exactly collinear points at tolerance 0",
+                [(0.0, 0.0), (0.0, 6.0), (0.0, 42.0), (0.0, 147.0)], 0.0)
+record_simplify("simplify matches Shapely on a point exactly at the tolerance",
+                [(5.0, 2.0), (0.0, 2.0), (1.0, 5.0)], 3.0)
+record_simplify("simplify matches Shapely on an integer lattice line",
+                [(4.0, 4.0), (4.0, 0.0), (4.0, 4.0), (0.0, 5.0), (2.0, 2.0), (3.0, 4.0), (2.0, 3.0), (1.0, 3.0),
+                 (3.0, 5.0), (2.0, 1.0), (3.0, 4.0), (5.0, 1.0), (5.0, 2.0), (4.0, 1.0), (1.0, 3.0)], 2.0)
 
 
 def canonical_mrr(geom):

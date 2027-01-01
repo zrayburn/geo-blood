@@ -1004,6 +1004,85 @@ pub fn nearest_line(px: f64, py: f64, coords: [f64], starts: [u64], mut out: [f6
     (distance, best_line)
 }
 
+/// Length of `(x, y)` as the plain square root of the sum of squares, falling back to `hypot`
+/// when that sum is too small to hold its precision.
+@inline
+priv fn norm2(x: f64, y: f64) -> f64 {
+    let d2 = x * x + y * y
+    if d2 < 1.0e-280 { std.f64.hypot(x, y) } else { std.f64.sqrt(d2) }
+}
+
+/// The first vertex strictly between `first` and `last` that is farthest from the segment joining
+/// those two, as `(distance, vertex)`. Coordinates are multiplied by `h` and differences then
+/// divided by `s`, so the distance is `h / s` times the real one; `h = s = 1` is plain arithmetic.
+/// The perpendicular distance comes from a cross product, never from a rounded projected point.
+@inline
+priv fn farthest_from_chord(line: [f64], first: u64, last: u64, h: f64, s: f64) -> (f64, u64) {
+    let ax = line[first * 2] * h
+    let ay = line[first * 2 + 1] * h
+    let bx = line[last * 2] * h
+    let by = line[last * 2 + 1] * h
+    let dx = (bx - ax) / s
+    let dy = (by - ay) / s
+    let len2 = dx * dx + dy * dy
+    let len = std.f64.sqrt(len2)
+    let max_d: f64 = -1.0
+    let max_i: u64 = first
+    for i in first + 1..last {
+        let px = line[i * 2] * h
+        let py = line[i * 2 + 1] * h
+        let qx = (px - ax) / s
+        let qy = (py - ay) / s
+        let dot = qx * dx + qy * dy
+        // `len2` is zero for a closed section, where `dot <= 0` or `dot >= len2` may not hold.
+        let d = if len2 == 0.0 || dot <= 0.0 {
+            norm2(qx, qy)
+        } else if dot >= len2 {
+            norm2((px - bx) / s, (py - by) / s)
+        } else {
+            ((qx * dy - qy * dx) / len2).abs() * len
+        }
+        if d > max_d {
+            max_d = d
+            max_i = i
+        }
+    }
+    (max_d, max_i)
+}
+
+/// Largest absolute x or y difference, after multiplying by `h`, between vertex `first` and the
+/// vertices after it up to and including `last`.
+priv fn section_span(line: [f64], first: u64, last: u64, h: f64) -> f64 {
+    let ax = line[first * 2] * h
+    let ay = line[first * 2 + 1] * h
+    let m: f64 = 0.0
+    for i in first + 1..last + 1 {
+        let qx = (line[i * 2] * h - ax).abs()
+        let qy = (line[i * 2 + 1] * h - ay).abs()
+        if qx > m { m = qx }
+        if qy > m { m = qy }
+    }
+    m
+}
+
+/// `farthest_from_chord` for coordinates of extreme magnitude: one power-of-two scale is chosen
+/// for the whole section so that squares and products neither overflow nor underflow, and the
+/// returned distance is in real units.
+priv fn farthest_scaled(line: [f64], first: u64, last: u64) -> (f64, u64) {
+    let h = 1.0
+    let up: i64 = 0
+    let m = section_span(line, first, last, h)
+    // At 2^1022 and above a difference between two vertices could overflow, so halve first.
+    if m >= pow2_scale(1022) {
+        h = 0.5
+        up = 1
+        m = section_span(line, first, last, h)
+    }
+    let e = scale_exp(m)
+    let far = farthest_from_chord(line, first, last, h, pow2_scale(e))
+    (mul_pow2(far.0, e + up), far.1)
+}
+
 /// Douglas-Peucker simplification of one polyline, matching Shapely's
 /// `simplify(tolerance, preserve_topology=False)`.
 ///
@@ -1011,17 +1090,28 @@ pub fn nearest_line(px: f64, py: f64, coords: [f64], starts: [u64], mut out: [f6
 /// (must be finite and non-negative), and `out` receives at most `line.len()` coordinates.
 /// Returns the number of output vertices; the first `2 * n` values of `out` are the result.
 /// Endpoints are always kept, and a point is dropped when its distance to the current segment
-/// is `<= tolerance`, so tolerance 0 drops duplicate and collinear interior points. A one-point
-/// line returns one point; repeated points keep the first and last (two vertices, even when
-/// equal); all-collinear input returns its two endpoints. NaN or infinite input is rejected.
+/// is `<= tolerance`, so tolerance 0 drops duplicate and collinear interior points. Among equally
+/// distant points the earliest splits the segment. Perpendicular distance is computed in f64 from
+/// a cross product, so "collinear" and "exactly at the tolerance" mean as that arithmetic
+/// evaluates them: decimal coordinates that only look collinear may be kept at tolerance 0. A
+/// one-point line returns one point; repeated points keep the first and last (two vertices, even
+/// when equal); collinear points running in one direction reduce to the two endpoints, while a
+/// line that doubles back keeps its turning points. NaN or infinite input is rejected.
 /// Matches Shapely 2.2.0 within 1e-12 in the recorded oracle cases.
 pub fn simplify(line: [f64], tolerance: f64, mut out: [f64]) -> u64 fails { BadInput } {
     if line.len() % 2 != 0 { fail .OddCoordinates { got: line.len() } }
     if line.len() == 0 { fail .Empty }
     if !tolerance.is_finite() || tolerance < 0.0 { fail .BadTolerance }
     if out.len() < line.len() { fail .BufferTooSmall { need: line.len(), got: out.len() } }
+    // With every nonzero coordinate between 2^-200 and 2^200 in magnitude, no square or product
+    // of differences can overflow or lose precision to underflow, so no scaling is needed.
+    let lo = pow2_scale(-200)
+    let hi = pow2_scale(200)
+    let ordinary = true
     for i in 0..line.len() {
         if !line[i].is_finite() { fail .NonFinite }
+        let m = line[i].abs()
+        if m > hi || (m < lo && m != 0.0) { ordinary = false }
     }
     let n = line.len() / 2
     if n == 1 {
@@ -1039,19 +1129,13 @@ pub fn simplify(line: [f64], tolerance: f64, mut out: [f64]) -> u64 fails { BadI
         let last = stack.pop() ?? 0u64
         let first = stack.pop() ?? 0u64
         if last <= first + 1 { continue }
-        let ax = line[first * 2]
-        let ay = line[first * 2 + 1]
-        let bx = line[last * 2]
-        let by = line[last * 2 + 1]
-        let max_d: f64 = -1.0
-        let max_i: u64 = first
-        for i in first + 1..last {
-            let d = seg_dist(line[i * 2], line[i * 2 + 1], ax, ay, bx, by)
-            if d > max_d {
-                max_d = d
-                max_i = i
-            }
+        let far = if ordinary {
+            farthest_from_chord(line, first, last, 1.0, 1.0)
+        } else {
+            farthest_scaled(line, first, last)
         }
+        let max_d = far.0
+        let max_i = far.1
         if max_d > tolerance {
             keep[max_i] = 1
             stack.push(first)

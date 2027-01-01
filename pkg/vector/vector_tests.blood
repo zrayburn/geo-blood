@@ -71,6 +71,44 @@ test "simplify matches Douglas-Peucker thresholds" {
     assert out[0] == 0.0 && out[1] == 0.0 && out[2] == 4.0 && out[3] == 0.0
 }
 
+/// The distance to a segment comes from a cross product, so exactly collinear points and points
+/// exactly at the tolerance are dropped, while a point a rounding error off the line is kept.
+test "simplify measures collinear and at-tolerance points exactly" {
+    let out: Vec<f64> = Vec.filled(16, 0.0f64)
+    let upright: Vec<f64> = [0.0, 0.0, 0.0, 6.0, 0.0, 147.0]
+    assert vector.simplify(upright, 0.0, mut out)? == 2
+    assert out[2] == 0.0 && out[3] == 147.0
+    let at_tolerance: Vec<f64> = [5.0, 2.0, 0.0, 2.0, 1.0, 5.0]
+    assert vector.simplify(at_tolerance, 3.0, mut out)? == 2
+    assert out[0] == 5.0 && out[1] == 2.0 && out[2] == 1.0 && out[3] == 5.0
+    let off_line: Vec<f64> = [0.2, 0.0, 0.30000000000000004, 0.2, 0.4, 0.4]
+    assert vector.simplify(off_line, 0.0, mut out)? == 3
+    let stair: Vec<f64> = [0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 2.0, 1.0, 2.0, 2.0, 3.0, 2.0, 3.0, 3.0]
+    assert vector.simplify(stair, 0.7071067811865475, mut out)? == 2
+    let loop_back: Vec<f64> = [0.0, 0.0, 1.0, 0.0, 2.0, 0.0, 2.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+    assert vector.simplify(loop_back, 0.7071067811865476, mut out)? == 5
+    assert out[6] == 1.0 && out[7] == 0.0
+}
+
+/// Coordinates far outside ordinary magnitudes are scaled once per section.
+test "simplify works at extreme magnitudes" {
+    let out: Vec<f64> = Vec.filled(8, 0.0f64)
+    let scales: Vec<f64> = [1.0e-300, 1.0e-150, 1.0e150, 1.0e300]
+    for i in 0..scales.len() {
+        let k = scales[i]
+        let bend: Vec<f64> = [0.0, 0.0, 2.0 * k, 1.0 * k, 4.0 * k, 0.0]
+        assert vector.simplify(bend, 0.5 * k, mut out)? == 3
+        assert vector.simplify(bend, 1.5 * k, mut out)? == 2
+    }
+    let mixed: Vec<f64> = [0.0, 0.0, 1.0e-150, 1.0e-150, 1.0e150, 0.0]
+    assert vector.simplify(mixed, 0.0, mut out)? == 3
+    let overshoot: Vec<f64> = [0.0, 0.0, -1.0e-200, 0.0, 1.0, 0.0]
+    assert vector.simplify(overshoot, 0.0, mut out)? == 3
+    let opposite: Vec<f64> = [-1.7e308, 0.0, 0.0, 1.7e308, 1.7e308, 0.0]
+    assert vector.simplify(opposite, 1.0, mut out)? == 3
+    assert vector.simplify(opposite, 1.75e308, mut out)? == 2
+}
+
 /// A single point or repeated points produce one corner; collinear points produce two endpoints.
 test "min_rotated_rect defines degenerate hulls" {
     let out: Vec<f64> = Vec.filled(8, 0.0f64)
