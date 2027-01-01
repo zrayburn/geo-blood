@@ -118,6 +118,19 @@ for title, r, c, size, z in [
         f"raster.uniform_filter_f64(z, {r}, {c}, {size[0]}, {size[1]}, mut out)?",
         "assert out == want"])
 
+# An axis of size 1 is not filtered, so NaN and -0.0 stay in their lines.
+z = np.array([[1.5, 2.25, np.nan, 4.0], [5.0, -0.0, 7.5, 8.0], [9.0, 10.5, 11.0, 12.25]], np.float32)
+for size in [(1, 3), (3, 1)]:
+    smooth = ndimage.uniform_filter(z, size=size, mode="nearest")
+    case("raster", f"uniform_filter matches scipy on float32 with size {size[0]} by {size[1]}, NaN and -0.0", [
+        f"let z: Vec<f64> = {lit(z, 'f64')}",
+        f"let want: Vec<f64> = {lit(smooth, 'f64')}",
+        "let out: Vec<f64> = Vec.filled(12, 0.0f64)",
+        f"raster.uniform_filter(z, 3, 4, {size[0]}, {size[1]}, mut out)?",
+        "for i in 0..want.len() {",
+        "    if want[i].is_nan() { assert out[i].is_nan() } else { assert std.f64.to_bits(out[i]) == std.f64.to_bits(want[i]) }",
+        "}"])
+
 cost = np.round(1 + rng.random((6, 8)) * 9, 3)
 path, _ = None, None
 mcp = MCP_Geometric(cost, sampling=(10.0, 7.0))

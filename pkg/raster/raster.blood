@@ -359,16 +359,14 @@ fn box_line(line: [f64], n: u64, size: u64, mut out: [f64]) {
 /// overflows to infinity (which can then turn into NaN). Use `uniform_filter_f64` for
 /// double-precision data such as coordinates or large sums.
 ///
-/// One difference from SciPy: an axis whose size is 1 is still summed here, where SciPy skips it.
-/// This shows only with NaN or infinite cells, values of very different magnitudes in one line, or
-/// the sign of a zero.
-///
 /// Buffers are row-major, north row first, with values in any unit; `z` and `out` must have exactly
 /// `rows * cols` elements and `out` is fully overwritten. `size_y` and `size_x` are window lengths
 /// in cells, from 1 to `u32.MAX`; the window of cell `i` starts at `i - size / 2`, so an even size
-/// reaches one cell further back than forward. NaN in `z` is not filtered out: running sums keep it
-/// and spread it down affected columns and then right across affected rows, beyond the windows that
-/// contain it. A grid with `rows == 0` or `cols == 0` and empty buffers is valid and returns at
+/// reaches one cell further back than forward. An axis whose size is 1 is not filtered, as in SciPy,
+/// but the values are still rounded to `f32`: a 1 by 1 window gives `z` rounded to `f32`. NaN in `z`
+/// is not filtered out: running sums keep it and spread it along each filtered axis (down affected
+/// columns, then right across affected rows), beyond the windows that contain it. A grid with
+/// `rows == 0` or `cols == 0` and empty buffers is valid and returns at
 /// once; shapes whose `rows * cols` overflows or exceeds `u32.MAX` are refused.
 ///
 /// Extra memory is `O(rows + cols)` whatever the window size. Time is proportional to
@@ -400,8 +398,8 @@ pub fn uniform_filter_f64(z: [f64], rows: u64, cols: u64, size_y: u64, size_x: u
 }
 
 /// The two passes behind `uniform_filter` (`single`: each pass is stored through `f32`) and
-/// `uniform_filter_f64`. Without `single`, an axis of size 1 is skipped as SciPy skips it: the
-/// running sum would not reproduce the values exactly.
+/// `uniform_filter_f64`. An axis of size 1 is skipped as SciPy skips it, since a running sum over it
+/// would not reproduce the values; with `single` they are still rounded to `f32`.
 @overflow(wrap)
 fn box_mean(z: [f64], rows: u64, cols: u64, size_y: u64, size_x: u64, mut out: [f64], single: bool) fails { BadShape } {
     let n = shape(rows, cols)?
@@ -413,16 +411,16 @@ fn box_mean(z: [f64], rows: u64, cols: u64, size_y: u64, size_x: u64, mut out: [
     let big = if rows > cols { rows } else { cols }
     let line: Vec<f64> = Vec.filled(big, 0.0f64)
     let res: Vec<f64> = Vec.filled(big, 0.0f64)
-    if single || size_y > 1 {
+    if size_y > 1 {
         for c in 0..cols {
             for r in 0..rows { line[r] = z[r * cols + c] }
             box_line(line, rows, size_y, mut res)
             for r in 0..rows { out[r * cols + c] = if single { res[r].to_f32().to_f64() } else { res[r] } }
         }
     } else {
-        for i in 0..n { out[i] = z[i] }
+        for i in 0..n { out[i] = if single { z[i].to_f32().to_f64() } else { z[i] } }
     }
-    if single || size_x > 1 {
+    if size_x > 1 {
         for r in 0..rows {
             let base = r * cols
             for c in 0..cols { line[c] = out[base + c] }

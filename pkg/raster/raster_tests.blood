@@ -841,16 +841,22 @@ priv fn check_uniform(z: [f64], rows: u64, cols: u64, size_y: u64, size_x: u64) 
     let big = if rows > cols { rows } else { cols }
     let line: Vec<f64> = Vec.filled(big, 0.0f64)
     let res: Vec<f64> = Vec.filled(big, 0.0f64)
-    for c in 0..cols {
-        for r in 0..rows { line[r] = z[r * cols + c] }
-        padded_box_line(line, rows, size_y, mut res)
-        for r in 0..rows { want[r * cols + c] = res[r].to_f32().to_f64() }
+    // An axis of size 1 is not filtered; the values are only rounded to `f32`.
+    for i in 0..n { want[i] = z[i].to_f32().to_f64() }
+    if size_y > 1 {
+        for c in 0..cols {
+            for r in 0..rows { line[r] = z[r * cols + c] }
+            padded_box_line(line, rows, size_y, mut res)
+            for r in 0..rows { want[r * cols + c] = res[r].to_f32().to_f64() }
+        }
     }
-    for r in 0..rows {
-        let base = r * cols
-        for c in 0..cols { line[c] = want[base + c] }
-        padded_box_line(line, cols, size_x, mut res)
-        for c in 0..cols { want[base + c] = res[c].to_f32().to_f64() }
+    if size_x > 1 {
+        for r in 0..rows {
+            let base = r * cols
+            for c in 0..cols { line[c] = want[base + c] }
+            padded_box_line(line, cols, size_x, mut res)
+            for c in 0..cols { want[base + c] = res[c].to_f32().to_f64() }
+        }
     }
     let out: Vec<f64> = Vec.filled(n, 0.0f64)
     raster.uniform_filter(z, rows, cols, size_y, size_x, mut out)?
@@ -995,4 +1001,28 @@ test "uniform_filter_f64 refuses what uniform_filter refuses" {
     for shape in [(0u64, 0u64), (0, 5), (7, 0)] {
         raster.uniform_filter_f64(none, shape.0, shape.1, 3, 2, mut empty)?
     }
+}
+
+test "uniform_filter does not filter an axis of size 1" {
+    let nan = std.f64.NAN
+    let inf = std.f64.INFINITY
+    let z: Vec<f64> = [1.0, nan, 7.0, 3.0, 6.0, 9.0, -0.0, -0.0, inf]
+    // Each row filtered alone with size 3: NaN stays in its row, and `0.0 + -0.0` is `0.0`.
+    let want: Vec<f64> = [nan, nan, nan, 4.0, 6.0, 8.0, 0.0, inf, inf]
+    let out: Vec<f64> = Vec.filled(9, 7.0f64)
+    raster.uniform_filter(z, 3, 3, 1, 3, mut out)?
+    for i in 0..9 { assert same_float(out[i], want[i]) }
+    // The transposed grid with `size_x == 1` gives the transposed result.
+    let zt: Vec<f64> = [1.0, 3.0, -0.0, nan, 6.0, -0.0, 7.0, 9.0, inf]
+    let want_t: Vec<f64> = [nan, 4.0, 0.0, nan, 6.0, inf, nan, 8.0, inf]
+    raster.uniform_filter(zt, 3, 3, 3, 1, mut out)?
+    for i in 0..9 { assert same_float(out[i], want_t[i]) }
+}
+
+test "uniform_filter with a 1x1 window rounds the grid through f32" {
+    let z: Vec<f64> = [std.f64.NAN, std.f64.INFINITY, -0.0, 0.1, 1.0e30, 1.0, 1.0e39]
+    let out: Vec<f64> = Vec.filled(7, 7.0f64)
+    raster.uniform_filter(z, 1, 7, 1, 1, mut out)?
+    for i in 0..7 { assert same_float(out[i], z[i].to_f32().to_f64()) }
+    assert out[3] != 0.1 && out[5] == 1.0 && out[6] == std.f64.INFINITY
 }
