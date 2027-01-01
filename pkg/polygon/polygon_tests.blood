@@ -1185,3 +1185,46 @@ test "covered_area ignores detail between scan lines and keeps edges that start 
     assert covered == 5.0
     assert total == 16.0
 }
+
+test "covered_length cuts at vertices within rounding of a nearly collinear line" {
+    let one_ring: Vec<u64> = [0u64]
+    let one_poly: Vec<u64> = [0u64]
+    // Edge (500004, 4400006) to (500000, 4400003), extended past both ends: only the 5 m edge
+    // is covered, although the far end rounds a little off the edge's line.
+    let tri_coords: Vec<f64> = [500004.0, 4400006.0, 500000.0, 4400003.0, 500003.0, 4400006.0]
+    let tri = polygon.Polygons.build(tri_coords, one_ring, one_poly)?
+    let extended: Vec<f64> = [500006.0, 4400007.5, 499998.6666666667, 4400002.0]
+    let over = tri.covered_length(extended)?
+    assert (over.0 - 5.0).abs() <= 1e-8
+
+    // Along an edge up to a reflex corner and on into the interior: all of it is covered.
+    let quad_coords: Vec<f64> = [
+        500004.0, 4400007.0, 500005.0, 4400006.0, 500010.0, 4400007.0, 500008.0, 4400001.0,
+    ]
+    let quad = polygon.Polygons.build(quad_coords, one_ring, one_poly)?
+    let inward: Vec<f64> = [500004.0, 4400007.0, 500005.7, 4400005.3]
+    let under = quad.covered_length(inward)?
+    assert (under.0 - 2.4041630561742022).abs() <= 1e-9
+    assert (under.0 - under.1).abs() <= 1e-9
+
+    // Random whole-metre triangles, one edge extended past both ends: exactly that edge is covered.
+    let state: u64 = 0x13198a2e03707344
+    for _ in 0..2000 {
+        let v: [f64; 6] = [0.0f64; 6]
+        for i in 0..6 {
+            state = std.u64.wrapping_add(std.u64.wrapping_mul(state, 6364136223846793005u64), 1442695040888963407u64)
+            let base = if i % 2 == 0 { 500000.0 } else { 4400000.0 }
+            v[i] = base + ((state >> 32) % 10).to_f64()
+        }
+        let (ax, ay, bx, by) = (v[0], v[1], v[2], v[3])
+        if polygon.orient(ax, ay, bx, by, v[4], v[5]) == 0 { continue }
+        let random_coords: Vec<f64> = [ax, ay, bx, by, v[4], v[5]]
+        let random = polygon.Polygons.build(random_coords, one_ring, one_poly)?
+        let (dx, dy) = (bx - ax, by - ay)
+        let line: Vec<f64> = [
+            ax - dx / 3.0, ay - dy / 3.0, ax + dx * (4.0 / 3.0), ay + dy * (4.0 / 3.0),
+        ]
+        let got = random.covered_length(line)?
+        assert (got.0 - std.f64.sqrt(dx * dx + dy * dy)).abs() <= 1e-7
+    }
+}
