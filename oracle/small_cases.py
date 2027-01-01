@@ -1922,6 +1922,68 @@ record_area_coverage(
     Polygon([(20.0, 20.0), (25.0, 20.0), (25.0, 25.0), (20.0, 25.0), (20.0, 20.0)]),
     [inside_cover])
 
+
+
+def costpath_substitute(cost):
+    """The cost substitution of the `costpath` namespace doc comment, written from its text."""
+    positive = cost[np.isfinite(cost) & (cost > 0)]
+    lowest, highest = (positive.min(), positive.max()) if positive.size else (None, None)
+    penalty = 10.0 if highest is None else min(max(10.0 * highest, 1.0), 1.0e12)
+    floor = 1.0e-3 if lowest is None else 1.0e-3 * lowest
+    raised = np.where(np.isfinite(cost), np.maximum(cost, floor), penalty)
+    return np.clip(raised, 1.0e-9, 1.0e12)
+
+
+def record_substituted_cost(title, cost, sampling, start, end, raw_reachable):
+    rows, cols = cost.shape
+    first, last = divmod(start, cols), divmod(end, cols)
+    raw, _ = MCP_Geometric(cost, sampling=sampling).find_costs([first], [last])
+    assert np.isfinite(raw[last]) == raw_reachable
+    effective = costpath_substitute(cost)
+    total, _ = MCP_Geometric(effective, sampling=sampling).find_costs([first], [last])
+    sy, sx = sampling
+    case("costpath", title, [
+        f"let cost: Vec<f64> = {lit(cost, 'f64')}",
+        f"let effective: Vec<f64> = {lit(effective, 'f64')}",
+        f"let path: Vec<u32> = Vec.filled({rows * cols}, 0u32)",
+        f"let n = costpath.least_cost(cost, {rows}, {cols}, {sy!r}, {sx!r}, {start}, {end}, mut path)?.to_u64()",
+        f"assert n > 0 && path[0] == {start} && path[n - 1] == {end}",
+        "let total: f64 = 0.0",
+        "for i in 1..n {",
+        "    let a = path[i - 1].to_u64()",
+        "    let b = path[i].to_u64()",
+        f"    let (ar, ac, br, bc) = (a / {cols}, a % {cols}, b / {cols}, b % {cols})",
+        "    assert a != b && ar <= br + 1 && br <= ar + 1 && ac <= bc + 1 && bc <= ac + 1",
+        f"    let step = if ar == br {{ {sx!r} }} else if ac == bc {{ {sy!r} }} else {{ std.f64.hypot({sy!r}, {sx!r}) }}",
+        "    total += 0.5 * (effective[a] + effective[b]) * step",
+        "}",
+        f"assert (total - {float(total[last])!r}).abs() <= {1.0e-9 * max(1.0, float(total[last]))!r}"])
+
+
+# Literal grids and a local generator only, so the shared `rng` is not drawn from.
+# MCP_Geometric on the RAW grid reports the end of this one unreachable: column 2 is all +inf or negative.
+record_substituted_cost(
+    "least_cost crosses a wall of inf and negative cells that stops scikit-image on the raw grid",
+    np.array([[2.0, 3.0, np.inf, 1.0, 4.0],
+              [1.0, 0.0, -5.0, 2.0, 2.0],
+              [5.0, 2.0, np.inf, 0.0, 1.0],
+              [3.0, 1.0, np.inf, 6.0, 2.0]]),
+    (10.0, 7.0), 0, 19, raw_reachable=False)
+record_substituted_cost(
+    "least_cost matches scikit-image on the substituted grid with inf, negative and zero cells",
+    np.array([[1.0, 1.0, np.inf, 1.0, 1.0, 1.0],
+              [1.0, np.inf, np.inf, 1.0, -1.0, 1.0],
+              [1.0, 1.0, 0.0, np.inf, np.inf, 1.0],
+              [4.0, -2.0, 1.0, 1.0, np.inf, 1.0],
+              [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]]),
+    (1.0, 1.0), 0, 5, raw_reachable=True)
+_special_rng = np.random.default_rng(20270101)
+_special = np.round(1.0 + 9.0 * _special_rng.random((7, 8)), 3)
+_special.ravel()[1 + _special_rng.choice(54, 12, replace=False)] = np.repeat([np.inf, -1.0, 0.0], 4)
+record_substituted_cost(
+    "least_cost matches scikit-image on a substituted random grid",
+    _special, (30.0, 20.0), 0, 55, raw_reachable=True)
+
 out = Path(sys.argv[1])
 for pkg, cases in files.items():
     p = out / "pkg" / pkg

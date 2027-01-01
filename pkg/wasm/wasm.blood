@@ -110,8 +110,10 @@ pub fn x_percentiles(values: [f64], qs: [f64], mut out: [f64]) -> u32 {
     }
 }
 
-/// `geo_path` returns 0 when unreachable, the positive path length when reachable, and `raster.NONE`
-/// for invalid input (bad shape, indices, cell sizes or a short path buffer).
+/// `geo_path` returns the positive path length, or `raster.NONE` for invalid input (bad shape,
+/// indices, cell sizes or a short path buffer). No cell is a barrier: +inf, NaN, zero and negative
+/// costs are substituted as `costpath` documents, so a path always exists between valid endpoints.
+/// 0 is returned only when the summed cost overflows `f64` (astronomically large cell sizes).
 @export("geo_path")
 pub fn x_path(cost: [f64], rows: u32, cols: u32, sy: f64, sx: f64, start: u32, end: u32, mut path: [u32]) -> u32 {
     try {
@@ -123,16 +125,17 @@ pub fn x_path(cost: [f64], rows: u32, cols: u32, sy: f64, sx: f64, start: u32, e
 
 /// Batch least-cost paths over one cost grid: validates and sanitizes `cost` once via
 /// `costpath.CostGrid.build`, then routes each `(starts[i], ends[i])` pair sequentially into
-/// `paths`, writing its starting offset to `path_starts[i]` and its cell count to `path_lens[i]`
-/// (0 when unreachable).
+/// `paths`, writing its starting offset to `path_starts[i]` and its cell count to `path_lens[i]`.
+/// As in `geo_path`, no cell is a barrier (costs are substituted as `costpath` documents), and a
+/// count is 0 only when that route's summed cost overflows `f64`.
 ///
 /// `starts` and `ends` must have the same length `k`, and `path_starts` and `path_lens` must have
 /// at least `k` entries. `start_costs` is either empty (no overrides) or length `k`, where `NaN`
 /// means no override and any non-NaN value (including `+inf`) temporarily overrides `starts[i]`'s
 /// cost for that route only (sanitized with the grid's floor/penalty and restored afterwards).
 ///
-/// Returns the total number of cells written to `paths` (0 when `k == 0` or every route is
-/// unreachable) on success, and `0xffff_ffff` on any invalid batch lengths or `costpath.Error`
+/// Returns the total number of cells written to `paths` (0 when `k == 0` or every route
+/// overflows) on success, and `0xffff_ffff` on any invalid batch lengths or `costpath.Error`
 /// (including `PathTooShort` when `paths` runs out of space).
 @export("geo_path_batch")
 pub fn x_path_batch(
