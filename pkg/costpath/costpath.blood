@@ -1,4 +1,19 @@
-/// Least-cost paths over a cost grid with metric cell sizes, as scikit-image's `MCP_Geometric`.
+/// Least-cost paths over a cost grid with metric cell sizes, as scikit-image's `MCP_Geometric`
+/// run on a grid with substituted costs.
+///
+/// Cost substitution, applied before routing. No cell is ever a barrier: unlike scikit-image,
+/// +infinity and negative cells can be crossed.
+/// - NaN, +infinity and -infinity become a penalty: ten times the highest positive finite cost
+///   (10 when there is none), clamped to 1..1e12.
+/// - Zero, negative and finite costs at or below a floor are raised to it: a thousandth of the
+///   lowest positive finite cost (1e-3 when there is none). Such cells are nearly free.
+/// - Every cost is finally clamped to 1e-9..1e12.
+///
+/// A returned path has the same total cost, up to rounding, as `MCP_Geometric` on the substituted
+/// grid; tied routes may differ. On the raw grid that holds only when every cost is finite,
+/// positive and within 1e-9..1e12. A path therefore exists between any two cells of a valid grid
+/// (a call returns 0 only when the summed cost overflows `f64`).
+/// A caller who needs a hard barrier must check the returned path for such cells.
 namespace costpath
 
 /// "No predecessor" sentinel.
@@ -19,8 +34,9 @@ priv const H_MARGIN: f64 = 1.0 - 1.0e-11
 /// Overflow guard threshold for the heuristic bound `(rows * sy + cols * sx) * h_scale`.
 priv const H_MAX_BOUND: f64 = 1.0e300
 
-/// Invalid input to `least_cost`, `CostGrid.build` or `CostGrid.route`. An unreachable destination
-/// is not an error: a successful call returns 0 for it.
+/// Invalid input to `least_cost`, `CostGrid.build` or `CostGrid.route`. A cost value is never
+/// invalid (see the cost substitution in the `costpath` namespace doc). A summed path cost that
+/// overflows `f64` is not an error either: the call succeeds and returns 0.
 @derive(Copy)
 pub enum Error {
     /// `rows` or `cols` is zero, so the grid has no cells.
@@ -261,7 +277,8 @@ priv fn write_path(cells: [Cell], start: u64, end: u64, mut path: [u32]) -> u32 
 /// The solver stores the sanitized row-major cost grid (north row first), metric cell spacings
 /// `sy` and `sx` (in any positive finite length unit), and generation-stamped search buffers so
 /// each `route` call performs work proportional to visited cells rather than total grid cells.
-/// Move cost, tie handling, and NaN/Inf/zero/negative sanitization match `least_cost`.
+/// Move cost, tie handling and cost substitution (see the `costpath` namespace doc; no cell is a
+/// barrier) match `least_cost`.
 pub struct CostGrid {
     rows: u64,
     cols: u64,
@@ -284,11 +301,9 @@ pub struct CostGrid {
 ///
 /// `cost` is row-major, north row first, and must have exactly `rows * cols` cells; `rows` and
 /// `cols` must be positive. `sy` and `sx` are row (north-south) and column (west-east) cell sizes
-/// in any length unit and must be finite and positive. Zero, negative and finite costs at or below
-/// a thousandth of the lowest positive finite cost are raised to that floor (1e-3 when there is no
-/// positive finite cost). NaN, +infinity and -infinity become ten times the highest positive
-/// finite cost (10 when there is none), clamped to 1..1e12. Every effective cost is finally
-/// clamped to 1e-9..1e12.
+/// in any length unit and must be finite and positive. Any cost value is accepted and substituted
+/// as the `costpath` namespace doc describes: NaN, infinite, zero and negative cells are not
+/// barriers.
 ///
 /// Fails with `Error.EmptyGrid`, `Error.Shape`, `Error.BadRowSize`, or `Error.BadColSize` on
 /// invalid dimensions or cell sizes.
@@ -318,7 +333,12 @@ pub fn CostGrid.build(cost: [f64], rows: u64, cols: u64, sy: f64, sx: f64) -> Co
 }
 
 /// Computes a least-cost path from `start` to `end` on a prepared `CostGrid`, writing flat indices
-/// (start first) into `path` and returning the path length, or 0 when `end` is unreachable.
+/// (start first) into `path` and returning the path length.
+///
+/// Every cell can be crossed (see the cost substitution in the `costpath` namespace doc), so a
+/// path always exists between valid endpoints. The call returns 0, leaving `path` unwritten, only
+/// when the summed cost of every route overflows `f64`, which takes astronomically large cell
+/// sizes.
 ///
 /// `start` and `end` are flat indices (`r * cols + c`). Moving between 8-connected neighbours
 /// costs `0.5 * (cost[u] + cost[v]) * step`, where `step` is `sy`, `sx` or `hypot(sy, sx)` in the
@@ -328,7 +348,7 @@ pub fn CostGrid.build(cost: [f64], rows: u64, cols: u64, sy: f64, sx: f64) -> Co
 ///
 /// If `start_cost` is `.Some(c)`, the start cell's effective cost is temporarily replaced with `c`
 /// sanitized using this grid's floor and penalty (clamped to 1e-9..1e12, including NaN/Inf and
-/// non-positive handling) and restored before returning — even on error or unreachable results —
+/// non-positive handling) and restored before returning — even on error or a 0 result —
 /// so subsequent queries see the original grid. When `start == end`, `start_cost` has no effect
 /// and the call writes `[start]` and returns 1 (failing with `PathTooShort` if `path` is empty).
 ///
@@ -384,10 +404,14 @@ pub fn CostGrid.route(mut g: CostGrid, start: u64, end: u64, start_cost: Option<
     write_path(g.cells, start, end, mut path)?
 }
 
-/// skimage MCP_Geometric(cost, sampling) from start to end: writes the path (start first) as flat
-/// indices into `path` and returns its length, or 0 when `end` is unreachable. A successful 0 and
-/// a failure are distinct: invalid input fails with `Error` (catch it with `try`/`catch` or `?`),
-/// while 0 is only returned when the search cannot reach `end`. `start == end` returns 1.
+/// skimage MCP_Geometric(cost, sampling) from start to end on the substituted cost grid (see the
+/// `costpath` namespace doc): writes the path (start first) as flat indices into `path` and returns
+/// its length. `start == end` returns 1.
+///
+/// +infinity and negative cells are not barriers as they are in scikit-image, so a path always
+/// exists between valid endpoints. Invalid input fails with `Error` (catch it with `try`/`catch`
+/// or `?`). A successful 0 is returned only when the summed cost of every route overflows `f64`,
+/// which takes astronomically large cell sizes.
 ///
 /// `cost` is row-major, north row first, and must have exactly `rows * cols` cells; `rows` and
 /// `cols` must be positive. `sy` and `sx` are the row (north-south) and column (west-east) cell
@@ -402,11 +426,7 @@ pub fn CostGrid.route(mut g: CostGrid, start: u64, end: u64, start_cost: Option<
 /// follow the heap-pop and row-major neighbour-scan order rather than a geometric or
 /// lexicographic tie-break. No particular tied route is guaranteed.
 ///
-/// Zero, negative and finite costs at or below a thousandth of the lowest positive finite cost
-/// are raised to that floor (1e-3 when there is no positive finite cost). NaN, +infinity and
-/// -infinity become ten times the highest positive finite cost (10 when there is none), clamped
-/// to 1..1e12. Every effective cost is finally clamped to 1e-9..1e12. `path` is not written
-/// on failure; if `path` is shorter than the path length, the call fails rather than truncating.
+/// `path` is not written on failure; if `path` is shorter than the path length, the call fails rather than truncating.
 pub fn least_cost(cost: [f64], rows: u64, cols: u64, sy: f64, sx: f64, start: u64, end: u64, mut path: [u32]) -> u32 fails { Error } {
     let n = validate_grid(cost, rows, cols, sy, sx)?
     validate_endpoints(start, end, n)?

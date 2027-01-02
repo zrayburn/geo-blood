@@ -1,4 +1,10 @@
 /// WebAssembly exports for all packages. Every export takes pointer/length pairs and returns a code.
+///
+/// An output slice must not overlap any other slice passed to the same call, so no call may work in
+/// place. The compiler's entry wrapper refuses such a call before the kernel runs: the WebAssembly
+/// build traps (`unreachable`), and the native C library returns 0 and records the trap
+/// (`blood_last_trap_code()` is nonzero). 0 is also the success code of most exports, so native
+/// callers must keep their buffers separate or check the trap code.
 namespace wasm
 
 @export("geo_edt")
@@ -60,10 +66,26 @@ pub fn x_label_sum(labels: [i32], values: [f64], rows: u32, cols: u32, count: u3
     }
 }
 
+/// `size_y` by `size_x` box mean with the nearest border, stored through `f32` after each pass
+/// (about 7 significant digits, like SciPy on `float32`; use `geo_uniform_f64` for double
+/// precision). Returns 0 on success and 1 for bad shapes, lengths or filter sizes.
 @export("geo_uniform")
 pub fn x_uniform(z: [f64], rows: u32, cols: u32, size_y: u32, size_x: u32, mut out: [f64]) -> u32 {
     try {
         raster.uniform_filter(z, rows.to_u64(), cols.to_u64(), size_y.to_u64(), size_x.to_u64(), mut out)?
+        0u32
+    } catch {
+        raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => 1u32
+    }
+}
+
+/// `geo_uniform` in double precision, with no rounding through `f32` (SciPy `uniform_filter` on
+/// `float64` with `mode="nearest"`). Returns 0 on success and 1 for bad shapes, lengths or filter
+/// sizes.
+@export("geo_uniform_f64")
+pub fn x_uniform_f64(z: [f64], rows: u32, cols: u32, size_y: u32, size_x: u32, mut out: [f64]) -> u32 {
+    try {
+        raster.uniform_filter_f64(z, rows.to_u64(), cols.to_u64(), size_y.to_u64(), size_x.to_u64(), mut out)?
         0u32
     } catch {
         raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.FilterTooLarge | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => 1u32
@@ -104,8 +126,10 @@ pub fn x_percentiles(values: [f64], qs: [f64], mut out: [f64]) -> u32 {
     }
 }
 
-/// `geo_path` returns 0 when unreachable, the positive path length when reachable, and `raster.NONE`
-/// for invalid input (bad shape, indices, cell sizes or a short path buffer).
+/// `geo_path` returns the positive path length, or `raster.NONE` for invalid input (bad shape,
+/// indices, cell sizes or a short path buffer). No cell is a barrier: +inf, NaN, zero and negative
+/// costs are substituted as `costpath` documents, so a path always exists between valid endpoints.
+/// 0 is returned only when the summed cost overflows `f64` (astronomically large cell sizes).
 @export("geo_path")
 pub fn x_path(cost: [f64], rows: u32, cols: u32, sy: f64, sx: f64, start: u32, end: u32, mut path: [u32]) -> u32 {
     try {
@@ -117,16 +141,17 @@ pub fn x_path(cost: [f64], rows: u32, cols: u32, sy: f64, sx: f64, start: u32, e
 
 /// Batch least-cost paths over one cost grid: validates and sanitizes `cost` once via
 /// `costpath.CostGrid.build`, then routes each `(starts[i], ends[i])` pair sequentially into
-/// `paths`, writing its starting offset to `path_starts[i]` and its cell count to `path_lens[i]`
-/// (0 when unreachable).
+/// `paths`, writing its starting offset to `path_starts[i]` and its cell count to `path_lens[i]`.
+/// As in `geo_path`, no cell is a barrier (costs are substituted as `costpath` documents), and a
+/// count is 0 only when that route's summed cost overflows `f64`.
 ///
 /// `starts` and `ends` must have the same length `k`, and `path_starts` and `path_lens` must have
 /// at least `k` entries. `start_costs` is either empty (no overrides) or length `k`, where `NaN`
 /// means no override and any non-NaN value (including `+inf`) temporarily overrides `starts[i]`'s
 /// cost for that route only (sanitized with the grid's floor/penalty and restored afterwards).
 ///
-/// Returns the total number of cells written to `paths` (0 when `k == 0` or every route is
-/// unreachable) on success, and `0xffff_ffff` on any invalid batch lengths or `costpath.Error`
+/// Returns the total number of cells written to `paths` (0 when `k == 0` or every route
+/// overflows) on success, and `0xffff_ffff` on any invalid batch lengths or `costpath.Error`
 /// (including `PathTooShort` when `paths` runs out of space).
 @export("geo_path_batch")
 pub fn x_path_batch(
@@ -197,6 +222,8 @@ fn tiff_code(e: geotiff.BadTiff) -> u32 {
         geotiff.BadTiff.BadByteCountTable => 13,
         geotiff.BadTiff.BadWindow => 14,
         geotiff.BadTiff.BadTileBytes => 15,
+        geotiff.BadTiff.UnsupportedFormat => 18,
+        geotiff.BadTiff.UnsupportedSamples => 19,
     }
 }
 
@@ -211,8 +238,8 @@ fn position_code(p: geotiff.Position) -> f64 {
 /// Opens a TIFF from a prefix. Returns 0 and fills info with width, height, bits, west, north,
 /// scale_x, scale_y when ready; if info has at least 8 entries, info[7] receives the placement
 /// state (0 missing, 1 north-up, 2 rotated/sheared/non-north-up). Returns 16 and sets info[0] to
-/// the bytes needed when more input is required; otherwise a BadTiff code. Returns 17 if info has
-/// fewer than 7 entries.
+/// the bytes needed when more input is required; otherwise a BadTiff code (18 unsupported
+/// SampleFormat, 19 more than one sample per pixel). Returns 17 if info has fewer than 7 entries.
 @export("geo_tiff_open_prefix")
 pub fn x_tiff_open_prefix(d: [u8], mut info: [f64]) -> u32 {
     if info.len() < 7 { return 17 }
@@ -292,7 +319,7 @@ pub fn x_tiff_decode_tile(
 /// their meanings (west/north/scales are 0 unless placement is north-up), and an 8th entry, when
 /// info has at least 8 entries, receives the placement state (0 missing, 1 north-up, 2
 /// rotated/sheared/non-north-up). Returns 0 on success, 17 if info has fewer than 7 entries, or a
-/// BadTiff code.
+/// BadTiff code (18 unsupported SampleFormat, 19 more than one sample per pixel).
 @export("geo_tiff_info")
 pub fn x_tiff_info(d: [u8], mut info: [f64]) -> u32 {
     if info.len() < 7 { return 17 }
@@ -305,6 +332,9 @@ pub fn x_tiff_info(d: [u8], mut info: [f64]) -> u32 {
     } catch { e => tiff_code(e) }
 }
 
+/// Reads the whole image into out (width * height values, row-major, north row first), filling
+/// sparse tiles with nodata. Returns 0 on success or a BadTiff code (18 unsupported SampleFormat,
+/// 19 more than one sample per pixel).
 @export("geo_tiff_read")
 pub fn x_tiff_read(d: [u8], nodata: f32, mut out: [f32]) -> u32 {
     try { let t = geotiff.Tiff.open(d)?; t.read(d, nodata, mut out)?; 0u32 } catch { e => tiff_code(e) }
@@ -971,6 +1001,7 @@ pub fn root(flag: u32) -> u32 {
         let _ = x_label_regions(s, 1, 1, 1, mut reg5)
         let _ = x_label_sum(s, z, 1, 1, 1, mut o)
         let _ = x_uniform(z, 1, 1, 1, 1, mut o)
+        let _ = x_uniform_f64(z, 1, 1, 1, 1, mut o)
         let _ = x_gaussian(z, 1, 1, 1.0, 1.0, 0, mut o)
         let _ = x_bilinear(z, 1, 1, 0.0, 0.0, mut o)
         let _ = x_percentiles(z, z, mut o)

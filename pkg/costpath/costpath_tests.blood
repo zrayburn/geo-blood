@@ -546,3 +546,59 @@ test "CostGrid.route returns 0 when edge costs overflow to infinity and restores
     let n2 = g.route(0, 1, .None, mut path)?
     assert n2 == 0
 }
+
+test "infinite and NaN cells are not barriers" {
+    let specials: [f64; 3] = [std.f64.INFINITY, -std.f64.INFINITY, std.f64.NAN]
+    for i in 0..3 {
+        let x = specials[i]
+        let cost: Vec<f64> = [1.0f64, x, 1.0, 1.0, x, 1.0, 1.0, x, 1.0]
+        let path: Vec<u32> = Vec.filled(9, 99u32)
+        let n = costpath.least_cost(cost, 3, 3, 1.0, 1.0, 3, 5, mut path)?
+        assert n == 3
+        assert path[0] == 3 && path[1] == 4 && path[2] == 5
+    }
+}
+
+test "an all-infinite grid still routes" {
+    let cost: Vec<f64> = Vec.filled(9, std.f64.INFINITY)
+    let path: Vec<u32> = Vec.filled(9, 99u32)
+    let n = costpath.least_cost(cost, 3, 3, 1.0, 1.0, 0, 8, mut path)?
+    assert n == 3
+    assert path[0] == 0 && path[1] == 4 && path[2] == 8
+}
+
+test "a negative cell is nearly free, not a barrier" {
+    // Row 0 is negative: the route detours through it rather than going straight along row 1.
+    let cost: Vec<f64> = [1.0f64, -5.0, -5.0, -5.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+    let path: Vec<u32> = Vec.filled(10, 99u32)
+    let n = costpath.least_cost(cost, 2, 5, 1.0, 1.0, 5, 9, mut path)?
+    assert n == 5
+    assert path[0] == 5 && path[1] == 1 && path[2] == 2 && path[3] == 3 && path[4] == 9
+}
+
+test "an infinite wall is crossed once the way round costs more than the penalty" {
+    // Column 1 is infinite except in the last row. Crossing costs 11; going round costs about
+    // 10.83 for a wall of 5 cells and 12.83 for a wall of 6.
+    for wall in 5..7 {
+        let rows: u64 = wall + 1
+        let cost: Vec<f64> = Vec.filled(rows * 3, 1.0f64)
+        for r in 0..wall { cost[r * 3 + 1] = std.f64.INFINITY }
+        let path: Vec<u32> = Vec.filled(rows * 3, 99u32)
+        let n = costpath.least_cost(cost, rows, 3, 1.0, 1.0, 0, 2, mut path)?
+        if wall == 5 {
+            assert n > 3
+            for i in 0..n.to_u64() { assert cost[path[i].to_u64()] == 1.0 }
+        } else {
+            assert n == 3 && path[1] == 1
+        }
+    }
+}
+
+test "costs below 1e-9 are clamped together" {
+    // Row 0 is cheaper than the rest by 800 times, but every cell clamps to 1e-9.
+    let cost: Vec<f64> = [1.0e-12f64, 1.0e-12, 1.0e-12, 8.0e-10, 8.0e-10, 8.0e-10]
+    let path: Vec<u32> = Vec.filled(6, 99u32)
+    let n = costpath.least_cost(cost, 2, 3, 1.0, 1.0, 3, 5, mut path)?
+    assert n == 3
+    assert path[0] == 3 && path[1] == 4 && path[2] == 5
+}

@@ -1,4 +1,5 @@
 /// Reads classic (not Big) TIFF from bytes: uncompressed, single band, tiled or stripped, with GeoTIFF placement.
+/// Samples are 8 or 16 bit integers (unsigned or signed) or 32 bit IEEE floats.
 namespace geotiff
 
 /// Why a byte stream could not be read as a supported GeoTIFF.
@@ -10,7 +11,9 @@ pub enum BadTiff {
     NotTiff,
     /// Header magic is not 42 (classic TIFF).
     BadMagic,
-    /// First IFD offset or its entry table lies outside the file.
+    /// First IFD offset or its entry table lies outside the file, or ImageWidth, ImageLength,
+    /// BitsPerSample, Compression, SamplesPerPixel, RowsPerStrip, TileWidth, TileLength or
+    /// SampleFormat is not a single SHORT or LONG value.
     BadIfd,
     /// Out-of-line GeoTIFF tag values lie outside the file.
     BadTagData,
@@ -36,6 +39,11 @@ pub enum BadTiff {
     BadWindow,
     /// Fetched tile or strip bytes are not the length listed for the tile.
     BadTileBytes,
+    /// SampleFormat (1 when absent) does not match the bit depth: 8 and 16 bit samples must be
+    /// unsigned (1) or signed (2) integers, 32 bit samples must be IEEE floats (3).
+    UnsupportedFormat,
+    /// SamplesPerPixel is not 1, or BitsPerSample or SampleFormat does not hold exactly one value.
+    UnsupportedSamples,
 }
 
 /// Whether a file carries a usable north-up GeoTIFF placement.
@@ -59,6 +67,9 @@ pub enum Position {
 
 /// Minimal uncompressed, tiled/stripped, single-band GeoTIFF reader for the four services the
 /// engine talks to. Anything else is refused with a `BadTiff` case instead of guessed at.
+///
+/// Samples are unsigned or two's complement 8 or 16 bit integers, or 32 bit IEEE floats, one per
+/// pixel. SampleFormat and SamplesPerPixel default to 1 when absent.
 ///
 /// GeoTIFF placement is read from ModelTransformation (34264), which wins when both forms are
 /// present, or else from ModelPixelScale (33550) together with ModelTiepoint (33922). Placement
@@ -244,6 +255,7 @@ priv fn scan(d: [u8]) -> Scan fails { BadTiff } {
     }
     let need: u64 = 0
     let first_bad: BadTiff = .TooShort
+    let samples: u64 = 1
     let has_matrix = false
     let matrix_at: u64 = 0
     let has_scale = false
@@ -260,12 +272,19 @@ priv fn scan(d: [u8]) -> Scan fails { BadTiff } {
         let kind = u16_at(d, add(e, 2, .BadIfd)?, big, .BadIfd)?
         let count = u32_at(d, add(e, 4, .BadIfd)?, big, .BadIfd)?
         let value_at = add(e, 8, .BadIfd)?
+        let scalar = tag == 256 || tag == 257 || tag == 258 || tag == 259 || tag == 277 || tag == 278 || tag == 322 || tag == 323 || tag == 339
+        if scalar {
+            // Several values are one per sample; the value field then holds them or their offset.
+            if count != 1 && (tag == 258 || tag == 339) { fail .UnsupportedSamples }
+            if count != 1 || (kind != 3 && kind != 4) { fail .BadIfd }
+        }
         let short = if kind == 3 { u16_at(d, value_at, big, .BadIfd)? } else { u32_at(d, value_at, big, .BadIfd)? }
         let long = u32_at(d, value_at, big, .BadIfd)?
         if tag == 256 { t.width = short }
         if tag == 257 { t.height = short }
         if tag == 258 { t.bits = short }
         if tag == 259 { t.compression = short }
+        if tag == 277 { samples = short }
         if tag == 322 { t.tile_w = short }
         if tag == 323 || tag == 278 { t.tile_h = short }
         if tag == 339 { t.format = short }
@@ -323,7 +342,10 @@ priv fn scan(d: [u8]) -> Scan fails { BadTiff } {
         }
     }
     if t.compression != 1 { fail .UnsupportedCompression }
+    if samples != 1 { fail .UnsupportedSamples }
     if t.bits != 8 && t.bits != 16 && t.bits != 32 { fail .UnsupportedBits }
+    let format_ok = if t.bits == 32 { t.format == 3 } else { t.format == 1 || t.format == 2 }
+    if !format_ok { fail .UnsupportedFormat }
     if need != 0 { return .More { bytes: need, why: first_bad } }
     if has_matrix {
         apply_matrix(mut t, d, matrix_at, big)?
@@ -449,7 +471,7 @@ pub fn Tiff.window_tiles(t: Tiff, d: [u8], row: u64, col: u64, rows: u64, cols: 
 }
 
 /// Decodes one tile or strip into a window's row-major f32 buffer (north row first; u8 palette
-/// indices, u16/i16 codes and f32 elevations all fit exactly), writing only cells that fall
+/// indices, i8, u16/i16 codes and f32 elevations all fit exactly), writing only cells that fall
 /// inside the window. `data` must be exactly the tile's listed length (empty for a sparse tile);
 /// sparse cells are filled with `nodata`. Tiles may be decoded in any order. Fails with
 /// `BadWindow`, `OutputSize`, `BadTileBytes` or `BadTile` for bad input.
@@ -532,7 +554,14 @@ priv fn decode_tile_body(
             let src = add(src_row, src_x, .BadTile)?
             let dst_row = mul(y - row, cols, .BadTile)?
             let dst = add(dst_row, dst_x, .BadTile)?
-            for x in 0..count { out[dst + x] = data[src + x].to_f32() }
+            if signed {
+                for x in 0..count {
+                    let v = data[src + x].to_f32()
+                    out[dst + x] = if v >= 128.0 { v - 256.0 } else { v }
+                }
+            } else {
+                for x in 0..count { out[dst + x] = data[src + x].to_f32() }
+            }
         }
     } else if bpp == 2 {
         if t.big {
@@ -574,7 +603,7 @@ priv fn decode_tile_body(
     }
 }
 
-/// Decodes into row-major f32 (u8 palette indices, u16/i16 codes and f32 elevations all fit exactly).
+/// Decodes into row-major f32 (u8 palette indices, i8, u16/i16 codes and f32 elevations all fit exactly).
 /// A sparse tile or strip (offset 0 and byte count 0) is the format's "all NoData" and is filled
 /// with `nodata`; any other offset/count mismatch or out-of-file segment fails with `BadTiff`.
 pub fn Tiff.read(t: Tiff, d: [u8], nodata: f32, mut out: [f32]) fails { BadTiff } {

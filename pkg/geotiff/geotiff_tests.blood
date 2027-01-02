@@ -1158,3 +1158,153 @@ test "non-DOUBLE placement tags count as missing and do not extend open_prefix i
         }
     }
 }
+
+/// A one-directory TIFF from `[tag, field type, count, value]` entries. A value of `PIXELS` is
+/// replaced by the file offset of `pixels`, which follow the directory.
+priv fn entry_tiff(big: bool, entries: [[u32; 4]], pixels: [u8]) -> Vec<u8> {
+    let pixel_at: u32 = 14 + entries.len().to_u32() * 12
+    let v: Vec<u8> = []
+    if big {
+        v.push(77u8)
+        v.push(77u8)
+    } else {
+        v.push(73u8)
+        v.push(73u8)
+    }
+    put16e(mut v, 42, big)
+    put32e(mut v, 8, big)
+    put16e(mut v, entries.len().to_u32(), big)
+    for e in entries {
+        let value = if e[3] == PIXELS { pixel_at } else { e[3] }
+        put_entry(mut v, e[0], e[1], e[2], value, big)
+    }
+    put32e(mut v, 0, big)
+    for b in pixels { v.push(b) }
+    v
+}
+
+const PIXELS: u32 = 0xffff_ffff
+
+/// Entries of a 4x1 one-strip file with `bits` per sample. A `format` of 0 leaves the
+/// SampleFormat tag out.
+priv fn strip_entries(bits: u32, format: u32) -> Vec<[u32; 4]> {
+    let v: Vec<[u32; 4]> = [
+        [256u32, 4, 1, 4],
+        [257u32, 4, 1, 1],
+        [258u32, 3, 1, bits],
+        [259u32, 3, 1, 1],
+        [273u32, 4, 1, PIXELS],
+        [277u32, 3, 1, 1],
+        [278u32, 4, 1, 1],
+        [279u32, 4, 1, bits / 2],
+    ]
+    if format != 0 { v.push([339u32, 3, 1, format]) }
+    v
+}
+
+/// The error of the full open, after checking that `open_prefix` reports the same one for both the
+/// whole file and the prefix that stops where the pixels start.
+priv fn rejection(file: [u8], directory_end: u64) -> Option<geotiff.BadTiff> {
+    let full = open_error(file)
+    for n in [directory_end, file.len()] {
+        let prefix: Option<geotiff.BadTiff> = match try { geotiff.Tiff.open_prefix(file[0..n])? } {
+            .Ok(_) => .None,
+            .Err(e) => .Some(e),
+        }
+        assert prefix == full
+    }
+    full
+}
+
+priv fn entries_error(big: bool, entries: [[u32; 4]]) -> Option<geotiff.BadTiff> {
+    let pixels: [u8; 16] = [0u8; 16]
+    rejection(entry_tiff(big, entries, pixels), 14 + entries.len() * 12)
+}
+
+test "signed 8-bit samples decode as two's complement" {
+    let pixels: [u8; 4] = [255u8, 128, 5, 127]
+    let want: [f32; 4] = [-1.0f32, -128.0, 5.0, 127.0]
+    for big in [false, true] {
+        let f = entry_tiff(big, strip_entries(8, 2), pixels)
+        let t = geotiff.Tiff.open(f)?
+        let out: Vec<f32> = Vec.filled(4, 0.0f32)
+        t.read(f, 0.0, mut out)?
+        assert out == want
+        check_truncations(f)
+    }
+}
+
+test "only 8 and 16 bit integers and 32 bit floats are accepted" {
+    for big in [false, true] {
+        for bits in [8u32, 16, 32] {
+            // 0 stands for an absent SampleFormat tag, which means 1.
+            for format in 0u32..7 {
+                let ok = if bits == 32 { format == 3 } else { format <= 2 }
+                let got = entries_error(big, strip_entries(bits, format))
+                if ok {
+                    assert got == .None
+                } else {
+                    assert got == .Some(geotiff.BadTiff.UnsupportedFormat)
+                }
+            }
+        }
+    }
+}
+
+test "files with more than one sample per pixel are UnsupportedSamples" {
+    let want: Option<geotiff.BadTiff> = .Some(geotiff.BadTiff.UnsupportedSamples)
+    for big in [false, true] {
+        // SamplesPerPixel 2, contiguous then planar (PlanarConfiguration 284).
+        for planar in [1u32, 2] {
+            let two = strip_entries(8, 1)
+            two[5] = [277u32, 3, 1, 2]
+            two.push([284u32, 3, 1, planar])
+            assert entries_error(big, two) == want
+        }
+        // One BitsPerSample or SampleFormat value per sample. The value field of the out-of-line
+        // array holds its offset, here 8 or 0x80000, which must not be read as the value.
+        for offset in [8u32, 0x80000] {
+            let bits = strip_entries(8, 1)
+            bits[2] = [258u32, 4, 3, offset]
+            assert entries_error(big, bits) == want
+            let format = strip_entries(8, 1)
+            format[8] = [339u32, 4, 3, offset]
+            assert entries_error(big, format) == want
+        }
+    }
+}
+
+test "scalar tags must be a single SHORT or LONG" {
+    for big in [false, true] {
+        let tiled: Vec<[u32; 4]> = [
+            [256u32, 4, 1, 4],
+            [257u32, 4, 1, 1],
+            [258u32, 3, 1, 8],
+            [259u32, 3, 1, 1],
+            [277u32, 3, 1, 1],
+            [278u32, 3, 1, 1],
+            [322u32, 3, 1, 4],
+            [323u32, 3, 1, 1],
+            [324u32, 4, 1, PIXELS],
+            [325u32, 4, 1, 4],
+            [339u32, 3, 1, 1],
+        ]
+        assert entries_error(big, tiled) == .None
+        for i in 0..tiled.len() {
+            let tag = tiled[i][0]
+            if tag == 324 || tag == 325 { continue }
+            let original = tiled[i]
+            // BYTE, ASCII, SSHORT, DOUBLE and an unknown type.
+            for kind in [1u32, 2, 8, 12, 16] {
+                tiled[i] = [tag, kind, 1, original[3]]
+                assert entries_error(big, tiled) == .Some(geotiff.BadTiff.BadIfd)
+            }
+            for count in [0u32, 2] {
+                tiled[i] = [tag, original[1], count, original[3]]
+                let want = if tag == 258 || tag == 339 { geotiff.BadTiff.UnsupportedSamples } else { geotiff.BadTiff.BadIfd }
+                assert entries_error(big, tiled) == .Some(want)
+            }
+            tiled[i] = original
+        }
+    }
+}

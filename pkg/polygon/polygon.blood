@@ -1765,9 +1765,15 @@ priv struct SegmentProbe {
     max_x: f64,
     min_y: f64,
     max_y: f64,
+    near: f64,
 }
 
-/// Adds crossings and exact-collinear overlap ends between a segment and run `r`'s edges.
+// Rounding allowance, in ulps of the largest coordinate magnitudes, for a vertex lying on a
+// segment's line in `scan_run_for_segment`.
+priv const NEAR_ULPS: f64 = 4.0
+
+/// Adds crossings, near-segment vertices and collinear overlap ends between a segment and run
+/// `r`'s edges.
 @inline(always)
 priv fn scan_run_for_segment(p: Polygons, r: u64, seg: SegmentProbe, mut scratch: CoverScratch) {
     if p.run_max_x[r] < seg.min_x || p.run_min_x[r] > seg.max_x ||
@@ -1801,43 +1807,40 @@ priv fn scan_run_for_segment(p: Polygons, r: u64, seg: SegmentProbe, mut scratch
             }
             continue
         }
-        if o1 == 0 || o2 == 0 {
-            if o1 == 0 {
-                let t0 = ((cx - ax) * dx + (cy - ay) * dy) / len2
-                if t0 > 0.0 && t0 < 1.0 { scratch.ts.push(t0) }
-            }
-            if o2 == 0 {
-                let t1 = ((ex - ax) * dx + (ey - ay) * dy) / len2
-                if t1 > 0.0 && t1 < 1.0 { scratch.ts.push(t1) }
-            }
-            continue
-        } else if (o1 > 0) == (o2 > 0) {
-            // The whole piece can lie along a near-collinear edge, where both interior samples
-            // still round onto the border; split at edge endpoints.
-            let (s0, s1) = (
-                dx * (cy - ay) - dy * (cx - ax),
-                dx * (ey - ay) - dy * (ex - ax),
-            )
+        // A vertex within rounding of the segment's line gets a cut even when it is not exactly
+        // on it, so no piece straddles it: the two samples of such a piece would stand for parts
+        // of the line on both sides of the vertex. `s0` and `s1` are the vertex offsets from the
+        // line times the segment length; `seg.near` bounds how far rounding the coordinates
+        // themselves moves them, which depends on coordinate magnitude, not on the extent.
+        let s0 = dx * (cy - ay) - dy * (cx - ax)
+        let s1 = dx * (ey - ay) - dy * (ex - ax)
+        let (near0, near1) = (s0.abs() <= seg.near, s1.abs() <= seg.near)
+        // The common case, tested first for speed: clear of the line and strictly to one side.
+        if !near0 && !near1 && o1 != 0 && o1 == o2 { continue }
+        if near0 || near1 {
+            let t0 = ((cx - ax) * dx + (cy - ay) * dy) / len2
+            let t1 = ((ex - ax) * dx + (ey - ay) * dy) / len2
+            if near0 && t0 > 0.0 && t0 < 1.0 { scratch.ts.push(t0) }
+            if near1 && t1 > 0.0 && t1 < 1.0 { scratch.ts.push(t1) }
+            // An edge with both ends that close runs along the segment when the exact line
+            // touches or crosses it, so it covers their overlap. One lying strictly to a side is
+            // never met: it covers only when its offsets vanish in the subtractions themselves.
             let tol = std.f64.EPSILON
-            let near0 = s0.abs() <= tol * (dx.abs() * (cy - ay).abs() + dy.abs() * (cx - ax).abs())
-            let near1 = s1.abs() <= tol * (dx.abs() * (ey - ay).abs() + dy.abs() * (ex - ax).abs())
-            if near0 || near1 {
-                let t0 = ((cx - ax) * dx + (cy - ay) * dy) / len2
-                let t1 = ((ex - ax) * dx + (ey - ay) * dy) / len2
-                if near0 && t0 > 0.0 && t0 < 1.0 { scratch.ts.push(t0) }
-                if near1 && t1 > 0.0 && t1 < 1.0 { scratch.ts.push(t1) }
-                if near0 && near1 {
-                    let (lo, hi) = if t0 < t1 { (t0, t1) } else { (t1, t0) }
-                    let clo = if lo < 0.0 { 0.0 } else if lo > 1.0 { 1.0 } else { lo }
-                    let chi = if hi < 0.0 { 0.0 } else if hi > 1.0 { 1.0 } else { hi }
-                    if chi > clo {
-                        scratch.spans.push(clo)
-                        scratch.spans.push(chi)
-                    }
+            let on0 = s0.abs() <= tol * (dx.abs() * (cy - ay).abs() + dy.abs() * (cx - ax).abs())
+            let on1 = s1.abs() <= tol * (dx.abs() * (ey - ay).abs() + dy.abs() * (ex - ax).abs())
+            let meets = o1 == 0 || o2 == 0 || (o1 > 0) != (o2 > 0)
+            if near0 && near1 && (meets || (on0 && on1)) {
+                let (lo, hi) = if t0 < t1 { (t0, t1) } else { (t1, t0) }
+                let clo = if lo < 0.0 { 0.0 } else if lo > 1.0 { 1.0 } else { lo }
+                let chi = if hi < 0.0 { 0.0 } else if hi > 1.0 { 1.0 } else { hi }
+                if chi > clo {
+                    scratch.spans.push(clo)
+                    scratch.spans.push(chi)
                 }
+                continue
             }
-            continue
         }
+        if o1 == 0 || o2 == 0 || (o1 > 0) == (o2 > 0) { continue }
         let o3 = orient_sign(cx, cy, ex, ey, ax, ay)
         let o4 = orient_sign(cx, cy, ex, ey, bx, by)
         if !(o3 == 0 || o4 == 0 || (o3 > 0) != (o4 > 0)) { continue }
@@ -1871,6 +1874,13 @@ priv fn covered_length_core(
         scratch.cands.clear()
         let (sminx, smaxx) = if ax < bx { (ax, bx) } else { (bx, ax) }
         let (sminy, smaxy) = if ay < by { (ay, by) } else { (by, ay) }
+        // A vertex that projects inside the segment and lies this close to it has coordinates no
+        // larger than the segment's, so the segment's magnitudes bound both.
+        let (mag_x, mag_y) = (
+            if ax.abs() > bx.abs() { ax.abs() } else { bx.abs() },
+            if ay.abs() > by.abs() { ay.abs() } else { by.abs() },
+        )
+        let near = NEAR_ULPS * std.f64.EPSILON * (dx.abs() * mag_y + dy.abs() * mag_x)
         let seg = SegmentProbe {
             ax: ax,
             ay: ay,
@@ -1883,6 +1893,7 @@ priv fn covered_length_core(
             max_x: smaxx,
             min_y: sminy,
             max_y: smaxy,
+            near: near,
         }
         let stack: [u64; 64] = [0u64; 64]
         let top: u64 = 1
@@ -1991,9 +2002,11 @@ pub fn Polygons.covered_length_with(
 ///
 /// `line` is flat `[x0, y0, x1, y1, ...]` in caller units; nonzero coordinate magnitudes in the
 /// line or covering polygons must lie between `1e-120` and `1e100`. Segments are cut at edge
-/// crossings and collinear overlap ends; each piece is tested at two interior points with
-/// `locate` (a third point decides if they disagree), with `Inside` or `Edge` covered (borders
-/// count) and overlaps counted once. Returns `(covered,
+/// crossings, collinear overlap ends and vertices within rounding of the segment (a few units in
+/// the last place of its largest coordinates); an edge with both ends that close, which the
+/// segment's line touches or crosses, covers their overlap. Each piece is tested at two interior
+/// points with `locate` (a third point decides if they disagree), with `Inside` or `Edge` covered
+/// (borders count) and overlaps counted once. Returns `(covered,
 /// total)` lengths in caller units, `covered` clamped to `0..=total`; empty, single-point and
 /// zero-length lines return `(0.0, 0.0)`. Odd coordinates fail `BadInput.OddCoordinates`,
 /// non-finite coordinates fail `BadInput.NonFinite`, coordinates above `1e100` fail

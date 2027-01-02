@@ -102,6 +102,35 @@ case("raster", "uniform_filter matches scipy on a float32 smooth trend around 30
     "raster.uniform_filter(z, 32, 32, 9, 9, mut out)?",
     "assert out == want"])
 
+# uniform_filter_f64 against SciPy on float64 input, with its own generator so no other case moves.
+urng = np.random.default_rng(20270101)
+for title, r, c, size, z in [
+    ("an odd window", 5, 6, (3, 5), urng.random((5, 6)) * 200),
+    ("an even window", 6, 5, (4, 2), urng.random((6, 5)) * 200),
+    ("UTM-scale values", 4, 7, (3, 4), 4.4e6 + urng.random((4, 7))),
+    ("a window larger than the grid", 3, 4, (9, 12), urng.normal(size=(3, 4)) * 1000),
+]:
+    smooth = ndimage.uniform_filter(z, size=size, mode="nearest")
+    case("raster", f"uniform_filter_f64 matches scipy on float64, {title}", [
+        f"let z: Vec<f64> = {lit(z, 'f64')}",
+        f"let want: Vec<f64> = {lit(smooth, 'f64')}",
+        f"let out: Vec<f64> = Vec.filled({r * c}, 0.0f64)",
+        f"raster.uniform_filter_f64(z, {r}, {c}, {size[0]}, {size[1]}, mut out)?",
+        "assert out == want"])
+
+# An axis of size 1 is not filtered, so NaN and -0.0 stay in their lines.
+z = np.array([[1.5, 2.25, np.nan, 4.0], [5.0, -0.0, 7.5, 8.0], [9.0, 10.5, 11.0, 12.25]], np.float32)
+for size in [(1, 3), (3, 1)]:
+    smooth = ndimage.uniform_filter(z, size=size, mode="nearest")
+    case("raster", f"uniform_filter matches scipy on float32 with size {size[0]} by {size[1]}, NaN and -0.0", [
+        f"let z: Vec<f64> = {lit(z, 'f64')}",
+        f"let want: Vec<f64> = {lit(smooth, 'f64')}",
+        "let out: Vec<f64> = Vec.filled(12, 0.0f64)",
+        f"raster.uniform_filter(z, 3, 4, {size[0]}, {size[1]}, mut out)?",
+        "for i in 0..want.len() {",
+        "    if want[i].is_nan() { assert out[i].is_nan() } else { assert std.f64.to_bits(out[i]) == std.f64.to_bits(want[i]) }",
+        "}"])
+
 cost = np.round(1 + rng.random((6, 8)) * 9, 3)
 path, _ = None, None
 mcp = MCP_Geometric(cost, sampling=(10.0, 7.0))
@@ -463,6 +492,55 @@ for title, byteorder in [("reads a north-up ModelTransformation as tifffile wrot
 for title, byteorder in [("applies a nonzero tiepoint as tifffile wrote it", "<"),
                          ("applies a nonzero tiepoint in big-endian byte order", ">")]:
     tiepoint_reference_case(title, byteorder, (30.0, 20.0, 0.0), (2.0, 3.0, 0.0, -91.5, 32.5, 0.0))
+
+
+def pixel_reference_case(title, pixels):
+    f = io.BytesIO()
+    tifffile.imwrite(f, pixels, photometric="minisblack", metadata=None, software=False)
+    raw = f.getvalue()
+    with tifffile.TiffFile(io.BytesIO(raw)) as tf:
+        want = tf.pages[0].asarray()
+    case("geotiff", title, [
+        f"let file: Vec<u8> = {lit(np.frombuffer(raw, np.uint8), 'u8')}",
+        f"let want: Vec<f32> = {lit(want.astype(np.float32), 'f32')}",
+        "let t = geotiff.Tiff.open(file)?",
+        f"let out: Vec<f32> = Vec.filled({want.size}, 0.0f32)",
+        "t.read(file, 0.0, mut out)?",
+        "assert out == want",
+        "geotiff.tests.check_truncations(file)",
+        "geotiff.tests.check_byte_flips(file)"])
+
+
+def rejection_reference_case(title, pixels, error, **options):
+    f = io.BytesIO()
+    tifffile.imwrite(f, pixels, photometric="minisblack", metadata=None, software=False, **options)
+    case("geotiff", title, [
+        f"let file: Vec<u8> = {lit(np.frombuffer(f.getvalue(), np.uint8), 'u8')}",
+        "match try { geotiff.Tiff.open(file)? } {",
+        "    .Ok(_) => assert false,",
+        f"    .Err(e) => assert e == geotiff.BadTiff.{error},",
+        "}",
+        "match try { geotiff.Tiff.open_prefix(file)? } {",
+        "    .Ok(_) => assert false,",
+        f"    .Err(e) => assert e == geotiff.BadTiff.{error},",
+        "}"])
+
+
+pixel_reference_case("reads signed 8-bit samples as tifffile wrote them",
+    np.array([[-1, -128, 5], [127, 0, -2]], dtype=np.int8))
+for name, values, dtype in [
+    ("uint32", [[1, 1000000, 4294967295]], np.uint32),
+    ("int32", [[-1, 7, -2147483648]], np.int32),
+    ("float16", [[1.0, -2.5, 0.0]], np.float16),
+]:
+    rejection_reference_case(f"refuses {name} samples as tifffile wrote them",
+        np.array(values, dtype=dtype), "UnsupportedFormat")
+rejection_reference_case("refuses two contiguous samples per pixel as tifffile wrote them",
+    np.array([[[1, 2], [3, 4], [5, 6]]], dtype=np.uint8), "UnsupportedSamples",
+    planarconfig="contig", extrasamples=["unassalpha"])
+rejection_reference_case("refuses two planar samples per pixel as tifffile wrote them",
+    np.array([[[1, 3, 5]], [[2, 4, 6]]], dtype=np.uint8), "UnsupportedSamples",
+    planarconfig="separate", extrasamples=["unassalpha"])
 
 
 def gaussian_record(title, z, r, c, sy, sx, mode, border):
@@ -920,6 +998,13 @@ record_simplify("simplify matches Shapely on repeated and collinear points",
                 [(0.0, 0.0), (0.0, 0.0), (1.0, 1.0), (2.0, 2.0), (2.0, 2.0), (4.0, 4.0)], 0.25)
 record_simplify("simplify matches Shapely when every point repeats",
                 [(3.5, -2.25), (3.5, -2.25), (3.5, -2.25), (3.5, -2.25)], 0.5)
+record_simplify("simplify matches Shapely on exactly collinear points at tolerance 0",
+                [(0.0, 0.0), (0.0, 6.0), (0.0, 42.0), (0.0, 147.0)], 0.0)
+record_simplify("simplify matches Shapely on a point exactly at the tolerance",
+                [(5.0, 2.0), (0.0, 2.0), (1.0, 5.0)], 3.0)
+record_simplify("simplify matches Shapely on an integer lattice line",
+                [(4.0, 4.0), (4.0, 0.0), (4.0, 4.0), (0.0, 5.0), (2.0, 2.0), (3.0, 4.0), (2.0, 3.0), (1.0, 3.0),
+                 (3.0, 5.0), (2.0, 1.0), (3.0, 4.0), (5.0, 1.0), (5.0, 2.0), (4.0, 1.0), (1.0, 3.0)], 2.0)
 
 
 def canonical_mrr(geom):
@@ -1865,6 +1950,68 @@ record_area_coverage(
     "covered_area matches Shapely for a polygon fully outside",
     Polygon([(20.0, 20.0), (25.0, 20.0), (25.0, 25.0), (20.0, 25.0), (20.0, 20.0)]),
     [inside_cover])
+
+
+
+def costpath_substitute(cost):
+    """The cost substitution of the `costpath` namespace doc comment, written from its text."""
+    positive = cost[np.isfinite(cost) & (cost > 0)]
+    lowest, highest = (positive.min(), positive.max()) if positive.size else (None, None)
+    penalty = 10.0 if highest is None else min(max(10.0 * highest, 1.0), 1.0e12)
+    floor = 1.0e-3 if lowest is None else 1.0e-3 * lowest
+    raised = np.where(np.isfinite(cost), np.maximum(cost, floor), penalty)
+    return np.clip(raised, 1.0e-9, 1.0e12)
+
+
+def record_substituted_cost(title, cost, sampling, start, end, raw_reachable):
+    rows, cols = cost.shape
+    first, last = divmod(start, cols), divmod(end, cols)
+    raw, _ = MCP_Geometric(cost, sampling=sampling).find_costs([first], [last])
+    assert np.isfinite(raw[last]) == raw_reachable
+    effective = costpath_substitute(cost)
+    total, _ = MCP_Geometric(effective, sampling=sampling).find_costs([first], [last])
+    sy, sx = sampling
+    case("costpath", title, [
+        f"let cost: Vec<f64> = {lit(cost, 'f64')}",
+        f"let effective: Vec<f64> = {lit(effective, 'f64')}",
+        f"let path: Vec<u32> = Vec.filled({rows * cols}, 0u32)",
+        f"let n = costpath.least_cost(cost, {rows}, {cols}, {sy!r}, {sx!r}, {start}, {end}, mut path)?.to_u64()",
+        f"assert n > 0 && path[0] == {start} && path[n - 1] == {end}",
+        "let total: f64 = 0.0",
+        "for i in 1..n {",
+        "    let a = path[i - 1].to_u64()",
+        "    let b = path[i].to_u64()",
+        f"    let (ar, ac, br, bc) = (a / {cols}, a % {cols}, b / {cols}, b % {cols})",
+        "    assert a != b && ar <= br + 1 && br <= ar + 1 && ac <= bc + 1 && bc <= ac + 1",
+        f"    let step = if ar == br {{ {sx!r} }} else if ac == bc {{ {sy!r} }} else {{ std.f64.hypot({sy!r}, {sx!r}) }}",
+        "    total += 0.5 * (effective[a] + effective[b]) * step",
+        "}",
+        f"assert (total - {float(total[last])!r}).abs() <= {1.0e-9 * max(1.0, float(total[last]))!r}"])
+
+
+# Literal grids and a local generator only, so the shared `rng` is not drawn from.
+# MCP_Geometric on the RAW grid reports the end of this one unreachable: column 2 is all +inf or negative.
+record_substituted_cost(
+    "least_cost crosses a wall of inf and negative cells that stops scikit-image on the raw grid",
+    np.array([[2.0, 3.0, np.inf, 1.0, 4.0],
+              [1.0, 0.0, -5.0, 2.0, 2.0],
+              [5.0, 2.0, np.inf, 0.0, 1.0],
+              [3.0, 1.0, np.inf, 6.0, 2.0]]),
+    (10.0, 7.0), 0, 19, raw_reachable=False)
+record_substituted_cost(
+    "least_cost matches scikit-image on the substituted grid with inf, negative and zero cells",
+    np.array([[1.0, 1.0, np.inf, 1.0, 1.0, 1.0],
+              [1.0, np.inf, np.inf, 1.0, -1.0, 1.0],
+              [1.0, 1.0, 0.0, np.inf, np.inf, 1.0],
+              [4.0, -2.0, 1.0, 1.0, np.inf, 1.0],
+              [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]]),
+    (1.0, 1.0), 0, 5, raw_reachable=True)
+_special_rng = np.random.default_rng(20270101)
+_special = np.round(1.0 + 9.0 * _special_rng.random((7, 8)), 3)
+_special.ravel()[1 + _special_rng.choice(54, 12, replace=False)] = np.repeat([np.inf, -1.0, 0.0], 4)
+record_substituted_cost(
+    "least_cost matches scikit-image on a substituted random grid",
+    _special, (30.0, 20.0), 0, 55, raw_reachable=True)
 
 out = Path(sys.argv[1])
 for pkg, cases in files.items():

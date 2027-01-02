@@ -813,3 +813,216 @@ test "label_regions and label_sum stay linear over thousands of small regions" {
         assert sums[at] == at.to_f64() * 0.25
     }
 }
+
+// The box mean as it was first written, materialising the edge-padded line: the bit-for-bit
+// reference for `uniform_filter`, which reads the same positions through a clamped index.
+@overflow(wrap)
+priv fn padded_box_line(line: [f64], n: u64, size: u64, mut out: [f64]) {
+    let half = size / 2
+    let padded: Vec<f64> = Vec.with_capacity(n + size - 1)
+    for i in 0..n + size - 1 {
+        let at = if i < half { 0 } else if i - half >= n { n - 1 } else { i - half }
+        padded.push(line[at])
+    }
+    let sz: f64 = size.to_f64()
+    let acc: f64 = 0.0
+    for i in 0..size { acc += padded[i] }
+    out[0] = acc / sz
+    for i in 1..n {
+        acc = acc + (padded[i + size - 1] - padded[i - 1])
+        out[i] = acc / sz
+    }
+}
+
+@overflow(wrap)
+priv fn check_uniform(z: [f64], rows: u64, cols: u64, size_y: u64, size_x: u64) fails { raster.BadShape } {
+    let n = rows * cols
+    let want: Vec<f64> = Vec.filled(n, 0.0f64)
+    let big = if rows > cols { rows } else { cols }
+    let line: Vec<f64> = Vec.filled(big, 0.0f64)
+    let res: Vec<f64> = Vec.filled(big, 0.0f64)
+    // An axis of size 1 is not filtered; the values are only rounded to `f32`.
+    for i in 0..n { want[i] = z[i].to_f32().to_f64() }
+    if size_y > 1 {
+        for c in 0..cols {
+            for r in 0..rows { line[r] = z[r * cols + c] }
+            padded_box_line(line, rows, size_y, mut res)
+            for r in 0..rows { want[r * cols + c] = res[r].to_f32().to_f64() }
+        }
+    }
+    if size_x > 1 {
+        for r in 0..rows {
+            let base = r * cols
+            for c in 0..cols { line[c] = want[base + c] }
+            padded_box_line(line, cols, size_x, mut res)
+            for c in 0..cols { want[base + c] = res[c].to_f32().to_f64() }
+        }
+    }
+    let out: Vec<f64> = Vec.filled(n, 0.0f64)
+    raster.uniform_filter(z, rows, cols, size_y, size_x, mut out)?
+    for i in 0..n { assert same_float(out[i], want[i]) }
+}
+
+@overflow(wrap)
+priv fn next_random(x: u64) -> u64 {
+    x * 6364136223846793005 + 1442695040888963407
+}
+
+test "uniform_filter matches the padded-line box mean bit for bit" {
+    let seed: u64 = 12345
+    for case in 0..600 {
+        seed = next_random(seed)
+        let rows = 1 + (seed >> 33) % 9
+        seed = next_random(seed)
+        let cols = 1 + (seed >> 33) % 9
+        seed = next_random(seed)
+        let size_y = 1 + (seed >> 33) % 25
+        seed = next_random(seed)
+        let size_x = 1 + (seed >> 33) % 25
+        let z: Vec<f64> = Vec.with_capacity(rows * cols)
+        for _ in 0..rows * cols {
+            seed = next_random(seed)
+            let v = (seed >> 11).to_f64() / 9007199254740992.0
+            seed = next_random(seed)
+            let kind = (seed >> 33) % 40
+            z.push(if kind == 0 { -0.0 } else if kind == 1 && case % 5 == 0 { std.f64.NAN } else if kind == 2 && case % 5 == 0 { std.f64.INFINITY } else if kind < 12 { v * 1.0e9 } else { v - 0.5 })
+        }
+        check_uniform(z, rows, cols, size_y, size_x)?
+    }
+}
+
+test "uniform_filter takes windows much larger than the grid" {
+    let z: Vec<f64> = [1.5, -2.0, 7.25, 0.1, 1000.0, 3.0, -0.3, 4.0, 9.0, 2.0, 5.5, -8.0]
+    for size in [(1000001u64, 1000001u64), (1000000, 1000000), (1000001, 2), (3, 1000000)] {
+        check_uniform(z, 3, 4, size.0, size.1)?
+        check_uniform(z, 1, 12, size.0, size.1)?
+        check_uniform(z, 12, 1, size.0, size.1)?
+    }
+    // By hand: a window of 1,000,001 centred on cell `i` of a four-cell row holds the first cell
+    // `500001 - i` times, the last `499998 + i` times and the two middle cells once each.
+    let row: Vec<f64> = [1.0, 2.0, 3.0, 5.0]
+    let out: Vec<f64> = Vec.filled(4, 0.0f64)
+    raster.uniform_filter(row, 1, 4, 1, 1000001, mut out)?
+    for i in 0..4 {
+        let first = if i == 0 { 500001u64 } else { 500001 - i }
+        let last = 499998 + i
+        let inner = 1000001 - first - last
+        assert inner == 2
+        let sum = first.to_f64() * 1.0 + last.to_f64() * 5.0 + 5.0
+        assert out[i] == (sum / 1000001.0).to_f32().to_f64()
+    }
+}
+
+test "gaussian_filter caps the kernel radius" {
+    // radius = int(4 * sigma + 0.5): 262144.0 gives exactly the cap, 262144.25 one cell more.
+    assert raster.MAX_GAUSSIAN_RADIUS == 1048576
+    let one: Vec<f64> = [7.5]
+    let out: Vec<f64> = [0.0]
+    raster.gaussian_filter(one, 1, 1, 262144.0, 0.0, raster.Border.Nearest, mut out)?
+    assert (out[0] - 7.5).abs() <= 1e-9
+    for sigmas in [(262144.25f64, 0.0f64), (0.0, 262144.25), (3.0e8, 3.0e8)] {
+        let bad = try {
+            raster.gaussian_filter(one, 1, 1, sigmas.0, sigmas.1, raster.Border.Reflect, mut out)?
+            false
+        } catch {
+            raster.BadShape.FilterTooLarge => true,
+            raster.BadShape.GridOverflow | raster.BadShape.GridTooLarge | raster.BadShape.Length { .. } | raster.BadShape.FilterSizeZero | raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => false,
+        }
+        assert bad
+    }
+}
+
+test "uniform_filter_f64 takes a 2x2 mean with the window one cell back" {
+    let z: Vec<f64> = [1.0, 2.0, 3.0, 4.0, 5.0, 9.0]
+    let want: Vec<f64> = [1.0, 1.5, 2.5, 2.5, 3.0, 4.75]
+    let out: Vec<f64> = Vec.filled(6, 0.0f64)
+    raster.uniform_filter_f64(z, 2, 3, 2, 2, mut out)?
+    assert out == want
+    // A 1 by 1 window copies the grid, even where a running sum would lose the small value.
+    let wide: Vec<f64> = [1.0e20, 1.0, -0.0]
+    let copy: Vec<f64> = Vec.filled(3, 7.0f64)
+    raster.uniform_filter_f64(wide, 1, 3, 1, 1, mut copy)?
+    for i in 0..3 { assert same_float(copy[i], wide[i]) }
+}
+
+test "uniform_filter_f64 keeps double precision where uniform_filter does not" {
+    let z: Vec<f64> = [4400000.000125, 4400000.000375, 4400000.000625]
+    let out: Vec<f64> = Vec.filled(3, 0.0f64)
+    raster.uniform_filter_f64(z, 1, 3, 1, 3, mut out)?
+    assert (out[1] - 4400000.000375).abs() <= 1e-8
+    raster.uniform_filter(z, 1, 3, 1, 3, mut out)?
+    assert out[1] == 4400000.0
+    let big: Vec<f64> = [1.0e39, 1.0e39]
+    let mean: Vec<f64> = Vec.filled(2, 0.0f64)
+    raster.uniform_filter_f64(big, 1, 2, 3, 3, mut mean)?
+    for i in 0..2 { assert (mean[i] - 1.0e39).abs() <= 1.0e24 }
+    raster.uniform_filter(big, 1, 2, 3, 3, mut mean)?
+    assert !mean[0].is_finite()
+}
+
+// 0 for success, otherwise a code that tells the `BadShape` variants and their fields apart.
+priv fn uniform_refusal(z: [f64], rows: u64, cols: u64, size_y: u64, size_x: u64, mut out: [f64], double: bool) -> (u32, u64, u64) {
+    try {
+        if double {
+            raster.uniform_filter_f64(z, rows, cols, size_y, size_x, mut out)?
+        } else {
+            raster.uniform_filter(z, rows, cols, size_y, size_x, mut out)?
+        }
+        (0u32, 0u64, 0u64)
+    } catch {
+        raster.BadShape.GridOverflow => (1u32, 0u64, 0u64),
+        raster.BadShape.GridTooLarge => (2u32, 0u64, 0u64),
+        raster.BadShape.Length { buffer, got, want } => (if buffer == "z" { 3u32 } else { 4u32 }, got, want),
+        raster.BadShape.FilterSizeZero => (5u32, 0u64, 0u64),
+        raster.BadShape.FilterTooLarge => (6u32, 0u64, 0u64),
+        raster.BadShape.SigmaInvalid { .. } | raster.BadShape.PercentileInvalid { .. } | raster.BadShape.EmptyValues | raster.BadShape.LabelOutOfRange { .. } => (7u32, 0u64, 0u64),
+    }
+}
+
+test "uniform_filter_f64 refuses what uniform_filter refuses" {
+    let z: Vec<f64> = [1.0, 2.0]
+    let short: Vec<f64> = [1.0]
+    let out: Vec<f64> = [0.0, 0.0]
+    let long: Vec<f64> = [0.0, 0.0, 0.0]
+    for double in [false, true] {
+        assert uniform_refusal(z, 1, 2, 0, 1, mut out, double).0 == 5
+        assert uniform_refusal(z, 1, 2, 1, 0, mut out, double).0 == 5
+        assert uniform_refusal(z, 1, 2, 4294967296u64, 1, mut out, double).0 == 6
+        assert uniform_refusal(z, 1, 2, 1, std.u64.MAX, mut out, double).0 == 6
+        assert uniform_refusal(z, std.u64.MAX, 2, 1, 1, mut out, double).0 == 1
+        assert uniform_refusal(z, 1, 4294967296u64, 1, 1, mut out, double).0 == 2
+        let bad_z = uniform_refusal(short, 1, 2, 1, 1, mut out, double)
+        assert bad_z.0 == 3 && bad_z.1 == 1 && bad_z.2 == 2
+        let bad_out = uniform_refusal(z, 1, 2, 3, 3, mut long, double)
+        assert bad_out.0 == 4 && bad_out.1 == 3 && bad_out.2 == 2
+    }
+    let none: Vec<f64> = []
+    let empty: Vec<f64> = []
+    for shape in [(0u64, 0u64), (0, 5), (7, 0)] {
+        raster.uniform_filter_f64(none, shape.0, shape.1, 3, 2, mut empty)?
+    }
+}
+
+test "uniform_filter does not filter an axis of size 1" {
+    let nan = std.f64.NAN
+    let inf = std.f64.INFINITY
+    let z: Vec<f64> = [1.0, nan, 7.0, 3.0, 6.0, 9.0, -0.0, -0.0, inf]
+    // Each row filtered alone with size 3: NaN stays in its row, and `0.0 + -0.0` is `0.0`.
+    let want: Vec<f64> = [nan, nan, nan, 4.0, 6.0, 8.0, 0.0, inf, inf]
+    let out: Vec<f64> = Vec.filled(9, 7.0f64)
+    raster.uniform_filter(z, 3, 3, 1, 3, mut out)?
+    for i in 0..9 { assert same_float(out[i], want[i]) }
+    // The transposed grid with `size_x == 1` gives the transposed result.
+    let zt: Vec<f64> = [1.0, 3.0, -0.0, nan, 6.0, -0.0, 7.0, 9.0, inf]
+    let want_t: Vec<f64> = [nan, 4.0, 0.0, nan, 6.0, inf, nan, 8.0, inf]
+    raster.uniform_filter(zt, 3, 3, 3, 1, mut out)?
+    for i in 0..9 { assert same_float(out[i], want_t[i]) }
+}
+
+test "uniform_filter with a 1x1 window rounds the grid through f32" {
+    let z: Vec<f64> = [std.f64.NAN, std.f64.INFINITY, -0.0, 0.1, 1.0e30, 1.0, 1.0e39]
+    let out: Vec<f64> = Vec.filled(7, 7.0f64)
+    raster.uniform_filter(z, 1, 7, 1, 1, mut out)?
+    for i in 0..7 { assert same_float(out[i], z[i].to_f32().to_f64()) }
+    assert out[3] != 0.1 && out[5] == 1.0 && out[6] == std.f64.INFINITY
+}

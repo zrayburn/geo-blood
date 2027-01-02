@@ -83,6 +83,33 @@ test "simplify matches Shapely when every point repeats" {
     for i in 0..want.len() { assert (out[i] - want[i]).abs() <= 1e-12 }
 }
 
+test "simplify matches Shapely on exactly collinear points at tolerance 0" {
+    let line: Vec<f64> = [0.0f64, 0.0, 0.0, 6.0, 0.0, 42.0, 0.0, 147.0]
+    let want: Vec<f64> = [0.0f64, 0.0, 0.0, 147.0]
+    let out: Vec<f64> = Vec.filled(8, 0.0f64)
+    let n = vector.simplify(line, 0.0, mut out)?
+    assert n == 2u64
+    for i in 0..want.len() { assert (out[i] - want[i]).abs() <= 1e-12 }
+}
+
+test "simplify matches Shapely on a point exactly at the tolerance" {
+    let line: Vec<f64> = [5.0f64, 2.0, 0.0, 2.0, 1.0, 5.0]
+    let want: Vec<f64> = [5.0f64, 2.0, 1.0, 5.0]
+    let out: Vec<f64> = Vec.filled(6, 0.0f64)
+    let n = vector.simplify(line, 3.0, mut out)?
+    assert n == 2u64
+    for i in 0..want.len() { assert (out[i] - want[i]).abs() <= 1e-12 }
+}
+
+test "simplify matches Shapely on an integer lattice line" {
+    let line: Vec<f64> = [4.0f64, 4.0, 4.0, 0.0, 4.0, 4.0, 0.0, 5.0, 2.0, 2.0, 3.0, 4.0, 2.0, 3.0, 1.0, 3.0, 3.0, 5.0, 2.0, 1.0, 3.0, 4.0, 5.0, 1.0, 5.0, 2.0, 4.0, 1.0, 1.0, 3.0]
+    let want: Vec<f64> = [4.0f64, 4.0, 4.0, 0.0, 4.0, 4.0, 0.0, 5.0, 2.0, 2.0, 3.0, 5.0, 2.0, 1.0, 3.0, 4.0, 5.0, 1.0, 1.0, 3.0]
+    let out: Vec<f64> = Vec.filled(30, 0.0f64)
+    let n = vector.simplify(line, 2.0, mut out)?
+    assert n == 10u64
+    for i in 0..want.len() { assert (out[i] - want[i]).abs() <= 1e-12 }
+}
+
 test "min_rotated_rect matches Shapely on scattered points" {
     let pts: Vec<f64> = [74.166f64, 99.985, 83.136, 59.877, 9.799, 93.812, 82.217, 26.745, 8.532, 65.14, 45.587, 11.068, 26.435, 4.91, 79.543, 34.177, 84.62, 20.76, 86.248, 75.802, 44.657, 15.261, 33.539, 24.323]
     let want: Vec<f64> = [1.3486128571644604f64, 91.51005557765843, 25.042410179115613, 4.530648815656655, 100.0935978515897, 24.97511602556839, 76.39980052963891, 111.95452278756999]

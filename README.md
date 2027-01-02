@@ -6,7 +6,8 @@ masks, UTM and vector geometry. Pure Blood, no capabilities, no C. They also bui
 **Early.** Blood is pre-alpha, and the interfaces here will change before 1.0. The compiler is pinned to 0.0.26.
 
 **Known problems.** Interfaces will still change before `v0.1.0`; see the
-[issues](https://github.com/zrayburn/geo-blood/issues). Malformed input no longer traps: every package rejects it
+[issues](https://github.com/zrayburn/geo-blood/issues). Malformed input no longer traps, with one exception: calls
+into the `wasm` exports with overlapping buffers (below). Every package rejects malformed input
 with typed errors: `raster` fails with `raster.BadShape` (and accepts empty grids except an empty percentile sample),
 `costpath` with `costpath.Error`, `geotiff` with `geotiff.BadTiff`, `geojson` with `geojson.Error` (plus
 `std.json.Bad` for malformed JSON), `utm` with `utm.BadUtm`, `draw` with `draw.Error`, `morphology` with
@@ -15,11 +16,17 @@ with typed errors: `raster` fails with `raster.BadShape` (and accepts empty grid
 exceptional inputs (such as NaN coordinates in `utm`, `raster` and `morphology`, or `edt` with
 non-finite cell sizes) follow each kernel's doc comment.
 
+**No aliasing.** An output slice passed to a `wasm` export must not overlap any other slice passed to the same call, so
+no call may work in place. The compiler's entry wrapper refuses such a call before the kernel runs: the WebAssembly
+build traps (`unreachable`), and the native C library returns 0 and records the trap (`blood_last_trap_code()` is
+nonzero). 0 is also the success code of most exports, so native callers must keep their buffers separate or check the
+trap code.
+
 | Package | What it does | Checked against |
 | --- | --- | --- |
-| `raster` | Exact Euclidean distance transform with nearest-cell indices, 8-connected labels, per-label sizes/bounds and sums, box mean, Gaussian blur, bilinear sampling, percentiles | SciPy 1.17.1, NumPy 2.4.6 |
-| `costpath` | Least-cost path over a cost grid with metric cell sizes | scikit-image 0.26.0 `MCP_Geometric` |
-| `geotiff` | Reads uncompressed single-band classic TIFF, tiled or stripped, with sparse tiles as NoData | tifffile 2026.3.3 |
+| `raster` | Exact Euclidean distance transform with nearest-cell indices, 8-connected labels, per-label sizes/bounds and sums, box mean (single or double precision), Gaussian blur, bilinear sampling, percentiles | SciPy 1.17.1, NumPy 2.4.6 |
+| `costpath` | Least-cost path over a cost grid with metric cell sizes; no cell is a barrier | scikit-image 0.26.0 `MCP_Geometric` on the substituted grid (see below) |
+| `geotiff` | Reads uncompressed single-band classic TIFF (8/16 bit integer or 32 bit float), tiled or stripped, with sparse tiles as NoData | tifffile 2026.3.3 |
 | `geojson` | Burns (Multi)Polygons into a grid without building a tree | Shapely 2.2.0 |
 | `polygon` | Point-in-polygon location, covered line length and scan-line covered area against polygons with even-odd holes, plus exact orientation | Shapely 2.2.0 |
 | `utm` | WGS84 longitude/latitude to and from UTM metres, plus zone lookup | PROJ through pyproj 3.7.2; zone lookup hand-worked |
@@ -29,6 +36,10 @@ non-finite cell sizes) follow each kernel's doc comment.
 | `outline` | Polygon rings around the nonzero cells of a mask, with holes and islands | Shapely 2.2.0 |
 | `vector` | Nearest line, nearest point of a point set, principal axis and 2x2 eigenvectors, Douglas-Peucker simplification and minimum-area rotated rectangle over coordinate slices | Shapely 2.2.0 (nearest line and rectangle 1e-9, simplify 1e-12), NumPy 2.4.6 (eigh2 and principal_axis 1e-12 relative), SciPy 1.17.1 (`cKDTree` distances) |
 | `wasm` | WebAssembly exports for all of the above | |
+
+`geotiff` decodes one sample per pixel: 8 or 16 bit unsigned or signed integers and 32 bit IEEE floats. Other
+sample types fail with `BadTiff.UnsupportedFormat` and multi-sample files (such as RGB or an alpha band) with
+`BadTiff.UnsupportedSamples`; the `wasm` codes are 18 and 19.
 
 `geotiff.Tiff.position` distinguishes missing placement (`.Missing`), a north-up placement including one at
 `(0, 0)` (`.NorthUp`), and a rotated/sheared/degenerate ModelTransformation (`.NotNorthUp`). Both
@@ -54,10 +65,18 @@ let nearest: Vec<u32> = Vec.filled(6, 0u32)
 raster.edt(mask, 2, 3, 30.0, 20.0, mut dist, mut nearest)?
 ```
 
-`edt`, `label8`, `label_regions`, `label_sum`, `uniform_filter`, `gaussian_filter` and `bilinear` fail with `raster.BadShape` when a buffer's
+`edt`, `label8`, `label_regions`, `label_sum`, `uniform_filter`, `uniform_filter_f64`, `gaussian_filter` and `bilinear` fail with `raster.BadShape` when a buffer's
 length is not `rows * cols` (or `count` for label outputs), `rows * cols` overflows or exceeds `u32.MAX`, or a required size is out of range;
 empty grids with empty buffers return at once. With no zero cell, `edt` writes `+inf` distances and `raster.NONE`
 indices where SciPy 1.17.1 returns distances to an implicit cell at row -1, column 0.
+
+Both box means match `scipy.ndimage.uniform_filter(z, size=(size_y, size_x), mode="nearest")`, and differ in the
+type of `z` they match. `uniform_filter` stores each pass as single precision, although its buffers are `f64`: it
+equals SciPy on a `float32` array, carries about 7 significant digits (a UTM northing near 4.4e6 is only good to
+0.5 m) and overflows beyond the `f32` range. `uniform_filter_f64` equals SciPy on a `float64` array;
+use it for coordinates, large sums and other double-precision data. Their WebAssembly exports are `geo_uniform`
+and `geo_uniform_f64`. Neither filters an axis of size 1, as in SciPy; `uniform_filter` still rounds the values to
+`f32`.
 
 `gaussian_filter` takes an explicit `raster.Border.Reflect` or `raster.Border.Nearest` and matches
 `scipy.ndimage.gaussian_filter` with `mode="reflect"` or `mode="nearest"` at its default `truncate=4.0`,
@@ -66,7 +85,8 @@ takes the border as `0` for reflect or `1` for nearest. `bilinear` matches
 `scipy.ndimage.map_coordinates(..., order=1)` at its default constant mode (`cval=0.0`), and
 `percentile`/`percentiles` match `numpy.percentile(..., method="linear")`. Recorded cases match within `1e-9`
 absolute for Gaussian blur and bilinear sampling, and `1e-12` absolute for percentiles. A sigma at or below
-`1e-15` skips its axis; negative or non-finite sigmas, a percentile `q` outside `0..=100`, and an empty percentile
+`1e-15` skips its axis; a Gaussian radius `int(4 * sigma + 0.5)` above `raster.MAX_GAUSSIAN_RADIUS` (`1 << 20` =
+1,048,576 cells, a sigma of about 262,144), negative or non-finite sigmas, a percentile `q` outside `0..=100`, and an empty percentile
 sample fail with `raster.BadShape`. Any NaN in percentile input returns NaN like `numpy.percentile` (not
 `nanpercentile`), and bilinear uses SciPy's constant border (`0.0` outside the grid or for non-finite
 coordinates, like `cval`; clamping coordinates first gives SciPy's `mode="nearest"`), while NaN or infinite cells
@@ -112,7 +132,7 @@ match opened {
 
 `polygon.Polygons.build(coords, rings, polygons)` checks flat coordinates, ring starts and polygon starts once so repeated queries can ask whether a point is outside, on a polygon edge, or inside a polygon, and how much of a line or polygon lies inside the set. Each polygon's edges are stored in consecutive runs, and detailed polygons group those runs into a small hierarchy of boxes so point and segment queries skip far-away runs in groups; small polygons scan runs directly. Within one polygon rings combine even-odd, so holes subtract; separate polygons combine as a union and may overlap or touch. Inside wins over edge, then the lowest polygon index wins, and a point on a border shared by two polygons is an edge of the lowest such polygon even though it lies inside their union. Unclosed rings close implicitly and edges are decided with the public `polygon.orient` (exact for finite coordinates within its documented magnitude range), which `geojson` also uses.
 
-`Polygons.covered_length(line)` returns `(covered, total)` line lengths in caller units. Each segment is cut at polygon-edge crossings and collinear overlap ends, and each piece is tested at two interior points with `locate` (a third point decides if they disagree); a piece on an edge counts as covered, overlapping cover polygons count once, and `covered` is clamped to `0..=total`. Empty or zero-length lines give `(0, 0)`. `Polygons.covered_area(coords, rings, scan_lines)` returns `(covered, total)` areas for one polygon with even-odd holes by summing equal-height horizontal scan-line slabs at their midpoint y, measuring covered and total widths from plain edge crossings; `Polygons.covered_area_polygon(target, polygon, scan_lines)` measures one polygon from an already-built target index. The error is first-order in the slab height, of order `height * (sum |dx|) / scan_lines`; 256 scan lines are within 1% of the polygon area in the recorded cases. Empty targets give `(0, 0)`. Coverage coordinates must have nonzero magnitudes between `1e-120` and `1e100`, failing with `polygon.BadInput.TooLarge` or `TooSmall`; the area methods also fail on malformed coordinates, rings or `NoScanLines`. Results are only as accurate as moving each input coordinate by a few units in the last place: crossing positions use f64, so near-parallel crossings and sub-ulp slab offsets are inherently uncertain.
+`Polygons.covered_length(line)` returns `(covered, total)` line lengths in caller units. Each segment is cut at polygon-edge crossings, collinear overlap ends and vertices within rounding of it (a few units in the last place of its largest coordinates), an edge with both ends that close which its line touches or crosses covers the overlap, and each piece is tested at two interior points with `locate` (a third point decides if they disagree); a piece on an edge counts as covered, overlapping cover polygons count once, and `covered` is clamped to `0..=total`. Empty or zero-length lines give `(0, 0)`. `Polygons.covered_area(coords, rings, scan_lines)` returns `(covered, total)` areas for one polygon with even-odd holes by summing equal-height horizontal scan-line slabs at their midpoint y, measuring covered and total widths from plain edge crossings; `Polygons.covered_area_polygon(target, polygon, scan_lines)` measures one polygon from an already-built target index. The error is first-order in the slab height, of order `height * (sum |dx|) / scan_lines`; 256 scan lines are within 1% of the polygon area in the recorded cases. Empty targets give `(0, 0)`. Coverage coordinates must have nonzero magnitudes between `1e-120` and `1e100`, failing with `polygon.BadInput.TooLarge` or `TooSmall`; the area methods also fail on malformed coordinates, rings or `NoScanLines`. Results are only as accurate as moving each input coordinate by a few units in the last place: crossing positions use f64, so near-parallel crossings and sub-ulp slab offsets are inherently uncertain.
 
 The `geo_polygon_locate_batch` WebAssembly export runs many points against one set of polygons, writing 0 outside, 1 edge or 2 inside to `places` and the polygon index to `indices` (`0xffff_ffff` when outside). `polygon.mask(coords, rings, polygons, g, mut out)` and `Polygons.mask(g, mut out)` (with `polygon.Grid`) rasterise polygons into a north-up byte mask, ORing bit 0 for strictly interior cell centres (even-odd holes subtract); `geo_polygon_mask` exposes the flat-slice version. `polygon.MaskBuilder` burns polygons one vertex at a time (`move_to`, `line_to`, `close`, then `fill` per polygon) for callers that stream coordinates; `geojson` uses it, so both packages follow the same edge rules. Invalid grids and output lengths fail with `polygon.GridError`. `geo_polygon_covered_length_batch` runs many polylines (`lines` plus `starts`) against one set of polygons (reusing `polygon.CoverScratch` via `Polygons.covered_length_with`) and writes `covered` and `total` per line; `geo_polygon_covered_area_batch` runs many polygon features (`coords`, `rings`, `polygons`) against one cover set and writes `covered` and `total` per feature for the chosen `scan_lines`.
 
@@ -131,6 +151,15 @@ cells and UTM-sized coordinates. The `geo_eigh2` WebAssembly export writes four 
 return `0` on success and `1` on failure.
 
 `costpath.CostGrid.build(cost, rows, cols, sy, sx)` validates and sanitizes a cost grid once so repeated `CostGrid.route(start, end, start_cost, mut path)` calls reuse generation-stamped A* buffers (with an optional per-route `start_cost` override restored before returning); `geo_path_batch` exposes batched routing over one grid.
+
+`costpath` replaces some costs before routing: NaN and infinite cells become ten times the highest positive finite cost
+(10 when there is none, clamped to 1..1e12); zero and negative cells are raised to a thousandth of the lowest positive
+finite cost (1e-3 when there is none), so they are nearly free; every cost is then clamped to 1e-9..1e12. **`+inf` and
+negative cells are not barriers**, unlike in scikit-image: a path between valid endpoints exists whenever its summed
+cost fits in `f64` (otherwise the call returns 0), and it may cross them (in a grid of ones, a wall of `+inf` is crossed once going round is costlier than the penalty). A caller who needs
+a hard barrier must check the returned path for such cells. A returned path has the same total cost, up to rounding, as
+`MCP_Geometric` on the substituted grid; tied routes may differ. This equals `MCP_Geometric` on the raw grid only when
+every cost is finite, positive and within 1e-9..1e12.
 
 `vector.Lines.within(x, y, max_distance)` and `vector.Points.within(x, y, max_distance)` short-circuit threshold checks without computing exact nearest distances or projections; `geo_nearest_line_within_batch` and `geo_nearest_point_within_batch` expose batched versions writing `1`/`0` bytes.
 
